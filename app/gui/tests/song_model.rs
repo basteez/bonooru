@@ -247,6 +247,9 @@ fn c37_text_and_lines() {
         (s.kind, s.display_name(), s.rows.len(), s.track),
         (SongKind::Text, "Mine", 0, None)
     );
+    // Notepad's UTF-8 BOM is not part of the first line (review 2026-11-28).
+    let s = song::from_bytes("bom.txt", "\u{feff}# title: Bom\nC5/4".as_bytes(), &p).unwrap();
+    assert_eq!((s.display_name(), s.fit.notes.len()), ("Bom", 1));
     // A text score with an error loads its last valid parse.
     let s = song::from_bytes("err.txt", b"C5/4 D5/4 Q5/4 E5/4", &p).unwrap();
     assert_eq!(s.fit.notes.len(), 2);

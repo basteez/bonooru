@@ -489,7 +489,7 @@ pub fn track_picker(
         .and_then(|i| rows.get(i))
         .cloned()
         .unwrap_or_default();
-    let text_w = width - 2.0 * tp::PADDING_X - tp::CARET_SIZE - theme::spacing::S2;
+    let text_w = (width - 2.0 * tp::PADDING_X - tp::CARET_SIZE - theme::spacing::S2).max(1.0);
     let galley = paint::layout(
         ui.ctx(),
         &theme::SMALL,
@@ -536,15 +536,20 @@ pub fn track_picker(
         .width(width)
         .align(egui::RectAlign::BOTTOM_START)
         .show(|ui| {
-            for (i, row) in rows.iter().enumerate() {
-                let label = theme::rich(&theme::SMALL, row.as_str()).color(theme::TEXT);
-                if ui
-                    .add(egui::Button::selectable(selected == Some(i), label))
-                    .clicked()
-                {
-                    chosen = Some(i);
-                }
-            }
+            // A file with many tracks scrolls instead of running off screen.
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (i, row) in rows.iter().enumerate() {
+                        let label = theme::rich(&theme::SMALL, row.as_str()).color(theme::TEXT);
+                        if ui
+                            .add(egui::Button::selectable(selected == Some(i), label))
+                            .clicked()
+                        {
+                            chosen = Some(i);
+                        }
+                    }
+                });
         });
     (resp, chosen)
 }

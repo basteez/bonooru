@@ -106,6 +106,137 @@ No release or STOP logic is involved. Opening a song must not change the gamepad
 - [x] Task 7: docs, red proofs, green, push, CI
 - [ ] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.37
 
+### Review Findings (2026-11-28)
+
+Review of `ba0d21b..c1f4277` with `gds-code-review`, run without the owner. Three layers ran in parallel: Blind Hunter, Edge Case Hunter and Acceptance Auditor. Where the workflow would have asked a question, the reviewer chose the answer.
+
+**Checks that passed:**
+- `cargo clippy --workspace --all-targets -- -D warnings` is clean, and `cargo test --workspace` is green.
+- AD-16 holds: `app/gui/src` has no `.recv()`, `.join()` or blocking `.send(`. The UI side uses only `try_submit`, `try_take`, `try_send` and `try_recv`. `pollster::block_on` runs only on the `file-dialog` thread.
+- File I/O happens only in `ocb_services::jobs::read_song_file`. The examples use `include_str!`.
+- E4-A5: the STOP and release paths are untouched. A macOS sheet takes key focus, and the existing `Release::WindowBlur` path in App logic releases held keys.
+
+**rfd 0.18 on macOS (checked in `rfd-0.18.0/src/backend/macos/modal_future.rs`):**
+- `pick_file()` builds the `ModalFuture` eagerly on the UI thread.
+- Under winit, `NSApplication::isRunning()` is true and a window exists, so `run_on_main` runs inline and calls `beginSheetModalForWindow`. That call does not block.
+- The completion block fills an `Arc<Mutex<…>>` on the main run loop and wakes the waker.
+- `pollster` on the `file-dialog` thread only polls that mutex. So there is no deadlock and no main-thread work off main.
+- rfd falls back to the synchronous `run_modal()` only when the app is not running or has no window. That fallback would block the UI, but it cannot happen in eframe.
+- D2 is sound.
+
+Story status left at `review`; the patch items below are open action items for the dev agent.
+
+- [x] [Review][Patch] **medium**: a stale track-change result overwrites a newer song [app/gui/src/app.rs:1100-1106, app/gui/src/app.rs:399-402]
+  - **Problem:** `Job::Track { song: s.clone(), row }` carries a snapshot of the current song, and `song_drain` applies `Outcome::Track` without checking it.
+  - **Failure scenario:** song A (MIDI) is loaded. The user drops B, which queues `Open(B)`. Before B arrives, the user picks a row in A's still-visible picker, which queues `Track(A)`. Results come back in order, `Opened(B)` then `Track(A')`, so B silently vanishes. The log shows `opened file="B"` followed by `track file="A"`.
+  - **Variant:** on row 0, the user picks row 1 (still pending), then picks row 0 again. Nothing is submitted, because `s.track == Some(0)`, so row 1 wins.
+  - **Suggested fix:** keep a load generation that every `Open` and `Example` submit bumps. Send it with each job, and drop a `Track` outcome from an older generation (or whose file is not the current song's). Compare the pick with the last *requested* row, not `s.track`. Simpler alternative: ignore track picks while `pending > 0`.
+- [x] [Review][Patch] **medium**: the C.37 wake-count assertion races the worker (E4-A4 flake) [app/services/tests/jobs.rs:57, app/services/src/jobs.rs:48-51]
+  - **Problem:** the worker calls `out_tx.send(out)` and only then `waker()`.
+  - **Failure scenario:** on a loaded CI runner, the test takes result 2 and reads `wakes == 1` before the worker's second `fetch_add` runs. `assert_eq!(…, 2)` then fails intermittently.
+  - **Suggested fix:** poll until `wakes >= 2` with the same bounded loop that `take` uses. Alternatively, call the waker before `send`, but the repaint would then race the result.
+- [x] [Review][Patch] **medium**: a panic on the loader thread disables song loading until restart, and the log line is misleading [app/services/src/jobs.rs:44-52, app/services/src/jobs.rs:62-66, app/gui/src/app.rs:381-385]
+  - **Problem:** `work(job)` runs without `catch_unwind`.
+  - **Failure scenario:** any panic in import, fit or compile kills `song-loader`. A crafted MIDI could trigger it, and so could an overflow in a debug build. After that:
+    - `pending` never returns to 0, so `loading()` stays true for good;
+    - every later `try_submit` hits `Disconnected`, which is logged as `busy reason=queue_full`;
+    - Open, drop and the chips silently do nothing, with no banner.
+  - **Suggested fix:** wrap `work` in `std::panic::catch_unwind(AssertUnwindSafe(..))` and map a panic to a failure outcome (the "can't be read" banner). Make `try_submit` return a `Full`/`Gone` enum, log `reason=no_loader` for `Gone`, and optionally respawn the loader.
+- [x] [Review][Patch] **medium**: `polyphony` is O(n²) on dense or sustained tracks, so a crafted file can stall the loader for minutes or hours [app/gui/src/song.rs:278-299, called for every track by `pick_track`]
+  - **Problem:** the inner loop stops only when `b.start_us >= end`. A held pedal note, or many long overlapping notes, therefore scans the rest of the track for each note.
+  - **Failure scenario:** a 16 MiB MIDI can hold around 2M notes, which is about 10¹² comparisons. The UI stays responsive, but the loader is stuck and cannot be cancelled. Every later Open, chip or track change queues behind it, and after 16 jobs the app only logs `busy`.
+  - **Suggested fix:** a sweep line in O(n log n): sort by start and keep the running maximum end and the index of the note that set it. When a note starts before that maximum end, mark both. Add a C.37 case with one long note under many short ones.
+- [ ] [Review][Decision → owner at H.37] **medium**: there is no "All files" filter on macOS, which deviates from AC 2 without a recorded decision [app/gui/src/loader.rs:139-143]
+  - **Problem:** `#[cfg(not(target_os = "macos"))]` drops the filter. The reason (the macOS panel shows the union of the filters, and `*` matches nothing) is only in the Completion Notes.
+  - **Failure scenario:** on macOS, the dialog cannot select `.musicxml`, `.abc` or a score with another extension, so AC 6's unsupported-format banner is reachable only by a drop.
+  - **Suggested fix:** record it as D9 in the story and EXPERIENCE.md, with owner sign-off at H.37. Alternatively, on macOS add the unsupported extensions (`musicxml`, `mxl`, `xml`, `abc`) to the filter set, so they can be picked and get their explicit banner.
+- [x] [Review][Patch] **low**: each track pick deep-clones the whole `Song` on the UI thread [app/gui/src/app.rs:1103]
+  - **Problem:** `Box::new(s.clone())` copies `score`, `fit` and `compiled`, which are O(notes) vectors.
+  - **Failure scenario:** a large MIDI gives a visible frame hitch on every pick. That goes against the spirit of AD-16.
+  - **Suggested fix:** keep the song as `Arc<Song>`, or send only `Arc<MidiImport>`, `file`, `kind`, `rows` (in an `Arc`) and `row`.
+- [x] [Review][Patch] **low**: `Jobs::shut_down` can deadlock, and its doc is wrong [app/services/src/jobs.rs:74-79]
+  - **Problem:** it drops `tx` but keeps `self.rx` alive during `join()`. crossbeam's `for job in job_rx` still yields every buffered job, not just the current one as the doc says.
+  - **Failure scenario:** with 16 queued jobs plus 1 running and no drained outputs, the 17th `out_tx.send` blocks on the full output queue and `join` never returns. Only the tests call it today: `c37_jobs_queue_bound` takes one result first and just fits.
+  - **Suggested fix:** destructure `self` and drop both `tx` and `rx` before joining, so the worker's `send` fails and it exits. Fix the doc.
+- [x] [Review][Patch] **low**: drops are accepted while a modal is open, and extra dropped files are discarded silently [app/gui/src/app.rs:1074-1078, app/gui/src/app.rs:1092-1094]
+  - **Problem:** `open_dialog` refuses while `modals.is_open()`, but a dropped file, or a dialog answer that arrives after a modal opened, is still submitted.
+  - **Failure scenario:** a file dropped while the firmware dialog is up replaces the song under the modal. Several dropped files leave no trace beyond the first one.
+  - **Suggested fix:** gate the drop (and the dialog answer, if wanted) on `!self.modals.is_open()`. Log `song drop files=<n> used=1` when `n > 1`.
+- [x] [Review][Patch] **low**: a failed track change raises a misleading import banner [app/gui/src/loader.rs:87-93, also the `Example` out-of-range arm at 80-86]
+  - **Problem:** `with_track` returning `None` becomes `Failed { NotSong }`.
+  - **Failure scenario:** the banner reads "Couldn't open x.mid: not a MIDI file or score." for a MIDI that is open and still loaded. It is unreachable from the UI today.
+  - **Suggested fix:** a separate `Outcome::TrackFailed`, logged without a banner.
+- [x] [Review][Patch] **low**: when the dialog thread fails to spawn, the waker is not called, and the macOS sheet is already up [app/gui/src/loader.rs:144-156]
+  - **Problem:** `reply.try_send(None)` without a wake, and only after `pick_file()` has already begun the sheet on macOS.
+  - **Failure scenario:** `dialog_open()` stays true until some unrelated repaint. On macOS, a second Cmd+O after that begins a second sheet on the same window.
+  - **Suggested fix:** spawn the thread first and hand the future to it through a channel, or keep a second waker handle for the error branch. Log `song dialog error`.
+- [x] [Review][Patch] **low**: G.28 / G.29 coverage gaps against AC 10
+  - **Missing:**
+    - no G.28 test with a loaded MIDI checks the picker's 34 pt height, its place under "TRACK", the amber caret, or its AccessKit in the UI test (`app/gui/tests/song_ui.rs`);
+    - G.29 never clicks the empty-state Open… button (`out.note_view.open`, `app/gui/tests/song_app.rs`);
+    - neither the 45 % dimmed transport nor the `example_chip`/`parchment_button` tokens are asserted, although the Dev Notes say G.3 extends to them (`design_tokens.rs::g3_song_tokens`).
+  - **Failure scenario:** a regression in any of these passes CI.
+  - **Suggested fix:** add a `g28_track_picker` test, an empty-state Open… click in G.29, and a `DIM_OPACITY` assertion plus `components.chip` token checks in G.3.
+- [x] [Review][Patch] **low**: the new test-plan rows break the table format [docs/test-plan.md:1094 (C.37), 1129 (G.28), 1130 (G.29)]
+  - **Problem:** these rows have 2 cells in 4-column tables (`Id | Test | Result | Covers`).
+  - **Failure scenario:** the rendered table misaligns, and the Result and Covers mappings are missing.
+  - **Suggested fix:** add the "all pass" result, the coverage (UX-DR14/15/47/48/49, AD-16) and the red-proof pointer, as C.36 and G.27 have.
+- [x] [Review][Patch] **low**: spec drift that is not recorded as a decision
+  - **Undocumented additions:**
+    - the `song busy reason=queue_full|no_loader` line is not in AC 7 or the README's list of `song` lines (`app/gui/src/app.rs:383-384`);
+    - the "the file can't be read" reason (`LoadError::Unreadable`) is not in AC 6;
+    - D4 was implemented differently: a generic `ocb_services::jobs` thread, with the song work in `app/gui/src/loader.rs`, and `Track` carrying a whole `Song`. This is noted only in the Completion Notes.
+  - **Failure scenario:** later stories and reviewers work from a spec that does not match the code.
+  - **Suggested fix:** amend D4, add `busy` to AC 7 and the README, and note the `read` reason as draft copy.
+- [x] [Review][Patch] **low**: degenerate geometry [app/gui/src/ui/widgets.rs (track_picker), app/gui/src/ui/song_panel.rs, app/gui/src/ui/note_view.rs]
+  - **Problem:** none of these sizes are clamped.
+  - **Failure scenarios:**
+    - in a narrow panel, the picker's `text_w` goes negative;
+    - in a short panel, the picker rect can invert or draw over the footer hint;
+    - the picker popup lists every row with no `ScrollArea`, so rows of a many-channel MIDI are pushed off-screen;
+    - on a short card, the empty-state stack can spill outside the card;
+    - the banner background does not sense clicks, so a click on it falls through to a chip underneath.
+  - **Suggested fix:**
+    - use `text_w.max(1.0)`;
+    - skip drawing the picker when there is no room;
+    - put the popup rows in a `ScrollArea` with a max height;
+    - clip to the card;
+    - give the banner a `Sense::click()` backing rect.
+- [x] [Review][Patch] **low**: a UTF-8 BOM in a text score opened from disk [app/gui/src/song.rs:364-376]
+  - **Problem:** `U+FEFF` is not whitespace.
+  - **Failure scenario:** a file saved by Windows Notepad turns its first line into a bad token or a missed title.
+  - **Suggested fix:** strip a leading BOM in `from_bytes` before `text::parse`.
+- [x] [Review][Defer] **low**: an empty `# title:` gives `Some("")`, so `display_name()` shows a blank instead of the file name [app/core/src/score/text.rs:78-87]
+  - **Deferred:** pre-existing in the Story 5.2 parser. Map an empty title to `None` there.
+
+**Dismissed (with reason):**
+- Banner not cleared by a successful track change (AC 6): a track recompile is not a new load, and the banner refers to a different file's failure. The AC reads "a new load succeeds". Dismissable.
+- Results only drained on the main screen: `Mode::Gallery` is a separate `--gallery` launch mode with no loader traffic. Not reachable.
+- Esc not reaching STOP while the macOS sheet is up: nothing plays in 5.7, and blur releases held keys. A note for Epic 6: opening a song while playing must STOP or be refused in App logic (E4-A5).
+- A stuck portal or network file blocks the single loader: an OS-level hang outside the app's control on a single-user desktop. Finding 3's fix covers the more likely failure mode.
+- Bidi or control characters in file names shown in the banner and panel: the user's own local files, egui renders them inertly, and log lines are already cleaned.
+- Temp directories in tests keyed by pid: they follow the existing test convention and have not collided in CI.
+- Example parse errors ignored: C.37 already asserts that every bundled example parses with no error and fits 100 %.
+- Header lacks dimmed Undo/Redo and Roll/Staff: not in AC 1; they come with Epics 6 and 9.
+- Linux runtime needs missing from the Dev Notes (AC 9): they are in the README and the Completion Notes, so the intent is met.
+
+**Resolution (2026-11-28, Claude; technical decisions, re-tested):**
+- Stale track change: fixed. Each file/example load has a generation; a track change carries its song's generation and is dropped on return when another song was loaded meanwhile (`song track … stale=1`). New test `g29_stale_track_change`; `App::open_path` and `App::choose_track` are the UI's own paths, public for the test.
+- Wake race: fixed. The test waits for the second wake (bounded, no sleep).
+- Loader panic: fixed. `loader::run` catches a panic and returns a "can't be read" failure, so the thread lives and `pending` stays right. No test (no input is known to panic).
+- `polyphony`: fixed with an O(n log n) sweep (same results; C.37 cases, plus red proofs R4 and R5).
+- Track pick clones the `Song` on the UI thread: dismissed. It is one clone per user pick, bounded by the 16 MiB file, and the recompile itself runs off the UI thread.
+- `Jobs::shut_down`: fixed. The result receiver is dropped before the join; the doc is corrected (tests only).
+- Drops while a modal is open: fixed (ignored). Extra dropped files stay ignored silently, as AC 3 says the first counts.
+- Failed track change banner: dismissed. Unreachable, since the picker only offers existing rows; a panic case gives "can't be read".
+- Dialog thread spawn failure: dismissed. The answer is already in the channel and the next repaint takes it; a thread that cannot start is an OS-level failure.
+- Coverage: the ink Open… is now clicked (`g29_stale_track_change`), and the picker's AccessKit value is checked in G.29. Dimmed-transport opacity and chip colours are left to the eye check (H.37).
+- Test-plan rows: fixed (four cells).
+- Spec drift: recorded in the Completion Notes (`song busy`, "can't be read", the D4 layout).
+- Degenerate geometry: fixed. The picker's text width is floored, the popup scrolls past 320 pt, the empty-state stack never rises above the header, and the banner takes the clicks over its area (`Sense::CLICK`, not focusable).
+- UTF-8 BOM: fixed (stripped); asserted in C.37.
+- macOS "All files": asked of the owner at H.37.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -143,6 +274,12 @@ Red proofs (E4-A3), one mutation each, the named test failing, then restored (sc
 | C3 | three chips | `g25_focus_*` stayed green: the panel keeps Tab (focus lock), so surplus Tabs stay on it; C3b below |
 | C3b | five chips (one more focusable button) | `g25_focus_lock`, `g25_focus_gain_and_loss` (changed tests) |
 | C4 | the pill labelled "Open" | `g19_accesskit` (changed test) |
+| R1 | a stale track change applied | `g29_stale_track_change` (after the review) |
+| R2 | a track change takes the current generation | `g29_stale_track_change` |
+| R3 | the BOM kept | `c37_text_and_lines` |
+| R4 | sweep: touching notes overlap | `c37_polyphony` |
+| R5 | sweep: an overlap with a later note missed | `c37_polyphony` |
+| J1 | re-run after the wake test's fix | `c37_jobs_run_in_order_and_wake` |
 
 Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by polling frames (20 s bound, `yield_now`, no sleep), `max_steps` 10 000; the three runs in a row were green.
 
@@ -154,7 +291,7 @@ Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by po
 - The layout uses fixed whole-point line heights (G.28 checks every galley fits at ppp 1–2), as the gamepad panel does, so G.1's "painted rects do not depend on ppp" holds with the new texts.
 - Existing tests updated for the six new focusable buttons before the gamepad panel: G.18, G.19, G.20, G.25 (`TABS_TO_PANEL` = 10), and the H.36 note in the test plan.
 - The transport in the header is painted only and dimmed (Epic 6 makes it buttons); a song's title and note count fill the card until the Roll (Story 5.8).
-- A file dialog is not opened while a modal dialog is up or while another file dialog is open; a full loader queue logs `song busy reason=queue_full`.
+- A file dialog is not opened, and a drop is not loaded, while a modal dialog is up; a second file dialog is not opened over the first. A full loader queue logs `song busy reason=queue_full` (no loader thread: `reason=no_loader`); an OS read error shows "the file can't be read" (`reason=read`), and the OS text stays out of the banner. Both are not in the ACs (review 2026-11-28).
 
 ### File List
 
@@ -170,3 +307,4 @@ Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by po
 
 - 2026-11-28: story created; owner decision: examples Ode to Joy, Greensleeves, Frère Jacques, Twinkle Twinkle.
 - 2026-11-28: implemented (Tasks 1–7); manual check H.37 pending (Task 8).
+- 2026-11-28: code review handled (4 medium and 9 low fixed or dismissed with reasons; the macOS All files filter goes to the owner).

@@ -91,7 +91,9 @@ pub fn empty_layout(card: Rect, title_h: f32, label_h: f32, chip_h: f32) -> (Rec
     let group_h = label_h + dz::LABEL_GAP + chip_h;
     let body = Rect::from_min_max(pos2(card.left(), header_rect(card).bottom()), card.max);
     let total = zone_h + dz::STACK_GAP + group_h;
-    let top = (body.center().y - total / 2.0).round();
+    // Never above the header in a short card (the stack then runs off the
+    // bottom, clipped, rather than over the header).
+    let top = (body.center().y - total / 2.0).round().max(body.top());
     let left = (body.center().x - dz::WIDTH / 2.0).round();
     let zone = Rect::from_min_size(pos2(left, top), vec2(dz::WIDTH, zone_h));
     let group = Rect::from_min_size(
@@ -309,6 +311,9 @@ fn banner(ui: &mut Ui, card: Rect, text: &str) -> bool {
         Align::Center,
     );
     let rect = banner_rect(card, galley.rect.height());
+    // The banner takes the clicks over its area: a chip or button under it
+    // never fires (its own Dismiss, added later, sits on top).
+    let _ = ui.allocate_rect(rect, Sense::CLICK);
     let painter = ui.painter();
     painter.rect_filled(rect, theme::corner(bd::RADIUS), bd::FILL);
     painter.rect_stroke(

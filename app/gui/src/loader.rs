@@ -33,15 +33,19 @@ pub enum Job {
 pub struct Request {
     pub job: Job,
     pub profile: Profile,
+    /// A file or example load's own generation; for a track change, the
+    /// generation of the song it recompiles. A track change whose song was
+    /// replaced meanwhile is stale (review 2026-11-28).
+    pub generation: u64,
 }
 
 /// What the loader sends back.
 #[derive(Clone, Debug)]
 pub enum Outcome {
-    /// A file or an example loaded.
-    Opened(Box<Song>),
-    /// A track change recompiled.
-    Track(Box<Song>),
+    /// A file or an example loaded (by the load of `generation`).
+    Opened { song: Box<Song>, generation: u64 },
+    /// A track change recompiled (for the song of `generation`).
+    Track { song: Box<Song>, generation: u64 },
     /// A file could not be opened (its name only).
     Failed { file: String, error: LoadError },
 }
@@ -58,9 +62,29 @@ pub fn spawn(waker: Box<dyn Fn() + Send>) -> std::io::Result<Loader> {
     Jobs::spawn("song-loader", run, waker)
 }
 
-/// One job, start to end (the loader thread's work).
+/// One job, start to end (the loader thread's work). A panic in the
+/// import or the compile becomes a "can't be read" failure, so the loader
+/// thread survives and the UI's count of jobs in flight stays right
+/// (review 2026-11-28).
 #[must_use]
 pub fn run(req: Request) -> Outcome {
+    let file = match &req.job {
+        Job::Open(path) => jobs::file_name(path),
+        Job::Example(i) => EXAMPLES
+            .get(*i)
+            .map_or_else(|| format!("example {i}"), |e| e.file.to_owned()),
+        Job::Track { song, .. } => song.file.clone(),
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(req))).unwrap_or(
+        Outcome::Failed {
+            file,
+            error: LoadError::Unreadable,
+        },
+    )
+}
+
+fn run_job(req: Request) -> Outcome {
+    let generation = req.generation;
     let profile = &req.profile;
     match req.job {
         Job::Open(path) => {
@@ -73,19 +97,28 @@ pub fn run(req: Request) -> Outcome {
                 })
                 .and_then(|bytes| song::from_bytes(&file, &bytes, profile));
             match loaded {
-                Ok(s) => Outcome::Opened(Box::new(s)),
+                Ok(s) => Outcome::Opened {
+                    song: Box::new(s),
+                    generation,
+                },
                 Err(error) => Outcome::Failed { file, error },
             }
         }
         Job::Example(i) => match EXAMPLES.get(i) {
-            Some(e) => Outcome::Opened(Box::new(song::example(e, profile))),
+            Some(e) => Outcome::Opened {
+                song: Box::new(song::example(e, profile)),
+                generation,
+            },
             None => Outcome::Failed {
                 file: format!("example {i}"),
                 error: LoadError::NotSong,
             },
         },
         Job::Track { song, row } => match song.with_track(row, profile) {
-            Some(s) => Outcome::Track(Box::new(s)),
+            Some(s) => Outcome::Track {
+                song: Box::new(s),
+                generation,
+            },
             None => Outcome::Failed {
                 file: song.file.clone(),
                 error: LoadError::NotSong,

@@ -71,10 +71,14 @@ impl<J: Send + 'static, O: Send + 'static> Jobs<J, O> {
         self.rx.try_recv().ok()
     }
 
-    /// Ends the thread after its current job (the sender goes, the thread's
-    /// loop ends) and joins it; a job still running is waited for.
+    /// Ends the thread and joins it: the job sender goes (the loop ends
+    /// after the job running now, if any) and so does the result receiver
+    /// (a thread blocked on a full result queue stops too). Results not
+    /// taken are dropped. Blocks until the thread ends: tests and shutdown
+    /// only, never the UI thread.
     pub fn shut_down(mut self) -> bool {
         self.tx = None;
+        drop(std::mem::replace(&mut self.rx, bounded::<O>(0).1));
         self.join.take().is_some_and(|j| j.join().is_ok())
     }
 }

@@ -54,6 +54,13 @@ fn c37_jobs_run_in_order_and_wake() {
     assert_eq!(take(&j), 2);
     assert_eq!(take(&j), 4);
     assert!(j.try_take().is_none());
+    // The worker wakes after handing a result over: wait for the second
+    // wake (bounded, no sleep; E4-A4).
+    let start = Instant::now();
+    while wakes.load(Ordering::SeqCst) < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "no second wake");
+        std::thread::yield_now();
+    }
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
     assert!(j.shut_down());
 }

@@ -409,3 +409,42 @@ fn g29_hover_look() {
     r.h.step();
     assert!(amber(&r) > 10, "the card's dashed outline");
 }
+
+/// Review 2026-11-28: a track change queued for a song that a newer load
+/// replaced is dropped (`song track … stale=1`), never shown over it; the
+/// empty state's ink Open… opens the dialog.
+#[test]
+fn g29_stale_track_change() {
+    let mut r = rig("stale");
+    let a = r.write(
+        "a.mid",
+        &smf(&[
+            melody("Low", 1, &[30, 31]),
+            melody("Tune", 0, &[72, 74, 76]),
+        ]),
+    );
+    let b = r.write("b.txt", b"# title: B\nC5/4 D5/4");
+    r.picker.answer(Some(a));
+    // Two Open… in the empty state: the second is the ink one.
+    r.h.get_all_by_role_and_label(Role::Button, "Open\u{2026}")
+        .nth(1)
+        .unwrap()
+        .click();
+    r.h.step();
+    assert_eq!(r.picker.opened(), 1, "the ink Open… opens the dialog");
+    r.until_lines(1);
+    assert_eq!(r.h.state().song().unwrap().file, "a.mid");
+    // B is queued, then a row is picked for A before B comes back (the
+    // picker's path, `choose_track`): the results come back as B, then A's
+    // row, which is stale.
+    {
+        let app = r.h.state_mut();
+        app.open_path(b);
+        app.choose_track(0);
+    }
+    r.until_lines(3);
+    let lines = r.song_lines();
+    assert!(lines[1].starts_with("opened file=\"b.txt\""), "{lines:?}");
+    assert_eq!(lines[2], "track file=\"a.mid\" track=0 stale=1");
+    assert_eq!(r.h.state().song().unwrap().file, "b.txt");
+}

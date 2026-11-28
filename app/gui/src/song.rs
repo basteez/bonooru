@@ -273,29 +273,28 @@ fn build(file: String, kind: SongKind, score: Score, profile: &Profile) -> Song 
 }
 
 /// The number of notes that overlap another note (the track picker's
-/// "least polyphony").
+/// "least polyphony"). A sweep in start order, O(n log n): a note overlaps
+/// an earlier one when it starts before the latest end so far, and a later
+/// one when it ends after the next start (review 2026-11-28: a dense file
+/// must not stall the loader).
 #[must_use]
 pub fn polyphony(notes: &[Note]) -> usize {
-    let mut sorted: Vec<&Note> = notes.iter().collect();
-    sorted.sort_by_key(|n| n.start_us);
-    let mut overlapping = vec![false; sorted.len()];
-    for i in 0..sorted.len() {
-        let Some(a) = sorted.get(i) else { continue };
-        let end = a.start_us.saturating_add(a.duration_us);
-        for j in i + 1..sorted.len() {
-            let Some(b) = sorted.get(j) else { break };
-            if b.start_us >= end {
-                break;
-            }
-            if let Some(x) = overlapping.get_mut(i) {
-                *x = true;
-            }
-            if let Some(x) = overlapping.get_mut(j) {
-                *x = true;
-            }
+    let mut sorted: Vec<(u64, u64)> = notes
+        .iter()
+        .map(|n| (n.start_us, n.start_us.saturating_add(n.duration_us)))
+        .collect();
+    sorted.sort_unstable();
+    let mut count = 0;
+    let mut max_end: Option<u64> = None;
+    for (i, &(start, end)) in sorted.iter().enumerate() {
+        let after_earlier = max_end.is_some_and(|m| start < m);
+        let before_later = sorted.get(i + 1).is_some_and(|&(next, _)| end > next);
+        if after_earlier || before_later {
+            count += 1;
         }
+        max_end = Some(max_end.map_or(end, |m| m.max(end)));
     }
-    overlapping.iter().filter(|o| **o).count()
+    count
 }
 
 /// The likely melody row (D3): the most mono notes in range after the auto
@@ -320,7 +319,7 @@ pub fn pick_track(import: &MidiImport, profile: &Profile) -> usize {
     best.map_or(0, |b| b.2)
 }
 
-/// What a file holds, from its extension and its first bytes.
+/// An unsupported format, from the file's extension.
 fn unsupported(file: &str) -> Option<Unsupported> {
     let lower = file.to_ascii_lowercase();
     if lower.ends_with(".musicxml") || lower.ends_with(".mxl") || lower.ends_with(".xml") {
@@ -364,6 +363,8 @@ pub fn from_bytes(file: &str, bytes: &[u8], profile: &Profile) -> Result<Song, L
     let Ok(source) = std::str::from_utf8(bytes) else {
         return Err(LoadError::NotSong);
     };
+    // Notepad's UTF-8 BOM (review 2026-11-28).
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let parsed = text::parse(source);
     if parsed.score.notes.is_empty() {
         return Err(LoadError::NotSong);

@@ -241,6 +241,11 @@ pub struct App {
     loader: Option<Loader>,
     /// Jobs submitted and not answered yet.
     pending: usize,
+    /// Bumped by every file or example load: a track change queued for an
+    /// earlier song is dropped when it comes back.
+    generation: u64,
+    /// The generation of the loaded song.
+    song_generation: u64,
     /// The file dialog in flight.
     dialog: Dialog,
     /// Opens the file dialog: the native one in `App::new`, none in the
@@ -334,6 +339,8 @@ impl App {
             banner: None,
             loader: loader::spawn(repaint_waker(&cc.egui_ctx)).ok(),
             pending: 0,
+            generation: 0,
+            song_generation: 0,
             dialog: Dialog::default(),
             picker: Box::new(NoPicker),
             ctx: cc.egui_ctx.clone(),
@@ -374,14 +381,39 @@ impl App {
     /// Queues a loader job with the profile in use (never waits). A full
     /// queue drops the job with a `song busy` line.
     fn submit(&mut self, job: Job) {
+        let generation = if matches!(job, Job::Track { .. }) {
+            self.song_generation
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+            self.generation
+        };
         let request = Request {
             job,
             profile: self.profile.profile.clone(),
+            generation,
         };
         match self.loader.as_ref() {
             Some(l) if l.try_submit(request) => self.pending += 1,
             Some(_) => self.log.log("song", "busy reason=queue_full".to_owned()),
             None => self.log.log("song", "busy reason=no_loader".to_owned()),
+        }
+    }
+
+    /// Loads the file at `path` on the loader thread (a drop, the dialog's
+    /// answer; public for tests).
+    pub fn open_path(&mut self, path: std::path::PathBuf) {
+        self.submit(Job::Open(path));
+    }
+
+    /// Recompiles the loaded MIDI song on row `row` on the loader thread
+    /// (the Track picker; public for tests). Nothing for the row already
+    /// chosen or with no song.
+    pub fn choose_track(&mut self, row: usize) {
+        if let Some(s) = self.song.as_ref()
+            && s.track != Some(row)
+        {
+            let song = Box::new(s.clone());
+            self.submit(Job::Track { song, row });
         }
     }
 
@@ -391,14 +423,20 @@ impl App {
         while let Some(out) = self.loader.as_ref().and_then(Loader::try_take) {
             self.pending = self.pending.saturating_sub(1);
             match out {
-                Outcome::Opened(s) => {
-                    self.log.log("song", s.opened_line());
-                    self.song = Some(*s);
+                Outcome::Opened { song, generation } => {
+                    self.log.log("song", song.opened_line());
+                    self.song = Some(*song);
+                    self.song_generation = generation;
                     self.banner = None;
                 }
-                Outcome::Track(s) => {
-                    self.log.log("song", s.track_line());
-                    self.song = Some(*s);
+                Outcome::Track { song, generation } if generation == self.song_generation => {
+                    self.log.log("song", song.track_line());
+                    self.song = Some(*song);
+                }
+                // The song was replaced while its track change ran.
+                Outcome::Track { song, .. } => {
+                    self.log
+                        .log("song", format!("{} stale=1", song.track_line()));
                 }
                 Outcome::Failed { file, error } => {
                     self.log.log("song", song::error_line(&file, &error));
@@ -407,7 +445,7 @@ impl App {
             }
         }
         if let Some(Some(path)) = self.dialog.take() {
-            self.submit(Job::Open(path));
+            self.open_path(path);
         }
     }
 
@@ -1089,8 +1127,8 @@ impl eframe::App for App {
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
-                    if let Some(path) = dropped {
-                        self.submit(Job::Open(path));
+                    if let Some(path) = dropped.filter(|_| !self.modals.is_open()) {
+                        self.open_path(path);
                     }
                     let shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
                     if out.song_panel.open || out.note_view.open || shortcut_open {
@@ -1099,11 +1137,8 @@ impl eframe::App for App {
                     if let Some(i) = out.note_view.example {
                         self.submit(Job::Example(i));
                     }
-                    if let (Some(row), Some(s)) = (out.song_panel.track, self.song.as_ref())
-                        && s.track != Some(row)
-                    {
-                        let song = Box::new(s.clone());
-                        self.submit(Job::Track { song, row });
+                    if let Some(row) = out.song_panel.track {
+                        self.choose_track(row);
                     }
                     if out.note_view.dismiss {
                         self.banner = None;
