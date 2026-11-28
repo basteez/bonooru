@@ -18,7 +18,7 @@ flowchart TB
   PROF[("Mapping profile")] --> FIT & FING & QNT
 ```
 
-Common internal model: a list of `(midi_pitch, start_s, duration_s)`. Both input formats produce it.
+Common internal model (`ocb_core::score`, Story 5.2): a list of notes `(midi_pitch, start_us, duration_us)` in integer µs from the score start, plus the title, the tempo map and the score's transpose. Both input formats produce it.
 
 ## Steps
 
@@ -132,21 +132,60 @@ At start the app writes one `profile` line per file and then the one in use:
 
 Logs carry file names only, never paths; names and details are quoted, with control characters turned into spaces, so a file name cannot forge a line. App settings live in a separate file, `<config dir>/settings.toml`, never inside a profile.
 
-## Text score format (draft)
+## Text score format
+
+Parsed by `ocb_core::score::text` (Story 5.2) into the common note model. Example:
 
 ```text
 # title: Ode to Joy (excerpt)
 tempo 120          # quarter notes per minute
 transpose 0
-E4/4 E4/4 F4/4 G4/4 | G4/4 F4/4 E4/4 D4/4
-C4/4 C4/4 D4/4 E4/4 | E4/4. D4/8 D4/2
+E4/4 E4/4 F4/4 G4/4 | G4/4 F4/4 E4/4 D4/4 |
+C4/4 C4/4 D4/4 E4/4 | E4/4. D4/8 D4/2 |
 r/4                # rest
 ```
 
-- Note: `<name><accidental?><octave>/<denominator>[.]`, `#` or `b` accidentals
-- `|` bar lines are optional and only checked
-- Tempo changes anywhere: `tempo 90`
-- Also accepted: raw `ms` durations (`E4:250`) for non-metric tests
+**Tokens.** Tokens are separated by spaces, tabs or line breaks (LF, CRLF or a lone CR); `|` may touch its neighbours (`E4/4|F4/4`).
+
+| Token | Meaning |
+|---|---|
+| `D5/4`, `c#4/8.`, `Bb3/16` | a note: `<name><accidental?><octave>/<denominator>[.]`. The name is A–G in any case, at most one `#` or `b`, the octave 0–9, the denominator 1, 2, 4, 8 or 16, and a trailing `.` makes it dotted (× 1.5). |
+| `r/4`, `R/2.` | a rest: the same lengths |
+| `E4:250`, `r:500` | a raw duration in ms (1–60 000), for non-metric tests |
+| `\|` | a bar check |
+| `tempo 90` | quarter notes per minute, 20–400, anywhere; the number must be on the same line. The default is 120 until the first `tempo`. |
+| `transpose -12` | −24…+24, at most once, before the first note or rest |
+| `# …` | a comment to the end of the line, when `#` starts a token. Inside a token, `#` is a sharp: `C#5/4`. |
+| `# title: Name` | the title (the first non-empty one; later ones are plain comments) |
+
+**Pitch.** The written pitch in scientific notation: C4 = 60, A4 = 69, MIDI numbers, the same as in `.mid` files. The parser does not move notes into the ocarina's sounding range; the range fit does (Story 5.4), and it adds the score's `transpose` to the user's.
+
+**Time.** A whole note is 64 units. One unit lasts `3 750 000 / bpm` µs. Every position is computed from the start of its tempo segment, so a long score never drifts. A `tempo` change or a raw `ms` duration starts a new segment. Rests are gaps. A note lasts from its start to the next position.
+
+**Bar checks.** The reference length is the most common length among the closed bars from bar 2 on (on a tie, the earliest), so one wrong bar is the one reported. Bar 1 may be a pickup and the last bar may be shorter; neither may be longer. Every other bar must match the reference. A bar that holds a raw `ms` duration or a bad token is not checked. An empty bar (`||`, or a leading `|`) is not a bar and takes no number. With no closed bar from bar 2 on, nothing is checked. A wrong bar is reported on the `|` that closes it, or on the last token of the last bar.
+
+**Limits.** Pitch at most G9 (127). A score lasts at most 2^31 − 1 µs (about 35 minutes; the timeline limit, AD-15) and holds at most 100 000 notes and rests.
+
+**Errors.** The parser never stops at the first error: it reports every error in text order, and its score is the last valid parse, everything before the first token or limit error, so the editor can keep drawing it (Epic 9). A bar-length error leaves every note valid, so it does not cut the score. Each error has a line, a column span (characters, 1-based, end exclusive), a message and a fix line:
+
+| Example | Message | Fix |
+|---|---|---|
+| `D5/q` | Unknown note length “q”. | Use 1, 2, 4, 8 or 16, e.g. D5/4. |
+| `H4/4` | Unknown note “H4/4”. | Write a note like D5/4, a rest like r/4, or tempo 120. |
+| `D/4` | Note “D/4” has no octave. | Add an octave from 0 to 9, e.g. D5/4. |
+| `D10/4` | Octave “10” is out of range. | Use an octave from 0 to 9, e.g. D5/4. |
+| `A9/4` | Note “A9” is above the highest MIDI note (G9). | Use a lower octave. |
+| `D5` | Note “D5” has no length. | Add a length, e.g. D5/4. |
+| `C##4/4` | Only one sharp or flat per note: “C##4/4”. | Use one # or b, e.g. C#4/4. |
+| `E4:0` | Duration “0” ms is out of range. | Use 1 to 60000 ms, e.g. E4:250. |
+| `tempo` (no number, or `tempo 120.5`) | “tempo” needs a number. | Write e.g. tempo 120. |
+| `tempo 10` | Tempo “10” is out of range. | Use 20 to 400, e.g. tempo 120. |
+| `transpose` (no number) | “transpose” needs a number. | Write e.g. transpose -12. |
+| `transpose 30` | Transpose “30” is out of range. | Use -24 to 24, e.g. transpose -12. |
+| a second `transpose`, or one after a note | Transpose can only be set once, before the first note. | Move it to the top of the score. |
+| a short bar 3 | Bar 3 is 3/4 long; the first full bar is 4/4. | Check the note lengths in bar 3. |
+| over 35 minutes | The score is longer than 35 minutes. | Split it into shorter scores. |
+| over 100 000 notes and rests | The score has more than 100000 notes and rests. | Split it into shorter scores. |
 
 ## Live MIDI keyboard (analysis)
 
