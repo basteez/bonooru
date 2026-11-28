@@ -8,12 +8,15 @@ license.workspace = true
 publish.workspace = true
 build = "build.rs"
 
-# Only `toml` and `serde`, exactly pinned (Story 5.1 D1: the `profile`
-# module parses mapping profiles; both crates are pure). Empty until Story
-# 5.1 (Story 3.2 D2). Enforced by tests/purity.rs (C.4).
+# Only `toml`, `serde` and `midly`, exactly pinned (Story 5.1 D1: the
+# `profile` module parses mapping profiles; Story 5.3: `score::midi` reads
+# MIDI files with midly, alloc only: its default features add rayon threads
+# and file access). All pure. Empty until Story 5.1 (Story 3.2 D2).
+# Enforced by tests/purity.rs (C.4).
 [dependencies]
 toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 serde = { version = "=1.0.229", features = ["derive"] }
+midly = { version = "=0.5.3", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 proptest = "=1.12.0"

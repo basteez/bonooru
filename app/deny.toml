@@ -37,6 +37,11 @@ allow = [
     # `clipboard` feature (Windows only). Its notice obligation covers source
     # copies only, not binaries.
     "BSL-1.0",
+    # Owner decision 2026-11-28 (Story 5.3, NFR-07): the Unlicense, an
+    # OSI-approved public-domain dedication (permissive, no attribution
+    # needed). It comes from `midly` 0.5.3, the MIDI file reader of
+    # ocb-core's `score::midi` (alloc only).
+    "Unlicense",
 ]
 confidence-threshold = 0.93
 # The list is the policy, not the current graph.

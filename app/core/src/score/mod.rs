@@ -1,12 +1,14 @@
 //! Scores (Story 5.2; CAP-1, FR-01, FR-02): the note model every importer
 //! produces, in integer µs from the score start (conventions: integer µs
 //! downstream of import). The text score parser is [`text`]; MIDI import
-//! (Story 5.3) produces the same [`Score`].
+//! ([`midi`], Story 5.3) produces the same notes, one row per track and
+//! channel, and each row gives a [`Score`].
 //!
 //! Pitches are MIDI numbers of the **written** pitch (scientific pitch
 //! notation, C4 = 60, A4 = 69). Moving a melody into the ocarina's sounding
 //! range is the range fit's job (Story 5.4), not the importer's.
 
+pub mod midi;
 pub mod text;
 
 /// The longest valid score: `2^31 − 1` µs (about 35 min), so the timeline's

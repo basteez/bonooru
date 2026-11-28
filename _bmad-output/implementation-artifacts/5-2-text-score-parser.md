@@ -4,7 +4,7 @@ baseline_commit: 4a1c987
 
 # Story 5.2: Text score parser
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
