@@ -103,8 +103,22 @@ fn c34_mono() {
         [n(72, 0, 1000), n(65, 1000, 500)]
     );
     assert!(pipeline::mono(&[]).is_empty());
-    // A zero-length input note is dropped.
+    // A zero-length input note is dropped, before the chord and overlap
+    // passes (review 2026-11-28): it neither wins a chord nor cuts a note.
     assert_eq!(pipeline::mono(&[n(60, 0, 0), n(62, 10, 5)]), [n(62, 10, 5)]);
+    assert_eq!(
+        pipeline::mono(&[n(60, 0, 500), n(72, 0, 0)]),
+        [n(60, 0, 500)]
+    );
+    assert_eq!(
+        pipeline::mono(&[n(60, 0, 1000), n(72, 500, 0)]),
+        [n(60, 0, 1000)]
+    );
+    // No overflow at the end of time.
+    assert_eq!(
+        pipeline::mono(&[n(60, u64::MAX - 1, 10), n(62, u64::MAX, 1)]),
+        [n(60, u64::MAX - 1, 1), n(62, u64::MAX, 1)]
+    );
 }
 
 /// AC 3: the search and its tie-breaks.
@@ -138,8 +152,23 @@ fn c34_auto_transpose() {
     let wide = [n(50, 0, 100), n(100, 100, 100)];
     let f = pipeline::fit(&wide, &auto(), &p);
     assert_eq!(f.report.folded + f.report.dropped, 1);
+    // One stays in either way; −12 (38 D, 88 E) has two naturals, the
+    // nearest shifts keeping 50 in (+21 …) have fewer.
+    assert_eq!(f.auto_shift, -12);
+    // Fewest out comes before natural notes (review 2026-11-28): 66 68 84
+    // fit at +5 (71 73 89, one natural); +11 (77 79 95) has three naturals
+    // but 95 is out of range.
+    assert_eq!(
+        pipeline::fit(
+            &[n(66, 0, 100), n(68, 100, 100), n(84, 200, 100)],
+            &auto(),
+            &p
+        )
+        .auto_shift,
+        5
+    );
     // Smallest |shift| among equal naturals: a single E4 (64) fits from +7
-    // (B4, 71) to +25; +8 is C5 (natural) and +7 is B4 (natural): +7.
+    // (B4, 71) to +24 (the search bound); +8 is C5 (natural) and +7 is B4 (natural): +7.
     assert_eq!(pipeline::fit(&[n(64, 0, 100)], &auto(), &p).auto_shift, 7);
     // The positive shift on a full tie: one note at 80 (G#5) fits from −9
     // to +9; the naturals at |shift| 1 are 79 (G5, −1) and 81 (A5, +1):
@@ -271,6 +300,10 @@ fn c34_percent() {
     let mut eight: Vec<Note> = (0..7).map(|i| n(72, i * 100, 100)).collect();
     eight.push(n(120, 700, 100));
     assert_eq!(pipeline::percent_in_range(&eight, 0, &p), 88);
+    // 199 of 200 rounds to 100 but is shown as 99: 100 means every note.
+    let mut many: Vec<Note> = (0..199).map(|i| n(72, i * 100, 100)).collect();
+    many.push(n(120, 19_900, 100));
+    assert_eq!(pipeline::percent_in_range(&many, 0, &p), 99);
 }
 
 proptest! {
@@ -278,7 +311,12 @@ proptest! {
 
     /// AC 7: invariants on random notes.
     #[test]
-    fn c34_invariants(raw in prop::collection::vec((0u8..128, 0u64..5_000, 1u64..3_000), 0..60), manual in prop::option::of(-30i8..30)) {
+    fn c34_invariants(
+        raw in prop::collection::vec((0u8..128, 0u64..5_000, 0u64..3_000), 0..60),
+        manual in prop::option::of(-30i8..30),
+        score_transpose in -12i8..12,
+        narrow_profile in any::<bool>(),
+    ) {
         let notes: Vec<Note> = raw.iter().map(|&(p, s, d)| n(p, s, d)).collect();
         let m = pipeline::mono(&notes);
         for w in m.windows(2) {
@@ -287,16 +325,45 @@ proptest! {
         }
         for x in &m {
             prop_assert!(x.duration_us > 0);
-            prop_assert!(notes.iter().any(|o| o.pitch == x.pitch && o.start_us == x.start_us));
+            // The skyline: the highest non-zero note starting there.
+            let top = notes.iter().filter(|o| o.start_us == x.start_us && o.duration_us > 0).map(|o| o.pitch).max();
+            prop_assert_eq!(Some(x.pitch), top);
         }
-        let p = oot();
-        let f = pipeline::fit(&m, &FitInput { score_transpose: 0, manual }, &p);
+        let p = if narrow_profile { narrow() } else { oot() };
+        let input = FitInput { score_transpose, manual };
+        let f = pipeline::fit(&m, &input, &p);
         prop_assert_eq!(f.notes.len(), m.len());
         prop_assert_eq!(f.report.in_range + f.report.folded + f.report.dropped, m.len());
-        for x in &f.notes {
+        for (i, (x, src)) in f.notes.iter().zip(&m).enumerate() {
+            prop_assert_eq!(x.index, i);
+            prop_assert_eq!((x.start_us, x.duration_us, x.written), (src.start_us, src.duration_us, src.pitch));
+            match x.status {
+                FitStatus::Dropped => prop_assert_eq!(x.pitch, None),
+                FitStatus::Folded { target } => {
+                    prop_assert_eq!(x.pitch, Some(target));
+                    prop_assert_eq!((i16::from(target) - x.shifted).rem_euclid(12), 0);
+                }
+                FitStatus::InRange => prop_assert_eq!(x.pitch.map(i16::from), Some(x.shifted)),
+            }
             if let Some(pitch) = x.pitch {
                 prop_assert!((p.range.low..=p.range.high).contains(&pitch));
             }
+        }
+        // The automatic shift is optimal: no shift has fewer out of range.
+        let base: Vec<i16> = m.iter().map(|x| i16::from(x.pitch) + i16::from(score_transpose)).collect();
+        let out = |s: i16| base.iter().filter(|&&b| !(i16::from(p.range.low)..=i16::from(p.range.high)).contains(&(b + s))).count();
+        let best = (-24..=24).map(out).min().unwrap_or(0);
+        prop_assert_eq!(out(i16::from(f.auto_shift)), best);
+        // "% in range" agrees with the automatic fit's count.
+        let a = pipeline::fit(&m, &FitInput { score_transpose, manual: None }, &p);
+        let pct = pipeline::percent_in_range(&m, score_transpose, &p);
+        if m.is_empty() {
+            prop_assert_eq!(pct, 0);
+        } else if a.report.in_range == m.len() {
+            prop_assert_eq!(pct, 100);
+        } else {
+            let want = ((a.report.in_range * 200 + m.len()) / (2 * m.len())).min(99);
+            prop_assert_eq!(usize::from(pct), want);
         }
     }
 }

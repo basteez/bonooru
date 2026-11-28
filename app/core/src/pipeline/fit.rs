@@ -83,7 +83,13 @@ pub struct Fit {
 /// first in input order stays.
 #[must_use]
 pub fn mono(notes: &[Note]) -> Vec<Note> {
-    let mut sorted: Vec<Note> = notes.to_vec();
+    // Zero-length notes first: one must not win a chord or cut a real note
+    // and then vanish (review 2026-11-28).
+    let mut sorted: Vec<Note> = notes
+        .iter()
+        .copied()
+        .filter(|n| n.duration_us > 0)
+        .collect();
     sorted.sort_by_key(|n| n.start_us);
     // One note per start: the highest; the first of equal pitches.
     let mut heads: Vec<Note> = Vec::with_capacity(sorted.len());
@@ -103,14 +109,14 @@ pub fn mono(notes: &[Note]) -> Vec<Note> {
     while let Some(n) = iter.next() {
         let mut note = *n;
         if let Some(next) = iter.peek() {
-            let end = note.start_us.saturating_add(note.duration_us);
-            if end > next.start_us {
+            // `duration > gap`, not `start + duration > next`: no overflow.
+            if note.duration_us > next.start_us - note.start_us {
                 note.duration_us = next.start_us - note.start_us;
             }
         }
-        if note.duration_us > 0 {
-            out.push(note);
-        }
+        // Starts are now strictly increasing, so a cut note keeps a
+        // positive length.
+        out.push(note);
     }
     out
 }
@@ -170,7 +176,9 @@ fn fold(p: i16, low: u8, high: u8) -> Option<u8> {
     }
 }
 
-/// Fits a mono line into the profile's range (see the module doc).
+/// Fits a mono line (the output of [`mono`]) into the profile's range (see
+/// the module doc). `FitNote::index` and `FitReport::affected` index into
+/// `notes`.
 #[must_use]
 pub fn fit(notes: &[Note], input: &FitInput, profile: &Profile) -> Fit {
     let (low, high) = (profile.range.low, profile.range.high);
@@ -225,9 +233,11 @@ pub fn fit(notes: &[Note], input: &FitInput, profile: &Profile) -> Fit {
     }
 }
 
-/// The share (0–100, rounded) of the mono notes inside the range after the
-/// automatic shift, before folds; 0 for no notes. The track picker (Story
-/// 5.7) and the fit summary (5.10) both read it from here.
+/// The share (0–100) of the mono notes inside the range after the automatic
+/// shift, before folds: rounded, but 100 only when every note is in range
+/// (99 at most otherwise; review 2026-11-28); 0 for no notes. The track
+/// picker (Story 5.7) reads it; the fit summary (5.10) shows `fit`'s counts
+/// for the shift in use.
 #[must_use]
 pub fn percent_in_range(notes: &[Note], score_transpose: i8, profile: &Profile) -> u8 {
     let line = mono(notes);
@@ -243,5 +253,10 @@ pub fn percent_in_range(notes: &[Note], score_transpose: i8, profile: &Profile) 
         profile,
     );
     let pct = (f.report.in_range * 200 + line.len()) / (2 * line.len());
-    u8::try_from(pct.min(100)).unwrap_or(100)
+    let pct = if f.report.in_range < line.len() {
+        pct.min(99)
+    } else {
+        100
+    };
+    u8::try_from(pct).unwrap_or(100)
 }

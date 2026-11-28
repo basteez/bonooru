@@ -128,6 +128,48 @@ None (D1–D6 technical, following the doc's Steps table).
 - [Source: app/core/src/profile.rs] `Range`
 - [Source: app/core/src/score/mod.rs] `Note`, `Score`
 
+### Review Findings (2026-11-28)
+
+Code review of `9463244..00aeb69` (Blind Hunter, Edge Case Hunter, Acceptance Auditor). The shipped behaviour meets AC 1–6 and D1–D6. The tie-break key `(out, −naturals, |shift|, −shift)` implements the owner decision, and every literal in C.34 was checked by hand. No panic or overflow path in the pitch math. The findings are a test gap, two `mono` edge cases and docs/evidence fixes.
+
+- [x] [Review][Decision] Percent rounds 199 of 200 up to 100 — AC 5 says `round()`, so `(199·200 + 200) / 400 = 100`: the picker shows "100 % in range" while `fit` folds one note. Options: keep `round` (as the AC says), or floor / cap at 99 unless every note is in range. [app/core/src/pipeline/fit.rs:245] → **Resolved (Claude, technical).** 100 % only when every note is in range, 99 at most otherwise, so the picker never claims a full fit while a note is folded. Test: 199 of 200 → 99. Docs updated. Red proof F22.
+- [x] [Review][Patch] (Med) No test separates "fewest out" from "most naturals" — a scratch mutation that swaps the first two keys of the tuple (naturals before out) keeps all five C.34 tests green. Input `[66, 68, 84]` (F#4 G#4 C6) on OoT: correct auto shift +5 (71 73 89, all in, 2 naturals); the mutant gives +11 (77 79 95: 3 naturals, 95 out). Add this case with its exact shift, pin `auto_shift` in the `wide` case too, and add the mutation to the red proofs. [app/core/tests/pipeline_fit.rs:136-140] → Fixed. `[66, 68, 84]` → +5 asserted, and the `wide` case's −12. Red proof F20 (naturals before fewest out) fails.
+- [x] [Review][Patch] (Low) A zero-length note wins its chord, then gets dropped — `mono` picks the head of each start before it filters zero durations. `mono(&[n(60,0,500), n(72,0,0)])` gives `[]` instead of `[n(60,0,500)]`. Also, `mono(&[n(60,0,1000), n(72,500,0)])` cuts the 60 to 500 µs for a note that then disappears. The importers can't produce this today; the public API and the Epic 9 editor can. Fix: filter `duration_us > 0` before the chord pass. Same function: the overlap check `start.saturating_add(dur) > next.start` misses an overlap when the sum saturates (`[n(60,u64::MAX−1,10), n(62,u64::MAX,10)]` stays overlapping); compare `duration_us > next.start_us − start_us` instead. [app/core/src/pipeline/fit.rs:86-112] → Fixed. Zero-length notes are filtered before the chord pass, and the overlap test compares `duration > gap`, so it cannot overflow. Tests cover the zero-length chord head, the zero-length cutter and the end of time. The final zero-length guard became dead code and was removed. Red proof F23.
+- [x] [Review][Patch] (Low) The proptest leaves out several invariants — it never checks: → Fixed. The proptest covers zero lengths, a score transpose, manual shifts and the narrow profile (the drop path). It checks the skyline, every per-note field, fold = whole octaves, that `auto_shift` is optimal by brute force, and "% in range" against `fit`.
+  - that the skyline keeps the highest pitch at each start (a "keep the lowest" mutant passes it);
+  - `percent_in_range == round(100 × fit(mono, auto).in_range / len)`, which is AC 5's "never disagree";
+  - the drop path, because OoT only;
+  - `pitch.is_none() ⇔ Dropped`, `Folded{target} ⇒ pitch == Some(target)`, `(pitch − shifted) % 12 == 0`, start and duration unchanged, `index == position`;
+  - a non-zero `score_transpose`.
+  
+  Add these, plus a brute-force optimality check of `auto_shift` over −24…+24. [app/core/tests/pipeline_fit.rs:276-301]
+- [x] [Review][Patch] (Low) Red-proof evidence is stale or incomplete — F4, F8 and F10–F17 cite line numbers 2 lines before the asserts in the committed test file. They ran before the zero-length lines (106-107) were added, and were not re-run. Also, "fold the wrong way" from the minimum list was never mutated: F12 only folds by a fifth. Re-run them on the final file (and add the new mutation from the Med finding above). [5-4-mono-reduction-and-range-fit.md Debug Log] → Fixed. Every red proof was re-run on the final test file (Debug Log, final table). F21 adds the wrong fold direction.
+- [x] [Review][Patch] (Low) Docs drift: → Fixed. FR-04 in `epics.md`, the `percent_in_range` and `fit` rustdocs, test plan C.34, the `+24` comment, and the README now mentions the positive-shift tie.
+  - `epics.md:42` FR-04 still gives the old tie-break (smallest shift, then natural notes).
+  - The `percent_in_range` rustdoc says the 5.10 fit summary "reads it from here". The summary shows `fit`'s counts, and those differ from the percent under a manual shift.
+  - The `fit` rustdoc doesn't say that its input must be `mono` output, nor that `report.affected` and `FitNote.index` index into `notes`.
+  - C.34 in the test plan leaves out the zero-length case and the chord-cut-by-next-start case.
+  - The test comment "to +25" should say +24 (the search bound).
+  - The README leaves out the positive-shift tie.
+  
+  [_bmad-output/planning-artifacts/epics.md:42, app/core/src/pipeline/fit.rs:173-175, 228-231, docs/test-plan.md C.34, app/core/tests/pipeline_fit.rs:142, app/README.md:9]
+- [x] [Review][Defer] 5.7 auto-select by "most notes in range" — the rounded u8 percent ties across tracks of different lengths. Rank by `fit(&mono(..)).report.in_range` instead. [app/core/src/pipeline/fit.rs:232] — deferred to Story 5.7
+- [x] [Review][Defer] The 5.10 stepper must clamp to ±24 itself — `fit` clamps silently (D4), so the stepper's large value could differ from `fit.shift`. [app/core/src/pipeline/fit.rs:182-184] — deferred to Story 5.10
+
+Dismissed (10):
+- Spread or humanized chords become short blips: D1.
+- No flag when a manual shift is clamped: D4.
+- Equal start and pitch keep the first note, not the longest: AC 2, stable.
+- Naturals are also counted on notes that will be dropped: unreachable on OoT, and part of the owner's order.
+- A melody already in range in F# major gets −6: a consequence of the owner decision.
+- The `narrow()` helper is fragile: its assert guards it.
+- The "a fifth high" case is really a fourth: still a valid tie-break test.
+- `affected` holds only indexes: the suggested types; the rustdoc fix is in the docs-drift finding.
+- `fit` doesn't call `mono` itself: covered by the rustdoc fix.
+- The old order in the UX `.working/sources-digest.md`: a working file.
+
+AC 9 (CI on three OS, Task 5) is still open, as expected at `review`.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -171,6 +213,40 @@ Claude Opus 5.5 (claude-opus-5-5)
 - `cargo test --workspace` twice: 589 passed, 0 failed (+5 C.34).
 - deny ok.
 
+**Review fixes (2026-11-28): red proofs re-run on the final test file.** F3 is gone: once zero-length notes are filtered up front, the guard it mutated was dead code and was removed. F23 mutates the up-front filter instead. F20–F23 are new.
+
+| # | Mutation | rc | First failure |
+|---|---|---|---|
+| F20 | naturals before fewest out | rc=101 | c34_auto_transpose --- FAILED; c34_invariants --- FAILED |
+| F21 | fold the wrong way (down when below) | rc=101 | c34_fit_proposal --- FAILED; thread 'c34_fit_proposal' (52049281) panicked at core/tests/pipeline_fit.rs:234:5: |
+| F22 | percent 100 with a note out | rc=101 | c34_percent --- FAILED; thread 'c34_percent' (52049664) panicked at core/tests/pipeline_fit.rs:306:5: |
+| F1 | chord keeps the lowest | rc=101 | c34_mono --- FAILED; c34_percent --- FAILED |
+| F2 | overlap not cut | rc=101 | c34_mono --- FAILED; c34_invariants --- FAILED |
+| F3 | zero-length kept | rc=0 |  |
+| F4 | search only -12..+12 | rc=101 | c34_percent --- FAILED; c34_invariants --- FAILED |
+| F5 | natural notes not before size (Ode +11) | rc=101 | c34_auto_transpose --- FAILED; thread 'c34_auto_transpose' (52051579) panicked at core/tests/pipeline_fit.rs:139:5: |
+| F6 | larger |shift| wins | rc=101 | c34_auto_transpose --- FAILED; thread 'c34_auto_transpose' (52052040) panicked at core/tests/pipeline_fit.rs:130:5: |
+| F7 | negative wins a full tie | rc=101 | c34_auto_transpose --- FAILED; thread 'c34_auto_transpose' (52052458) panicked at core/tests/pipeline_fit.rs:176:5: |
+| F8 | natural classes wrong (A# natural) | rc=101 | c34_auto_transpose --- FAILED; thread 'c34_auto_transpose' (52052845) panicked at core/tests/pipeline_fit.rs:149:5: |
+| F9 | manual ignored | rc=101 | c34_auto_transpose --- FAILED; c34_fit_proposal --- FAILED |
+| F10 | manual not clamped | rc=101 | c34_auto_transpose --- FAILED; thread 'c34_auto_transpose' (52053655) panicked at core/tests/pipeline_fit.rs:196:5: |
+| F11 | score transpose not added | rc=101 | c34_auto_transpose --- FAILED; c34_invariants --- FAILED |
+| F12 | fold by a fifth | rc=101 | c34_fit_proposal --- FAILED; c34_invariants --- FAILED |
+| F13 | a drop folded anyway | rc=101 | c34_fit_proposal --- FAILED; c34_invariants --- FAILED |
+| F14 | folded count off | rc=101 | c34_fit_proposal --- FAILED; c34_auto_transpose --- FAILED |
+| F15 | percent truncated | rc=101 | c34_percent --- FAILED; c34_invariants --- FAILED |
+| F16 | percent without mono | rc=101 | c34_percent --- FAILED; thread 'c34_percent' (52056105) panicked at core/tests/pipeline_fit.rs:298:5: |
+| F17 | percent with a manual shift | rc=101 | c34_percent --- FAILED; c34_invariants --- FAILED |
+| F18 | panic on a rare input | rc=101 | c34_invariants --- FAILED; thread 'c34_invariants' (52056940) panicked at core/src/pipeline/fit.rs:87:28: |
+| F19 | equal pitches keep the last | rc=101 | c34_mono --- FAILED; thread 'c34_mono' (52057345) panicked at core/tests/pipeline_fit.rs:89:5: |
+| F23 | zero-length notes kept | rc=101 | c34_mono --- FAILED; c34_invariants --- FAILED |
+
+**Green runs after the review fixes (macOS):** fmt and clippy ok; `cargo test --workspace` twice, 589 passed and 0 failed; deny ok.
+
+**Deferred** (from the review):
+- Story 5.7: rank tracks by `fit(&mono(..)).report.in_range`, not by the rounded percent.
+- Story 5.10: the stepper clamps to ±24 itself (`fit` clamps silently).
+
 ### Completion Notes List
 
 - **`ocb_core::pipeline`** (`pipeline/mod.rs`, `pipeline/fit.rs`):
@@ -200,3 +276,4 @@ Claude Opus 5.5 (claude-opus-5-5)
 - 2026-11-28: story created (ready-for-dev).
 - 2026-11-28: owner decision: the auto-transpose tie-break puts natural notes before shift size.
 - 2026-11-28: implemented (`ocb_core::pipeline`: mono, fit, percent_in_range; C.34; docs); 19 red proofs (one weak test strengthened); status review.
+- 2026-11-28: code review (1 decision, 5 patches, 2 defers) handled: "% in range" shows 100 only for a full fit, zero lengths filtered first, no overflow, the fewest-out-before-naturals test, a stronger proptest, docs; red proofs re-run.
