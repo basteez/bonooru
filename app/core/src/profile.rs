@@ -15,7 +15,7 @@ use std::fmt;
 use serde::Deserialize;
 
 /// The schema this version reads and writes.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// The message shown when a user copy is refused (Story 5.13 shows it).
 pub const USER_REFUSED_MESSAGE: &str =
@@ -29,7 +29,9 @@ pub struct Migration {
     pub apply: fn(&mut toml::Table) -> Result<(), ProfileError>,
 }
 
-/// The real migration chain: empty, schema 1 is the first.
+/// The real migration chain: empty. Schema 2 (Story 5.6) added the required
+/// `[[songs]]` table; a step from 1 would have to invent the song list, so
+/// a schema-1 copy is refused instead (no user copy existed yet).
 pub const MIGRATIONS: &[Migration] = &[];
 
 /// Why a profile text cannot be used.
@@ -207,6 +209,14 @@ pub struct Fingering {
     pub chart: bool,
 }
 
+/// An official song: the game ends free play when it recognises it (FR-05b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Song {
+    pub title: String,
+    /// Sounding MIDI pitches, in order.
+    pub pitches: Vec<u8>,
+}
+
 /// A validated mapping profile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -220,6 +230,8 @@ pub struct Profile {
     pub timing: Timing,
     pub cost: Cost,
     pub fingerings: Vec<Fingering>,
+    /// The official songs (Story 5.6).
+    pub songs: Vec<Song>,
 }
 
 /// Upper bounds that keep every duration inside `u32` µs with room
@@ -321,6 +333,14 @@ struct RawFile {
     timing: RawTiming,
     cost: RawCost,
     fingerings: Vec<RawFingering>,
+    songs: Vec<RawSong>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSong {
+    title: String,
+    pitches: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -595,6 +615,40 @@ fn validate(raw: RawFile) -> Result<Profile, ProfileError> {
             ));
         }
     }
+    // An empty list would silently turn the official-song warning off
+    // (review 2026-11-28): at least one song.
+    if raw.songs.is_empty() {
+        return Err(ProfileError::invalid("songs", 0, "at least one song"));
+    }
+    let mut songs: Vec<Song> = Vec::with_capacity(raw.songs.len());
+    for (i, raw_song) in raw.songs.into_iter().enumerate() {
+        let title = text_field(&format!("songs[{i}].title"), raw_song.title)?;
+        if songs.iter().any(|s| s.title == title) {
+            return Err(ProfileError::invalid(
+                format!("songs[{i}].title"),
+                format!("{title:?}"),
+                "duplicate song title",
+            ));
+        }
+        let n = raw_song.pitches.len();
+        if !(2..=16).contains(&n) {
+            return Err(ProfileError::invalid(
+                format!("songs[{i}].pitches"),
+                n,
+                "a song has 2 to 16 pitches",
+            ));
+        }
+        let mut pitches = Vec::with_capacity(n);
+        for (j, p) in raw_song.pitches.into_iter().enumerate() {
+            pitches.push(u8_in(
+                &format!("songs[{i}].pitches[{j}]"),
+                p,
+                i64::from(low),
+                i64::from(high),
+            )?);
+        }
+        songs.push(Song { title, pitches });
+    }
     let profile = Profile {
         schema: SCHEMA,
         name,
@@ -606,6 +660,7 @@ fn validate(raw: RawFile) -> Result<Profile, ProfileError> {
         timing,
         cost,
         fingerings,
+        songs,
     };
     // AD-15 at load: the report period is unknown, the frame time counts.
     profile.check_report_period(0)?;

@@ -295,11 +295,7 @@ fn typography(ui: &mut Ui) {
         .show(ui, |ui| {
             for (name, style) in theme::typography_tokens() {
                 ui.label(theme::rich(&theme::BODY_STRONG, *name).color(theme::TEXT_MUTED));
-                let sample = if style.size > 60.0 {
-                    "3"
-                } else {
-                    "Song of Storms"
-                };
+                let sample = if style.size > 60.0 { "3" } else { "Song title" };
                 let text = if style.letter_spacing_em > 0.0 {
                     sample.to_uppercase()
                 } else {

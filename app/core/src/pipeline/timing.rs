@@ -87,6 +87,18 @@ impl Timeline {
     }
 }
 
+/// An official song found in the played line (Story 5.6, FR-05b): the game
+/// would recognise it and end free play. A warning only: no fingering
+/// avoids it (the game matches by pitch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SongHit {
+    /// The song's title from the profile (the only game names, UX-DR63).
+    pub title: String,
+    /// The fit-line indexes of the matching presses, in order (an index
+    /// repeats when a long note's re-press is part of the song).
+    pub notes: Vec<usize>,
+}
+
 /// What the compile reports (indexes into the fit's line).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompileReport {
@@ -101,6 +113,8 @@ pub struct CompileReport {
     /// lead offset, the minimum press and rounding can push a note of a
     /// valid score just past the limit.
     pub beyond_limit: Vec<usize>,
+    /// Official songs in the played line, every occurrence, by first note.
+    pub songs: Vec<SongHit>,
 }
 
 /// A timeline and its report.
@@ -239,6 +253,34 @@ fn pieces(onset: i64, release: i64, r: &Rules) -> Vec<(i64, i64)> {
     out
 }
 
+/// Every occurrence of an official song as consecutive presses (exact
+/// sounding pitches, any tempo, any fingering; a sustain re-press is a
+/// press of its own, review 2026-11-28), ordered by its first press, then
+/// by the profile's song order. It never changes the timeline.
+fn detect_songs(played: &[(usize, u8)], p: &Profile) -> Vec<SongHit> {
+    let mut hits: Vec<(usize, usize, SongHit)> = Vec::new();
+    for (k, song) in p.songs.iter().enumerate() {
+        let n = song.pitches.len();
+        if n == 0 || n > played.len() {
+            continue;
+        }
+        for (i, window) in played.windows(n).enumerate() {
+            if window.iter().map(|c| c.1).eq(song.pitches.iter().copied()) {
+                hits.push((
+                    i,
+                    k,
+                    SongHit {
+                        title: song.title.clone(),
+                        notes: window.iter().map(|c| c.0).collect(),
+                    },
+                ));
+            }
+        }
+    }
+    hits.sort_by_key(|h| (h.0, h.1));
+    hits.into_iter().map(|h| h.2).collect()
+}
+
 /// Compiles a fitted line into a timeline (see the module doc).
 #[must_use]
 pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
@@ -318,6 +360,9 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
     let mut changes: Vec<(i64, State, Option<NoteRef>)> = Vec::new();
     let mut cur = (HAT_NEUTRAL, STICK_CENTER, STICK_CENTER);
     let mut last_release = 0i64;
+    // Every press in order (a sustain re-press counts again: the game hears
+    // it as another note), for official-song detection.
+    let mut presses: Vec<(usize, u8)> = Vec::new();
     for ((c, f), r) in cands.iter().zip(&fingerings).zip(&rel) {
         let m = mods(f, p);
         if m != cur {
@@ -329,6 +374,7 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             report.repressed.push(c.index);
         }
         for (s, e) in ps {
+            presses.push((c.index, c.pitch));
             let note = NoteRef {
                 index: c.index,
                 pitch: c.pitch,
@@ -339,6 +385,7 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             last_release = e;
         }
     }
+    report.songs = detect_songs(&presses, p);
     let end = State {
         flags: STATE_FLAG_END,
         ..NEUTRAL
