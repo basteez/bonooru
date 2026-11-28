@@ -152,7 +152,7 @@ Claude Opus 5.5 (claude-opus-5-5)
 - midly without its `strict` feature skips unknown chunks and stops quietly at a truncated one. A truncated file and a replaced track chunk first imported as `NoNotes` / `Ok`. `import` now compares the parsed track count with the count the header declares, so both are `Damaged`.
 - The purity gate flagged `File` in the doc comment "Standard MIDI File"; it was reworded.
 
-**Fixture:** `app/core/tests/fixtures/midi/ode.mid` (264 bytes) was written once with `OCB_WRITE_FIXTURES=1` by the test's own SMF writer. `.gitattributes` marks `app/core/tests/fixtures/midi/*.mid` as binary (`git check-attr`: `binary: set`).
+**Fixture:** `app/core/tests/fixtures/midi/ode.mid` (170 bytes) was written once with `OCB_WRITE_FIXTURES=1` by the test's own SMF writer. `.gitattributes` marks `app/core/tests/fixtures/midi/*.mid` as binary (`git check-attr`: `binary: set`).
 
 **Red proofs (E4-A3).** Each mutation was applied by a scratch script, the named test run, and the file restored. D10 removes both zero-length guards (ticks and µs): the first try removed only one and stayed green, because the other caught the note. G3 removes `Unlicense` from deny.toml and runs `cargo deny check licenses`.
 
