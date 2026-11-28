@@ -192,6 +192,13 @@ fn c30_validation_rules() {
             "max_sustain_ms = 40",
             "timing.max_sustain_ms",
         ),
+        // Story 5.5 review: room for two presses and a gap, 2 × 3 + 5 = 11
+        // frames; 183 ms is 10 frames at 60 Hz.
+        (
+            "max_sustain_ms = 6000",
+            "max_sustain_ms = 183",
+            "timing.max_sustain_ms",
+        ),
         (
             "start_lead_ms = 500",
             "start_lead_ms = -1",

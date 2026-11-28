@@ -1,0 +1,6 @@
+# title: Reference piece (all 19 pitches)
+# Story 5.5 golden: every sounding pitch of the OoT ocarina (B4-F6), written
+# at sounding pitch so the automatic shift is 0; 90 bpm, a quarter is 40 frames.
+tempo 90
+B4/4 C5/4 C#5/4 D5/4 D#5/4 E5/4 F5/4 F#5/4 G5/4 G#5/4 A5/4 A#5/4 B5/4 C6/4 C#6/4 D6/4 D#6/4 E6/4 F6/4
+E6/4 D#6/4 D6/4 C#6/4 C6/4 B5/4 A#5/4 A5/4 G#5/4 G5/4 F#5/4 F5/4 E5/4 D#5/4 D5/4 C#5/4 C5/4 B4/2
