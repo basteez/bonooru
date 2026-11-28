@@ -4,3 +4,5 @@ firmware/common/proto/vectors/*.txt text eol=lf
 
 # Binary MIDI fixtures: never touched by line-ending conversion (Story 5.3).
 app/core/tests/fixtures/midi/*.mid binary
+# Text score fixtures and golden timelines: LF everywhere (Story 5.5).
+app/core/tests/fixtures/scores/* text eol=lf
