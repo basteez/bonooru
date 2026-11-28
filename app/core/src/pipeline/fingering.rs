@@ -4,7 +4,10 @@
 //! chart one; a transition costs `dpad_change`, `stick_change` (plus
 //! `stick_through_centre` from up to down or back) and
 //! `same_button_retrigger`. Ties go to the earliest fingering in profile
-//! order.
+//! order. A transition that cannot be timed (the onsets are closer than
+//! the minimum press plus the release gap it needs) is infinitely
+//! expensive (review 2026-11-28), so a fast repeated note takes an
+//! alternative fingering instead of being dropped as too short.
 
 use crate::profile::{Fingering, Profile, StickDir};
 
@@ -33,11 +36,24 @@ fn transition_cost(a: &Fingering, b: &Fingering, p: &Profile) -> f64 {
     c
 }
 
+/// What the path needs from the timing rules: each note's onset frame, the
+/// minimum press and the release gap a transition needs.
+pub(crate) struct Timing<'a> {
+    pub onsets: &'a [i64],
+    pub press: i64,
+    pub need: &'a dyn Fn(&Fingering, &Fingering) -> i64,
+}
+
 /// The cheapest fingering for each pitch of `pitches`, or `None` if a pitch
 /// has no fingering (impossible for a validated profile and a fitted line:
-/// the profile covers every pitch of its range).
+/// the profile covers every pitch of its range). With `timing`, a
+/// transition whose onsets are closer than `press + need` costs infinity.
 #[must_use]
-pub fn path(pitches: &[u8], p: &Profile) -> Option<Vec<Fingering>> {
+pub(crate) fn path(
+    pitches: &[u8],
+    p: &Profile,
+    timing: Option<&Timing<'_>>,
+) -> Option<Vec<Fingering>> {
     let mut layers: Vec<Vec<Fingering>> = Vec::with_capacity(pitches.len());
     for &pitch in pitches {
         let options: Vec<Fingering> = p.fingerings_for(pitch).copied().collect();
@@ -61,9 +77,20 @@ pub fn path(pitches: &[u8], p: &Profile) -> Option<Vec<Fingering>> {
                     next_back.push(0);
                 }
                 Some(prev_layer) => {
+                    let gap = timing.and_then(|t| {
+                        let a = t.onsets.get(i.checked_sub(1)?)?;
+                        let b = t.onsets.get(i)?;
+                        Some((b - a, t))
+                    });
                     let mut best: Option<(f64, usize)> = None;
                     for (k, (g, c)) in prev_layer.iter().zip(&cost).enumerate() {
-                        let total = c + transition_cost(g, f, p);
+                        let fits = gap.is_none_or(|(d, t)| d >= t.press + (t.need)(g, f));
+                        let step = if fits {
+                            transition_cost(g, f, p)
+                        } else {
+                            f64::INFINITY
+                        };
+                        let total = c + step;
                         // Strictly better only: ties keep the earliest.
                         if best.is_none_or(|(b, _)| total < b) {
                             best = Some((total, k));

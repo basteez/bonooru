@@ -97,6 +97,10 @@ pub struct CompileReport {
     pub repressed: Vec<usize>,
     /// Dropped by the fit (never played).
     pub dropped: usize,
+    /// Not played because the timeline would reach 2^31 µs (AD-15): the
+    /// lead offset, the minimum press and rounding can push a note of a
+    /// valid score just past the limit.
+    pub beyond_limit: Vec<usize>,
 }
 
 /// A timeline and its report.
@@ -111,6 +115,9 @@ fn frame_of(us: u64, fr: u64) -> i64 {
     let v = (u128::from(us) * u128::from(fr) + 500_000) / 1_000_000;
     i64::try_from(v).unwrap_or(i64::MAX)
 }
+
+/// Every `t_us` stays below this (AD-8, AD-15).
+pub const T_US_LIMIT: u64 = 1 << 31;
 
 /// `round(k × 1 000 000 / fr)` µs, saturating to `u32`.
 fn time_of(k: i64, fr: u64) -> u32 {
@@ -164,6 +171,19 @@ struct Cand {
     end: i64,
 }
 
+/// The release gap a transition from `a` to `b` needs (frames): `G` for
+/// the same button, `L` for a modifier change, the larger for both.
+fn need(a: &Fingering, b: &Fingering, p: &Profile, rules: &Rules) -> i64 {
+    let same = a.button == b.button;
+    let change = mods(a, p) != mods(b, p);
+    match (same, change) {
+        (true, true) => rules.gap.max(rules.lead),
+        (true, false) => rules.gap,
+        (false, true) => rules.lead,
+        (false, false) => 0,
+    }
+}
+
 /// Release frames for the candidates with their fingerings (steal time).
 fn releases(c: &[Cand], fings: &[Fingering], p: &Profile, rules: &Rules) -> Vec<i64> {
     c.iter()
@@ -171,17 +191,7 @@ fn releases(c: &[Cand], fings: &[Fingering], p: &Profile, rules: &Rules) -> Vec<
         .map(|(i, n)| {
             let wanted = n.end.max(n.onset + rules.press);
             match (c.get(i + 1), fings.get(i), fings.get(i + 1)) {
-                (Some(next), Some(a), Some(b)) => {
-                    let same = a.button == b.button;
-                    let change = mods(a, p) != mods(b, p);
-                    let need = match (same, change) {
-                        (true, true) => rules.gap.max(rules.lead),
-                        (true, false) => rules.gap,
-                        (false, true) => rules.lead,
-                        (false, false) => 0,
-                    };
-                    wanted.min(next.onset - need)
-                }
+                (Some(next), Some(a), Some(b)) => wanted.min(next.onset - need(a, b, p, rules)),
                 _ => wanted,
             }
         })
@@ -198,7 +208,7 @@ struct Rules {
 
 /// The presses of one note from `onset` to `release` (sustain splits).
 fn pieces(onset: i64, release: i64, r: &Rules) -> Vec<(i64, i64)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(i64, i64)> = Vec::new();
     let mut t = onset;
     while t < release {
         let e = (t + r.sustain).min(release);
@@ -212,9 +222,12 @@ fn pieces(onset: i64, release: i64, r: &Rules) -> Vec<(i64, i64)> {
         // The last press: [release − P, release); earlier ones end G
         // before it and keep at least P (else they go).
         let last_start = release - r.press;
-        while out
-            .last()
-            .is_some_and(|&(s, _)| s + r.press > last_start - r.gap)
+        // Never the first press: it holds the onset (the profile
+        // validator keeps S ≥ 2P + G, so it always has room).
+        while out.len() > 1
+            && out
+                .last()
+                .is_some_and(|&(s, _)| s + r.press > last_start - r.gap)
         {
             out.pop();
         }
@@ -253,10 +266,19 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             })
         })
         .collect();
-    // Too short notes go, and the rest is fingered and timed again.
+    // Too short notes go, one at a time (the latest first), and the rest
+    // is fingered and timed again (review 2026-11-28: removing all of them
+    // at once dropped notes that would fit).
+    let need_of = |a: &Fingering, b: &Fingering| need(a, b, p, &rules);
     let (fingerings, rel) = loop {
         let pitches: Vec<u8> = cands.iter().map(|c| c.pitch).collect();
-        let fings = fingering::path(&pitches, p).unwrap_or_default();
+        let onsets: Vec<i64> = cands.iter().map(|c| c.onset).collect();
+        let timing = fingering::Timing {
+            onsets: &onsets,
+            press: rules.press,
+            need: &need_of,
+        };
+        let fings = fingering::path(&pitches, p, Some(&timing)).unwrap_or_default();
         if fings.len() != cands.len() {
             // A pitch without a fingering (not possible for a validated
             // profile and a fitted line): nothing is played.
@@ -265,23 +287,31 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             break (Vec::new(), Vec::new());
         }
         let rel = releases(&cands, &fings, p, &rules);
-        let short: Vec<usize> = cands
+        // A note whose release would reach 2^31 µs goes first (a tail).
+        let limit = cands
             .iter()
             .zip(&rel)
-            .enumerate()
-            .filter(|(_, (c, r))| **r - c.onset < rules.press)
-            .map(|(i, _)| i)
-            .collect();
-        if short.is_empty() {
+            .position(|(_, r)| u64::from(time_of(r + rules.lead, fr)) >= T_US_LIMIT);
+        if let Some(i) = limit {
+            report
+                .beyond_limit
+                .extend(cands.iter().skip(i).map(|c| c.index));
+            cands.truncate(i);
+            continue;
+        }
+        let short = cands
+            .iter()
+            .zip(&rel)
+            .rposition(|(c, r)| *r - c.onset < rules.press);
+        let Some(i) = short else {
             break (fings, rel);
+        };
+        if let Some(c) = cands.get(i) {
+            report.too_short.push(c.index);
         }
-        for &i in short.iter().rev() {
-            if let Some(c) = cands.get(i) {
-                report.too_short.push(c.index);
-            }
-            cands.remove(i);
-        }
+        cands.remove(i);
     };
+    report.beyond_limit.sort_unstable();
     report.too_short.sort_unstable();
     report.played = cands.len();
     // State changes per frame, in order; a later change at a frame wins.

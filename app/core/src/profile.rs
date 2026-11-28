@@ -609,14 +609,17 @@ fn validate(raw: RawFile) -> Result<Profile, ProfileError> {
     };
     // AD-15 at load: the report period is unknown, the frame time counts.
     profile.check_report_period(0)?;
-    if profile.max_sustain_us() <= profile.min_press_us() {
+    // A re-pressed long note needs room for two presses and a gap (Story
+    // 5.5 review: a shorter sustain moved onsets): S ≥ 2 × P + G frames.
+    let sustain_frames =
+        u64::from(profile.timing.max_sustain_ms) * u64::from(profile.frame_rate) / 1000;
+    let room = 2 * u64::from(profile.timing.min_press_frames)
+        + u64::from(profile.timing.min_gap_same_button_frames);
+    if sustain_frames < room {
         return Err(ProfileError::invalid(
             "timing.max_sustain_ms",
             profile.timing.max_sustain_ms,
-            format!(
-                "must be above the min press ({} us)",
-                profile.min_press_us()
-            ),
+            format!("must give at least 2 x min press + min gap = {room} frames"),
         ));
     }
     Ok(profile)

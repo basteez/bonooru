@@ -83,6 +83,9 @@ Source: `epics.md` › Epic 5 › Story 5.5; AD-9, AD-10, AD-15; `docs/score-for
 - **D4 Too short = not played.** The property tests require the minimums always to hold, and AD-15 forbids shifting onsets, so a note that cannot get `P` frames is skipped and reported. Epic 6 gates Play on `too_short.len() > 0`, and Story 5.10 shows "N notes too short". The skipped note does not count in the fingering path either: the fingering runs again on the played notes.
 - **D5 Modifiers between notes.** After a note is released, its modifiers stay set until the next change. That avoids extra D-pad and stick movement (the stick glides, U4), and a modifier alone sounds nothing. The final event returns everything to neutral.
 - **D6 Allow-list.** The fingering's button maps to `BTN_L/R/A/Y/X`. D-pad up/down maps to `HAT_UP` / `HAT_DOWN`. Stick up/down sets `ly` from `stick_up_ly` / `stick_down_ly` and `lx` from `stick_lx`. Otherwise everything is neutral. These are the same bits as `ocb_dev::timeline::allowed`.
+- **D8 Sustain tail (review 2026-11-28, supersedes AC 4's "merged … else dropped").** The last press of a re-pressed note ends at the note's release and lasts at least `P`. The press before it ends `G` earlier, and any press that would then be shorter than `P` goes, but never the first one. The note sounds to its end. The profile validator keeps `S ≥ 2P + G`.
+- **D9 Timing-aware fingering (review 2026-11-28).** A transition whose onsets are closer than `P` + the release gap it needs costs infinity, so fast repeated notes take alternative fingerings. Too-short notes are removed one at a time (the latest first), and notes past 2^31 µs go to `beyond_limit`.
+- **Spec notes (review 2026-11-28):** AC 8's "trailing # comments" became leading `# note …` lines, the only form `ocb-dev` parses. AC 4's "the only rule that changes a release" also covers the stretch to `P`. The planned `timeline.rs` lives inside `timing.rs`.
 - **D7 Sustain split.** `S` = `floor(max_sustain_ms × fr / 1000)` frames (6000 ms → 360 frames). Re-presses happen inside the note, the gap is `G`, and each re-press starts a new press of the same fingering, with no modifier change. Annotations mark every press of the note with the same `index`.
 
 ### Reference piece (AC 8; suggested text)
@@ -143,6 +146,40 @@ Pure tests; fixed proptest case count; delete regression files written by mutate
 ### Open questions for the owner
 
 None (D1–D7 follow AD-9/10/15 and the doc's rules; D4 follows the epic's "reported as N notes too short").
+
+### Review Findings (2026-11-28)
+
+Code review of `dcf7383..df81abf` (gds-code-review: Blind Hunter, Edge Case Hunter, Acceptance Auditor, plus scratch runs on hand-built `Fit`s against the bundled profile). The bundled-profile fuzz (200 000 lines) found no invariant violation. The findings are about dropped playable notes, the 2^31 limit, user profiles with a short sustain, spec drift and test strength.
+
+- [x] [Review][Decision] **The fingering ignores timing, so repeated notes are dropped although a playable fingering exists** (High). `fingering.rs:15-34`, called from `timing.rs:259`. A5 ×4 at 125 ms (sixteenths at 120 bpm; onsets at frames 0/8/15/23) → `too_short: [1]`. A5 at frames 0/4 → `too_short: [0]`. A5 at frames 0/7/14 → `too_short: [0, 1]`. A then Y+stick↓ (also A5) needs only L = 1 and plays every note. Epic 6 gates Play on `too_short > 0`, so any song with fast repeated notes becomes unplayable. Options: (a) a timing-aware transition cost (infinite when the onset gap < need + P); (b) before dropping a too-short note, re-run the Viterbi with that transition forbidden; (c) keep it and defer to Epic 7. → **Resolved (Claude, technical: option a).** A transition is infinitely expensive when its onsets are closer than P + need(a, b), so Viterbi takes a timeable alternative. Four A5 sixteenths at 120 bpm all play; A5 at frames 0 and 4 → Y + stick↓, A. Docs updated. Red proof U1.
+- [x] [Review][Decision] **The sustain tail rule differs from AC 4** (Medium). AC 4 says a tail shorter than P is "merged … else dropped". Since the previous piece is already S long, that means "drop". The code keeps the release, gives the last press P and moves the split earlier (`timing.rs:208-225`). A 362-frame note → presses f1–355 and f360–363, where AC 4 gives f1–361. The docs and C.35 (727 frames) follow the code, but no decision or Debug Log entry records the change, and T17 still names the old rule. Options: amend AC 4 and record it as a D8 (recommended), or implement drop-tail. → **Resolved (Claude, technical): keep the code's rule, recorded as D8** (below). The last press ends at the note's release and lasts at least P, and the split before it moves earlier. AC 4's "merge, else drop" is superseded.
+- [x] [Review][Decision] **`t_us` reaches 2^31 for valid scores near `MAX_SCORE_US`** (Medium). `timing.rs:116-121, 319, 341`. A5 starting at 2^31−1−100 000 µs for 100 000 µs → END at `t_us` 2 147 500 000, which is ≥ 2^31 (AD-15, AC 5). Cause: the +L offset, the stretch to P and rounding. `ocb_dev::timeline::parse` and the link refuse it. Past `u32::MAX` every event saturates to the same `t_us`: a hand-built fit at 5e9 µs gives one END while `played = 2`. Options: shrink `MAX_SCORE_US` by (L + P + 1) frames, or make `compile` check the limit and report or return an error instead of saturating. → **Resolved (Claude, technical).** `compile` leaves out the tail of notes whose release would reach 2^31 µs and reports them in `CompileReport::beyond_limit`; no `t_us` saturates. Test `c35_report`. Red proof U3.
+- [x] [Review][Patch] **Too-short removal drops notes that would fit once their neighbour is gone (violates D4)** [`timing.rs:268-283`]. Each pass removes every short note at once. L@0, R@2, A@4 (2 frames each) → `too_short: [0, 1]`, played 1; dropping only note 1 plays L f1–4 and A f5–8. A@0/7/14 → only note 2 plays; dropping note 1 alone keeps notes 0 and 2. 74/81/83/74 at 0/2/4/7 → played 2 instead of 3. Fix: remove one short note per pass, the latest first (a note's shortness depends only on its successor; this matches D2 "the later wins"), then time again. → Fixed. One short note per pass, the latest first. L, R, A at frames 0, 2, 4 → only R goes. Red proof U2.
+- [x] [Review][Patch] **A valid user profile with a short `max_sustain_ms` moves onsets** [`timing.rs:211-224`, `profile.rs:554`]. The validator only asks for `max_sustain` > min press. With `max_sustain_ms = 50` (S = 3), a 9-frame A5 at frame 0 gets a single press at f7–f10. With 100 ms (S = 6), a 10-frame note gets f8–f11. The onset moves and nothing is reported. Fix: the validator requires S ≥ 2P + G frames, and `pieces` never pops the first piece. → Fixed. The profile validator requires S ≥ 2P + G frames (C.30: 183 ms = 10 frames refused). `pieces` never removes the first press: U4 stays green by construction, because the validator, proven by U5, keeps that room.
+- [x] [Review][Patch] **The C.35 proptest cannot catch over-dropping or a lost press** [`pipeline_compile.rs:396-484`]. An implementation that marks every note too short passes. Fix: → Fixed. The proptest jitters starts up to 16 ms, and checks that every played note is annotated, that re-pressed means more than one press, that a too-short note had a candidate onset closer than P + max(G, L), and that consecutive states differ. The trivial check was dropped. 30 stress runs, no failure.
+  - assert that every `too_short` index really cannot get P against its played neighbours;
+  - assert that the number of distinct annotated indexes == `report.played`;
+  - assert that `repressed` == the played notes longer than S;
+  - add sub-frame µs jitter (every input today is frame-aligned).
+  - `w[1].0 >= w[0].1` cannot fail by construction: drop it or replace it.
+- [x] [Review][Patch] **AC 9: the "Fingering cost (first idea)" section was not updated** [`docs/score-format-and-mapping.md:33-44`]. It still says "first idea" and "Tuned after … Story 5.5". State the final rules: `stick_through_centre` only on a stick change, `non_natural` per node, earliest-fingering ties, re-run without too-short notes. → Fixed. The "Fingering cost" section is final (the infinity row, tuning status, the golden's non-chart share).
+- [x] [Review][Patch] **No test compiles a fit with dropped notes (AC 1)** [`pipeline_compile.rs:319-321`, which only asserts `dropped == 0`]. Compile a fit on the narrow profile C.34 uses and check that dropped notes are not played and are counted. The AC→measurement table names `c35_report`, which does not exist (it was folded into `c35_timeline_shape`). → Fixed. `c35_report`: a dropped note on the narrow profile, `beyond_limit`.
+- [x] [Review][Patch] **Missing red proofs from the story's minimum list** (Debug Log table). "END twice" has no mutation. "Annotations leaking into `wire()`" is prevented by the type (`(u32, State)`), which should be stated. → Fixed. U6 adds a second END, which the proptest catches. Annotations cannot leak into `wire()`: it returns `(u32, State)` by type.
+- [x] [Review][Patch] **The `ocb-dev` snapshot test is loose** [`app/tools/ocb-dev/tests/reference_timeline.rs`, which only asserts `events.len() > 37`]. Assert the exact row count of the golden. → Fixed. The `ocb-dev` test asserts exactly 91 rows.
+- [x] [Review][Patch] **Spec bookkeeping** (this file): → Fixed. AC 4, AC 8 and the File structure are amended below (D8 and the notes), and the `c35_grid` comment is corrected.
+  - AC 8 says annotations are "trailing `#` comments", but the code writes leading comment lines, which is the only form `ocb-dev` parses.
+  - AC 4 says steal is "the only rule that changes a release", but the extension to P also changes it.
+  - `pipeline/timeline.rs` (Task 3, File structure) was folded into `timing.rs`.
+  - The `c35_grid` comment says "frame 1 (16 667)", but the test asserts `f(2)` (lead offset) [`pipeline_compile.rs:192`].
+- [x] [Review][Defer] **The golden fixes the DESIGN DEFAULT cost weights' musical choices** [`reference.timeline.csv`]. 12 of the 37 notes use non-chart two-modifier fingerings: D5 on R+D↓+stick↓ instead of L, F5 on L+D↑+stick↑, D6 on Y+D↑+stick↑. They are in tune per the 45-combination table (within about 11 c) and follow the weights. The profile names Story 5.5 goldens as a tuning point, so this needs an owner listen (Story 1.6 / Epic 7 tuning). Deferred, weights not measured.
+- [x] [Review][Defer] **Viterbi ties compare `f64` sums exactly** [`fingering.rs:66-68, 84-86`]. "Earliest on a tie" can fail by one ulp for some weight sets. Integer costs (weights × 1000) would fix it. Deferred, not reachable with the current weights.
+- [x] [Review][Defer] **A missing fingering or a non-dropped `pitch: None` note is reported as too short or silently skipped** [`timing.rs:247-265`]. Unreachable with a validated profile and a real `fit()`. Deferred to a `debug_assert` or an `unplayable` field later.
+
+Dismissed (4):
+- `OCB_WRITE_FIXTURES` write mode passes trivially. This is the established pattern, also used in `score_midi.rs`.
+- G = 0 duplicate states and an endless `pieces` loop. The validator requires G ≥ 1 and refuses `max_sustain` ≤ min press.
+- A swap of A to B in one frame. U3 says the last pressed button sounds and the old one is released.
+- The modifier change in the same frame as the release. U4/D5 accept it, and the bundled-profile fuzz is clean.
 
 ## Dev Agent Record
 
@@ -205,6 +242,50 @@ Claude Opus 5.5 (claude-opus-5-5)
 - `cargo test --workspace` twice: 596 passed, 0 failed (+6 C.35, +1 `ocb-dev` `c35_reference_snapshot_parses`).
 - deny ok.
 
+**Review fixes (2026-11-28): red proofs re-run on the final code** (C.35 + C.30). U1–U6 are new. T11–T14 moved to the `need` function. T15 became T15b (removal is now one at a time). Green by construction, with the reason:
+- T24: equal states never arise.
+- U4: the validator keeps room for the first press (U5 proves the validator).
+
+| # | Mutation | rc | First failure |
+|---|---|---|---|
+| T15b | too short played anyway | rc=101 | c35_timing_rules --- FAILED; c35_properties --- FAILED |
+| U1 | fingering ignores timing | rc=101 | c35_timing_rules --- FAILED; thread 'c35_timing_rules' (52159380) panicked at core/tests/pipeline_compile.rs:277:5: |
+| U2 | every short note removed at once | rc=101 | c35_timing_rules --- FAILED; thread 'c35_timing_rules' (52159975) panicked at core/tests/pipeline_compile.rs:305:5: |
+| U3 | no 2^31 guard | rc=101 | c35_report --- FAILED; thread 'c35_report' (52160548) panicked at core/tests/pipeline_compile.rs:419:5: |
+| U4 | the first press may go | rc=0 |  |
+| U5 | sustain room not validated | rc=101 | c30_validation_rules --- FAILED; thread 'c30_validation_rules' (52161967) panicked at core/tests/profile.rs:50:18: |
+| U6 | END twice | rc=101 | c35_timeline_shape --- FAILED; c35_reference_golden --- FAILED |
+| T1 | dpad weight ignored | rc=101 | c35_fingering --- FAILED; thread 'c35_fingering' (52163119) panicked at core/tests/pipeline_compile.rs:159:5: |
+| T2 | stick weight ignored | rc=101 | c35_fingering --- FAILED; c35_timing_rules --- FAILED |
+| T3 | through-centre weight ignored | rc=101 | c35_reference_golden --- FAILED; thread 'c35_reference_golden' (52164375) panicked at core/tests/pipeline_compile.rs:484:5: |
+| T4 | same-button weight ignored | rc=101 | c35_reference_golden --- FAILED; c35_fingering --- FAILED |
+| T5 | non_natural ignored | rc=101 | c35_reference_golden --- FAILED; c35_fingering --- FAILED |
+| T6 | ties choose the last fingering | rc=101 | c35_reference_golden --- FAILED; thread 'c35_reference_golden' (52166116) panicked at core/tests/pipeline_compile.rs:484:5: |
+| T7 | end tie chooses the last | rc=101 | c35_timing_rules --- FAILED; c35_fingering --- FAILED |
+| T8 | onset floored | rc=101 | c35_grid --- FAILED; c35_timing_rules --- FAILED |
+| T9 | frame time floored | rc=101 | c35_timing_rules --- FAILED; c35_grid --- FAILED |
+| T10 | no lead offset | rc=101 | c35_timeline_shape --- FAILED; c35_grid --- FAILED |
+| T16 | no sustain split | rc=101 | c35_timing_rules --- FAILED; c35_properties --- FAILED |
+| T17 | last sustain piece kept short | rc=101 | c35_timing_rules --- FAILED; thread 'c35_timing_rules' (52169845) panicked at core/tests/pipeline_compile.rs:321:5: |
+| T18 | short note not extended to P | rc=101 | c35_timing_rules --- FAILED; c35_properties --- FAILED |
+| T19 | modifiers never led | rc=101 | c35_timeline_shape --- FAILED; c35_timing_rules --- FAILED |
+| T20 | END missing | rc=101 | c35_grid --- FAILED; c35_timeline_shape --- FAILED |
+| T21 | empty line without END | rc=101 | c35_timeline_shape --- FAILED; c35_report --- FAILED |
+| T22 | panic on a rare input | rc=101 | c35_properties --- FAILED; thread 'c35_properties' (52172899) panicked at core/src/pipeline/timing.rs:246:32: |
+| T23 | golden after a changed weight | rc=101 | c35_reference_golden --- FAILED; thread 'c35_reference_golden' (52173462) panicked at core/tests/pipeline_compile.rs:484:5: |
+| T24 | equal states not merged | rc=0 |  |
+| T11 | no steal | rc=101 | c35_timing_rules --- FAILED; c35_reference_golden --- FAILED |
+| T12 | need without G | rc=101 | c35_timing_rules --- FAILED; c35_properties --- FAILED |
+| T13 | need without L | rc=101 | c35_timing_rules --- FAILED; c35_reference_golden --- FAILED |
+| T14 | need max without G | rc=101 | c35_timing_rules --- FAILED; c35_reference_golden --- FAILED |
+
+**Green runs after the review fixes (macOS):** fmt and clippy ok; `cargo test --workspace` twice, 597 passed and 0 failed (+1 `c35_report`); deny ok; the C.35 proptest stress-run 30 times, no failure. The golden snapshot did not change: every quarter at 90 bpm is timeable.
+
+**Deferred** (from the review):
+- The owner should listen to the golden's fingering choices (12 of 37 non-chart): Story 1.6 material / Epic 7 tuning.
+- Exact `f64` ties in Viterbi: not reachable with the current weights.
+- Unreachable fallbacks (a pitch with no fingering, a non-dropped note with no pitch).
+
 ### Completion Notes List
 
 - **`pipeline/fingering.rs`:** `path(pitches, profile)`, a Viterbi with node cost `non_natural` (non-chart) and transition costs D-pad / stick / through-centre / same button. Strict `<` keeps ties on the earliest fingering. Exported as `fingering_path`.
@@ -229,6 +310,8 @@ Claude Opus 5.5 (claude-opus-5-5)
 - `app/core/tests/fixtures/scores/reference.txt` (new)
 - `app/core/tests/fixtures/scores/reference.timeline.csv` (new, golden)
 - `app/tools/ocb-dev/tests/reference_timeline.rs` (new)
+- `app/core/src/profile.rs` (review: the sustain room rule)
+- `app/core/tests/profile.rs` (review: the C.30 case)
 - `.gitattributes`
 - `app/README.md`
 - `docs/score-format-and-mapping.md`
@@ -241,3 +324,4 @@ Claude Opus 5.5 (claude-opus-5-5)
 
 - 2026-11-28: story created (ready-for-dev).
 - 2026-11-28: implemented (fingering Viterbi, the timing rules on frames, Timeline with annotations and CSV, reference golden, C.35); 24 red proofs (two weak tests strengthened, one rule unreachable by construction and asserted by the proptest); status review.
+- 2026-11-28: code review (3 decisions, 8 patches, 3 defers) handled: a timing-aware fingering, too-short removal one at a time, `beyond_limit` for 2^31, the sustain tail recorded as D8, profile sustain room S ≥ 2P + G, a stronger proptest, docs; red proofs re-run.

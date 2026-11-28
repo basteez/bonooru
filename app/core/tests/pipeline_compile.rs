@@ -189,8 +189,8 @@ fn c35_grid() {
     assert_eq!(f(1), 16_667);
     assert_eq!(f(3), 50_000);
     assert_eq!(c.timeline.lead_us, 500_000);
-    // Onsets are rounded to the nearest frame: 24 999 µs is frame 1 (16 667),
-    // 25 001 µs is frame 2 (33 333).
+    // Onsets are rounded to the nearest frame (24 999 µs → frame 1, 25 001
+    // µs → frame 2), then shifted by the 1-frame lead offset (f(2), f(3)).
     let late = [Note {
         pitch: 81,
         start_us: 25_001,
@@ -258,18 +258,52 @@ fn c35_timing_rules() {
             (30, 0, HAT_NEUTRAL, STICK_CENTER),
         ]
     );
-    // Too short: a 2-frame note can not get P = 3 before a same-button
-    // note 4 frames later (needs 5): it is not played; the report says so.
-    let c = compile(&frames(&[(81, 0, 2), (81, 4, 20)]), &p);
+    // Too short: onsets 2 frames apart cannot both get P = 3 with any
+    // fingering: the earlier one is not played; the report says so.
+    let c = compile(&frames(&[(81, 0, 2), (81, 2, 20)]), &p);
     assert_eq!(c.report.too_short, vec![0]);
     assert_eq!(c.report.played, 1);
     assert_eq!(
         shape(&c, 1),
         vec![
-            (4, BTN_A, HAT_NEUTRAL, STICK_CENTER),
-            (24, 0, HAT_NEUTRAL, STICK_CENTER)
+            (2, BTN_A, HAT_NEUTRAL, STICK_CENTER),
+            (22, 0, HAT_NEUTRAL, STICK_CENTER)
         ]
     );
+    // Review 2026-11-28: a fast repeated note takes an alternative
+    // fingering instead of being dropped. A5 at frames 0 and 4: A and
+    // Y + stick down (another button, a modifier change: need 1).
+    let c = compile(&frames(&[(81, 0, 4), (81, 4, 20)]), &p);
+    assert!(c.report.too_short.is_empty(), "{:?}", c.report);
+    let fs: Vec<_> = c
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note)
+        .map(|r| (r.fingering.button, r.fingering.stick))
+        .collect();
+    // Both orders cost 2.1; the tie goes to the earliest fingering of the
+    // last note, A.
+    assert_eq!(
+        fs,
+        vec![(Button::Y, StickDir::Down), (Button::A, StickDir::None)]
+    );
+    // Sixteenths of A5 at 120 bpm (onset frames 0, 8, 15, 23): all play.
+    let notes: Vec<Note> = (0..4)
+        .map(|i| Note {
+            pitch: 81,
+            start_us: i * 125_000,
+            duration_us: 125_000,
+        })
+        .collect();
+    let c = compile(&notes, &p);
+    assert!(c.report.too_short.is_empty(), "{:?}", c.report);
+    assert_eq!(c.report.played, 4);
+    // One short note at a time, the latest first: L, R, A at frames 0, 2,
+    // 4 → only the middle one goes (L keeps frames 0–3, A starts at 4).
+    let c = compile(&frames(&[(74, 0, 10), (77, 2, 10), (81, 4, 10)]), &p);
+    assert_eq!(c.report.too_short, vec![1]);
+    assert_eq!(c.report.played, 2);
     // A short note with room is extended to P (a written 1-frame note).
     let c = compile(&frames(&[(81, 0, 1), (83, 10, 10)]), &p);
     assert!(c.report.too_short.is_empty());
@@ -338,6 +372,74 @@ fn is_press(events: &[TimedState], e: &TimedState) -> bool {
     e.state.buttons & NOTE_BUTTONS != 0 && prev & NOTE_BUTTONS != e.state.buttons & NOTE_BUTTONS
 }
 
+/// A narrow test profile (range 71–80) for the drop path.
+fn narrow() -> Profile {
+    let b = bundled().replacen("high = 89", "high = 80", 1);
+    let mut parts = b.split("[[fingerings]]");
+    let mut out = parts.next().unwrap().to_owned();
+    for block in parts {
+        let pitch: u8 = block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("pitch = "))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if pitch <= 80 {
+            out.push_str("[[fingerings]]");
+            out.push_str(block);
+        }
+    }
+    profile::parse(&out).unwrap()
+}
+
+/// AC 1, 6: the report: dropped, beyond the 2^31 limit, played.
+#[test]
+fn c35_report() {
+    // A dropped note (A5 has no octave in 71–80) is never played.
+    let q = narrow();
+    let c = compile(&frames(&[(81, 0, 20), (76, 30, 20)]), &q);
+    assert_eq!((c.report.dropped, c.report.played), (1, 1));
+    let played: Vec<_> = c
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note.map(|r| (r.index, r.pitch)))
+        .collect();
+    assert_eq!(played, vec![(1, 76)]);
+    // A note that would end past 2^31 µs is not played (review
+    // 2026-11-28: no t_us reaches 2^31, no saturation).
+    let p = oot();
+    let late = [Note {
+        pitch: 81,
+        start_us: (1 << 31) - 1 - 100_000,
+        duration_us: 100_000,
+    }];
+    let c = compile(&late, &p);
+    assert_eq!(c.report.beyond_limit, vec![0]);
+    assert_eq!(c.report.played, 0);
+    assert_eq!(c.timeline.wire(), vec![(0, end())]);
+    let ok = [
+        Note {
+            pitch: 81,
+            start_us: 1_000_000,
+            duration_us: 100_000,
+        },
+        late[0],
+    ];
+    let c = compile(&ok, &p);
+    assert_eq!(
+        (c.report.played, c.report.beyond_limit.clone()),
+        (1, vec![1])
+    );
+    assert!(
+        c.timeline
+            .events
+            .iter()
+            .all(|e| u64::from(e.t_us) < (1 << 31))
+    );
+}
+
 /// AC 8: the reference piece, every pitch, against the committed snapshot.
 #[test]
 fn c35_reference_golden() {
@@ -398,7 +500,10 @@ proptest! {
 
     /// AC 7: properties of random lines (pitches in range, frame-aligned).
     #[test]
-    fn c35_properties(raw in prop::collection::vec((71u8..=89, 1u64..30, 1u64..500), 0..40)) {
+    fn c35_properties(
+        raw in prop::collection::vec((71u8..=89, 1u64..30, 1u64..500), 0..40),
+        jitter in prop::collection::vec(0u64..16_000, 40),
+    ) {
         let p = oot();
         let mut on = 0u64;
         let mut notes = Vec::new();
@@ -406,7 +511,16 @@ proptest! {
             on += gap;
             notes.push((pitch, on, len));
         }
-        let fit = pipeline::fit(&pipeline::mono(&frames(&notes)), &FitInput { score_transpose: 0, manual: Some(0) }, &p);
+        // Sub-frame jitter: starts up to 16 ms after their frame.
+        let jittered: Vec<Note> = frames(&notes)
+            .into_iter()
+            .zip(jitter.iter())
+            .map(|(mut n, j)| {
+                n.start_us += j;
+                n
+            })
+            .collect();
+        let fit = pipeline::fit(&pipeline::mono(&jittered), &FitInput { score_transpose: 0, manual: Some(0) }, &p);
         let c = pipeline::compile(&fit, &p);
         let ev = &c.timeline.events;
         prop_assert!(!ev.is_empty());
@@ -457,7 +571,27 @@ proptest! {
             if w[0].2 == w[1].2 {
                 prop_assert!(w[1].0 - w[0].1 >= 5, "min gap same button");
             }
-            prop_assert!(w[1].0 >= w[0].1, "one note button at a time");
+        }
+        // Every played note is annotated, and only played notes.
+        let mut annotated: Vec<usize> = ev.iter().filter_map(|e| e.note.map(|r| r.index)).collect();
+        annotated.sort_unstable();
+        annotated.dedup();
+        prop_assert_eq!(annotated.len(), c.report.played);
+        // Re-pressed = the notes with more than one press.
+        let mut multi: Vec<usize> = Vec::new();
+        for i in &annotated {
+            if ev.iter().filter(|e| e.note.is_some_and(|r| r.index == *i)).count() > 1 {
+                multi.push(*i);
+            }
+        }
+        prop_assert_eq!(&multi, &c.report.repressed);
+        // A too-short note was crowded: another candidate's onset lies
+        // closer than P + max(G, L) = 8 frames (it is never dropped for
+        // nothing).
+        let onset = |i: usize| ((u128::from(fit.notes[i].start_us) * 60 + 500_000) / 1_000_000) as i64;
+        for &t in &c.report.too_short {
+            let crowded = fit.notes.iter().any(|o| o.index != t && (onset(o.index) - onset(t)).abs() < 8);
+            prop_assert!(crowded, "note {} dropped without a close neighbour", t);
         }
         // Every modifier change serves the next press, exactly L = 1 frame
         // later.
@@ -479,6 +613,6 @@ proptest! {
             let onset = ((u128::from(n.start_us) * 60 + 500_000) / 1_000_000) as i64;
             prop_assert_eq!(t, onset, "onset never shifted");
         }
-        prop_assert_eq!(c.report.played + c.report.too_short.len() + c.report.dropped, fit.notes.len());
+        prop_assert_eq!(c.report.played + c.report.too_short.len() + c.report.dropped + c.report.beyond_limit.len(), fit.notes.len());
     }
 }

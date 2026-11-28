@@ -15,8 +15,8 @@ fn c35_reference_snapshot_parses() {
     let text = std::fs::read_to_string(&path).unwrap();
     let t = timeline::parse(&text).unwrap();
     assert_eq!(t.lead_us, 500_000);
-    // One press per note (37), each followed by a change, plus modifier
-    // changes and END: well over 37 rows, all on the allow-list.
-    assert!(t.events.len() > 37, "{} rows", t.events.len());
+    // The exact row count of the committed snapshot: 37 presses, their
+    // releases, the modifier changes and END, all on the allow-list.
+    assert_eq!(t.events.len(), 91);
     assert_eq!(t.events.last().unwrap().1, timeline::neutral_end());
 }

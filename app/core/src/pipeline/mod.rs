@@ -8,8 +8,7 @@ mod fingering;
 mod fit;
 mod timing;
 
-pub use fingering::path as fingering_path;
 pub use fit::{
     Fit, FitInput, FitNote, FitReport, FitStatus, SHIFT_MAX, fit, mono, percent_in_range,
 };
-pub use timing::{CompileReport, Compiled, NoteRef, TimedState, Timeline, compile};
+pub use timing::{CompileReport, Compiled, NoteRef, T_US_LIMIT, TimedState, Timeline, compile};
