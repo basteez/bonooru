@@ -139,7 +139,13 @@ fn c36_validation() {
     // A missing table is a shape error.
     let cut = &b[..b.find("\n[[songs]]").unwrap()];
     assert!(invalid(cut).contains("songs"), "{}", invalid(cut));
-    // Sixteen pitches and an empty list are fine.
+    // An empty list is refused (it would turn the warning off silently).
+    let empty = format!(
+        "songs = []\n{}",
+        &b[..b.find("\n# Official songs").unwrap()]
+    );
+    assert_eq!(invalid(&empty), "songs");
+    // Sixteen pitches are fine.
     let sixteen = format!("pitches = [{}]", ["74"; 16].join(", "));
     assert!(profile::parse(&b.replacen("pitches = [74, 77, 81, 81, 83]", &sixteen, 1)).is_ok());
 }
@@ -199,9 +205,10 @@ fn c36_detection() {
         },
         &p,
     );
+    let c = pipeline::compile(&fit, &p);
     assert_eq!(
-        pipeline::compile(&fit, &p).report.songs.len(),
-        1,
+        hits(&c),
+        vec![("Zelda's Lullaby".to_owned(), (0..6).collect::<Vec<_>>())],
         "found after the fit's shift"
     );
     // A shift by an octave plus a semitone is not.
@@ -214,8 +221,8 @@ fn c36_detection() {
         &p,
     );
     assert!(pipeline::compile(&fit, &p).report.songs.is_empty());
-    // Split by a too-short note (2 frames before the next onset): the
-    // played line is not consecutive with the song, so no hit.
+    // A foreign too-short note between song notes is not played, so the
+    // song's notes are consecutive in what the game hears: a hit.
     let mut split = line(SONGS[3].1, 400_000);
     split.insert(
         3,
@@ -226,10 +233,81 @@ fn c36_detection() {
         },
     );
     let c = compile(&split, &p);
-    // The inserted note goes (too short); the song's notes are now
-    // consecutive in the played line: a hit with the original indexes.
-    assert_eq!(c.report.too_short.len(), 1);
-    assert_eq!(hits(&c).len(), 1);
+    assert_eq!(c.report.too_short, vec![3]);
+    assert_eq!(
+        hits(&c),
+        vec![("Sun's Song".to_owned(), vec![0, 1, 2, 4, 5, 6])]
+    );
+    // One of the song's own notes too short (Sun's Song, its 4th note 20
+    // ms before the 5th): the game never hears it, so no hit.
+    let mut own = line(SONGS[3].1, 400_000);
+    own[3].duration_us = 20_000;
+    own[3].start_us = 4 * 400_000 - 20_000;
+    let c = compile(&own, &p);
+    assert_eq!(c.report.too_short, vec![3]);
+    assert!(hits(&c).is_empty(), "{:?}", hits(&c));
+    // An alternative fingering still matches (Spike 1.8): Serenade of Water
+    // with its two A5s 4 frames apart; the second A5 plays as Y + stick
+    // down, and the song is found.
+    let frame = |k: u64| (k * 1_000_000 + 30) / 60;
+    let ser: Vec<Note> = [(74u8, 0u64), (77, 30), (81, 60), (81, 64), (83, 90)]
+        .iter()
+        .map(|&(pitch, k)| Note {
+            pitch,
+            start_us: frame(k),
+            duration_us: frame(k + 4) - frame(k),
+        })
+        .collect();
+    let c = compile(&ser, &p);
+    let fs: Vec<_> = c
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note)
+        .map(|r| r.fingering.button)
+        .collect();
+    assert_ne!(fs[2], fs[3], "the two A5s on different buttons");
+    assert_eq!(
+        hits(&c),
+        vec![("Serenade of Water".to_owned(), vec![0, 1, 2, 3, 4])]
+    );
+    // A sustain re-press is a note the game hears (review 2026-11-28): L R
+    // A (held 7 s, re-pressed) Y is Serenade of Water (L R A A Y)…
+    let held = [
+        Note {
+            pitch: 74,
+            start_us: 0,
+            duration_us: 500_000,
+        },
+        Note {
+            pitch: 77,
+            start_us: 500_000,
+            duration_us: 500_000,
+        },
+        Note {
+            pitch: 81,
+            start_us: 1_000_000,
+            duration_us: 7_000_000,
+        },
+        Note {
+            pitch: 83,
+            start_us: 8_000_000,
+            duration_us: 500_000,
+        },
+    ];
+    let c = compile(&held, &p);
+    assert_eq!(c.report.repressed, vec![2]);
+    assert_eq!(
+        hits(&c),
+        vec![("Serenade of Water".to_owned(), vec![0, 1, 2, 2, 3])]
+    );
+    // …and Zelda's Lullaby with its X held 7 s is not the song any more.
+    let mut lull = line(SONGS[0].1, 500_000);
+    lull[1].duration_us = 7_000_000;
+    for n in lull.iter_mut().skip(2) {
+        n.start_us += 6_500_000;
+    }
+    assert!(hits(&compile(&lull, &p)).is_empty());
     // A played foreign note between them breaks it.
     let mut broken = SONGS[3].1.to_vec();
     broken.insert(3, 72);

@@ -94,7 +94,8 @@ impl Timeline {
 pub struct SongHit {
     /// The song's title from the profile (the only game names, UX-DR63).
     pub title: String,
-    /// The fit-line indexes of the matching notes, in order.
+    /// The fit-line indexes of the matching presses, in order (an index
+    /// repeats when a long note's re-press is part of the song).
     pub notes: Vec<usize>,
 }
 
@@ -252,10 +253,11 @@ fn pieces(onset: i64, release: i64, r: &Rules) -> Vec<(i64, i64)> {
     out
 }
 
-/// Every occurrence of an official song as consecutive played pitches
-/// (exact sounding pitches, any tempo, any fingering), ordered by its first
-/// note, then by the profile's song order. It never changes the timeline.
-fn detect_songs(played: &[Cand], p: &Profile) -> Vec<SongHit> {
+/// Every occurrence of an official song as consecutive presses (exact
+/// sounding pitches, any tempo, any fingering; a sustain re-press is a
+/// press of its own, review 2026-11-28), ordered by its first press, then
+/// by the profile's song order. It never changes the timeline.
+fn detect_songs(played: &[(usize, u8)], p: &Profile) -> Vec<SongHit> {
     let mut hits: Vec<(usize, usize, SongHit)> = Vec::new();
     for (k, song) in p.songs.iter().enumerate() {
         let n = song.pitches.len();
@@ -263,17 +265,13 @@ fn detect_songs(played: &[Cand], p: &Profile) -> Vec<SongHit> {
             continue;
         }
         for (i, window) in played.windows(n).enumerate() {
-            if window
-                .iter()
-                .map(|c| c.pitch)
-                .eq(song.pitches.iter().copied())
-            {
+            if window.iter().map(|c| c.1).eq(song.pitches.iter().copied()) {
                 hits.push((
                     i,
                     k,
                     SongHit {
                         title: song.title.clone(),
-                        notes: window.iter().map(|c| c.index).collect(),
+                        notes: window.iter().map(|c| c.0).collect(),
                     },
                 ));
             }
@@ -358,11 +356,13 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
     report.beyond_limit.sort_unstable();
     report.too_short.sort_unstable();
     report.played = cands.len();
-    report.songs = detect_songs(&cands, p);
     // State changes per frame, in order; a later change at a frame wins.
     let mut changes: Vec<(i64, State, Option<NoteRef>)> = Vec::new();
     let mut cur = (HAT_NEUTRAL, STICK_CENTER, STICK_CENTER);
     let mut last_release = 0i64;
+    // Every press in order (a sustain re-press counts again: the game hears
+    // it as another note), for official-song detection.
+    let mut presses: Vec<(usize, u8)> = Vec::new();
     for ((c, f), r) in cands.iter().zip(&fingerings).zip(&rel) {
         let m = mods(f, p);
         if m != cur {
@@ -374,6 +374,7 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             report.repressed.push(c.index);
         }
         for (s, e) in ps {
+            presses.push((c.index, c.pitch));
             let note = NoteRef {
                 index: c.index,
                 pitch: c.pitch,
@@ -384,6 +385,7 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
             last_release = e;
         }
     }
+    report.songs = detect_songs(&presses, p);
     let end = State {
         flags: STATE_FLAG_END,
         ..NEUTRAL

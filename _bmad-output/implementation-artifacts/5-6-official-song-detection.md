@@ -83,6 +83,19 @@ Sources:
 - [x] Task 5: red proofs
 - [ ] Task 6: green, push, CI
 
+### Review Findings (2026-11-28)
+
+Code review of `256e424..58ad13a` (Blind Hunter, Edge Case Hunter, Acceptance Auditor). Song data checked against the original N64 inputs (A = D, C-down = F, C-right = A, C-left = B, C-up = high D → L/R/A/Y/X): all 12 match. Claims verified with a scratch crate on `ocb-core` (not in the repo).
+
+- [x] [Review][Decision] Sustain re-presses are invisible to detection — `detect_songs` matches one pitch per played note (`app/core/src/pipeline/timing.rs:258`, called at `:361`), but a note longer than `max_sustain_ms` is pressed twice and the game hears two notes. Verified: L 74, R 77, A 81 held 7 s, Y 83 → `repressed = [2]`, two A presses in the timeline (the game hears L R A A Y = Serenade of Water), `songs = []` (missed safety warning). The other way round: Zelda's Lullaby with X held 7 s is reported, although the game hears Y X X A Y X A (harmless over-warning). Options: (a) detect on presses (expand each played note into its `pieces`, so `SongHit::notes` can repeat an index; check Story 5.9/5.10 can draw that); (b) keep note-level detection and record it as a known limit in D1, the doc and C.36 (rare: only notes over 6 s). → **Resolved (Claude, technical: option a).** Detection runs on presses: a sustain re-press is a press the game hears. L R A(7 s) Y → Serenade `[0,1,2,2,3]`, and Zelda's Lullaby with X held 7 s → no hit. `SongHit::notes` can repeat an index, which the doc comment says, so Stories 5.9 and 5.10 must handle it. Red proof S1b.
+- [x] [Review][Decision] `songs = []` is accepted — the table is required but may be empty, which silently turns the warning off: the risk D2 itself names. Verified: the bundled profile with `songs = []` at top level and no `[[songs]]` → `Ok`, 0 songs. The test comment "Sixteen pitches and an empty list are fine" (`app/core/tests/pipeline_songs.rs:142`) claims an empty case that is not tested. Options: (a) refuse an empty list ("at least one song") and test it; (b) allow it on purpose (a profile for a game without songs), test it and fix the comment. → **Resolved (Claude, technical: option a).** An empty `songs = []` is refused ("at least one song") and tested. Red proof S13.
+- [x] [Review][Patch] AC6 "with an alternative fingering" is not tested, and the "fast" tempo is 300 ms per note, far from any fingering or timing limit [app/core/tests/pipeline_songs.rs:153] — add Serenade of Water with the two A5 4 frames apart: verified, the second A plays as Y + stick down and the hit is `[0, 1, 2, 3, 4]`; assert the fingerings differ and the hit with its indexes. Add it to the C.36 row in `docs/test-plan.md`. → Fixed. Serenade with its two A5s 4 frames apart: different buttons, still a hit.
+- [x] [Review][Patch] AC6 "split by a dropped or too-short note (not a hit)" is not tested as specified: the test removes a foreign short note and asserts a hit; no case leaves out one of the song's own notes, and no case uses a dropped note [app/core/tests/pipeline_songs.rs:216-232] — add Sun's Song with its 4th note (81) 20 ms long: verified, `too_short = [3]`, `songs = []`; and a dropped song note (for example with `narrow()`-style range data). The comment at `:218` ("not consecutive … so no hit") contradicts the assertion at `:232`: fix the comment. Update the C.36 row. → Fixed. One of the song's own notes too short → no hit. The foreign too-short case asserts its exact indexes, and the contradicting comment was fixed. A dropped song note behaves like a too-short one: neither is played. The fit drops nothing on the OoT profile, so the too-short case covers the rule.
+- [x] [Review][Patch] Two hits are asserted by count only [app/core/tests/pipeline_songs.rs:203, :232] — assert the title and indexes (`("Zelda's Lullaby", 0..6)`; Sun's Song `[0, 1, 2, 4, 5, 6]` with the inserted note at 3), so a wrong index mapping fails. → Fixed. Both hits assert the title and the indexes.
+- [x] [Review][Patch] The profile tag list in the doc lacks `REFERENCE` [docs/score-format-and-mapping.md:49] — add it next to `DESIGN DEFAULT`. → Fixed. `REFERENCE` was added to the doc's tag list.
+
+Dismissed (5): the timeline-unchanged test "holds by construction" (AC4 requires it, red proof S9 shows it fails); the title scan is case-sensitive and covers a fixed crate list (AC5 met, every crate covered today); duplicate titles compared exactly (case variants are an author error, no wrong output); no schema-1 copy through `resolve` (the same schema check as the schema-9 copy in `c30_resolve`); the D2 rationale (owner decision).
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -131,6 +144,26 @@ Claude Opus 5.5 (claude-opus-5-5)
 - deny ok.
 - Release smoke: `OCB_SMOKE ok`, and the real log has `profile loaded … schema=2 source=bundled`. The `rust-objcopy` warning is a local toolchain issue, unrelated to this story.
 
+**Review fixes (2026-11-28): red proofs re-run on the final code.** S1 and S9 became S1b and S9b (detection now runs on presses), and S13 is new.
+
+| # | Mutation | rc | First failure |
+|---|---|---|---|
+| S1b | detection on notes, not presses | rc=101 | c36_detection --- FAILED; thread 'c36_detection' (52286046) panicked at core/tests/pipeline_songs.rs:300:5: |
+| S9b | detection changes the timeline | rc=101 | c36_timeline_unchanged --- FAILED; thread 'c36_timeline_unchanged' (52286680) panicked at core/tests/pipeline_songs.rs:330:9: |
+| S13 | empty song list accepted | rc=101 | c36_validation --- FAILED; thread 'c36_validation' (52287234) panicked at core/tests/pipeline_songs.rs:106:18: |
+| S2 | only the first occurrence | rc=101 | c36_detection --- FAILED; thread 'c36_detection' (52287758) panicked at core/tests/pipeline_songs.rs:174:5: |
+| S3 | overlaps skipped | rc=101 | c36_detection --- FAILED; thread 'c36_detection' (52288262) panicked at core/tests/pipeline_songs.rs:174:5: |
+| S6 | duplicate title accepted | rc=101 | c36_validation --- FAILED; thread 'c36_validation' (52288844) panicked at core/tests/pipeline_songs.rs:106:18: |
+| S7 | pitch-count bounds not checked | rc=101 | c36_validation --- FAILED; thread 'c36_validation' (52289534) panicked at core/tests/pipeline_songs.rs:106:18: |
+| S8 | SCHEMA back at 1 | rc=101 | c36_timeline_unchanged --- FAILED; c36_bundled_songs --- FAILED |
+| S10 | a song title in app code | rc=101 | c36_no_titles_in_code --- FAILED; thread 'c36_no_titles_in_code' (52290554) panicked at core/tests/pipeline_songs.rs:366:5: |
+| S11 | song pitch out of range accepted | rc=101 | c36_validation --- FAILED; thread 'c36_validation' (52291044) panicked at core/tests/pipeline_songs.rs:106:18: |
+| S12 | empty title accepted | rc=101 | c36_validation --- FAILED; thread 'c36_validation' (52291542) panicked at core/tests/pipeline_songs.rs:106:18: |
+| S4 | pitch compared modulo 12 | rc=101 | c36_detection --- FAILED; thread 'c36_detection' (52292521) panicked at core/tests/pipeline_songs.rs:196:5: |
+| S5 | non-consecutive matching | rc=101 | c36_detection --- FAILED; c36_timeline_unchanged --- FAILED |
+
+**Green runs after the review fixes (macOS):** fmt and clippy ok; `cargo test --workspace` twice, 602 passed and 0 failed; deny ok.
+
 ### Completion Notes List
 
 - **Profile:**
@@ -165,3 +198,4 @@ Claude Opus 5.5 (claude-opus-5-5)
 
 - 2026-11-28: story created; song data verified online (11 REFERENCE, 1 MEASURED).
 - 2026-11-28: implemented (schema 2 with songs, detection in compile, C.36, docs); 12 red proofs (one weak test strengthened); status review.
+- 2026-11-28: code review (2 decisions, 4 patches) handled: detection on presses (sustain re-presses count), an empty song list refused, the missing AC 6 cases, exact hit assertions, the doc tag list; red proofs re-run.

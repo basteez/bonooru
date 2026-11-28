@@ -615,6 +615,11 @@ fn validate(raw: RawFile) -> Result<Profile, ProfileError> {
             ));
         }
     }
+    // An empty list would silently turn the official-song warning off
+    // (review 2026-11-28): at least one song.
+    if raw.songs.is_empty() {
+        return Err(ProfileError::invalid("songs", 0, "at least one song"));
+    }
     let mut songs: Vec<Song> = Vec::with_capacity(raw.songs.len());
     for (i, raw_song) in raw.songs.into_iter().enumerate() {
         let title = text_field(&format!("songs[{i}].title"), raw_song.title)?;
