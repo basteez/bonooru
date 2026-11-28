@@ -187,6 +187,27 @@ r/4                # rest
 | over 35 minutes | The score is longer than 35 minutes. | Split it into shorter scores. |
 | over 100 000 notes and rests | The score has more than 100000 notes and rests. | Split it into shorter scores. |
 
+## MIDI import
+
+Read by `ocb_core::score::midi` (Story 5.3) with the `midly` crate (alloc only: no file access, no threads) into the common note model. The result is one row per (track, channel) that has notes. The track picker (Story 5.7) lists these rows as "name · ch N · N notes · N % in range".
+
+- **Files:** Standard MIDI Files, format 0, 1 or 2, with metrical (ticks per quarter) or SMPTE timing.
+- **Rows:** `name` is the track's name meta event, else "Track N" (1-based). `channel` is 1–16. Channel 10 (percussion) is skipped.
+- **Tempo:** formats 0 and 1 merge the tempo events of every track into one map; format 2 gives each track its own. The default is 120 bpm (500 000 µs per quarter) until the first tempo event. Ticks become µs per tempo segment from the segment start, as for text scores, so nothing drifts. With SMPTE timing a tick has a fixed length (`1 000 000 / (fps × subframes)` µs) and tempo events are ignored.
+- **Notes:**
+  - A Note On (velocity > 0) lasts until the matching Note Off, or a Note On with velocity 0, on the same channel and key.
+  - A Note On on a sounding key ends the earlier note and starts a new one.
+  - An unmatched Note Off is ignored.
+  - A note still open at the end of its track ends at the track's last event.
+  - Zero-length notes are dropped.
+  - Notes are sorted by start, then pitch.
+- **A row as a score:** title = the track name; tempo = the tempo at its first note, rounded to the nearest bpm; the tempo map; transpose 0.
+- **Errors** (the reason after "Couldn't open <file>: "):
+  - "not a MIDI file or score": the bytes do not start with `MThd`;
+  - "the file is damaged": `midly` cannot parse the file, it has fewer tracks than its header declares, it is over 16 MiB, or it holds over 100 000 notes;
+  - "the MIDI file has no notes": no note outside channel 10.
+- **CAP-1 golden test:** the Ode to Joy excerpt as a text score and as `app/core/tests/fixtures/midi/ode.mid` give identical note lists (C.33).
+
 ## Live MIDI keyboard (analysis)
 
 | Aspect        | File playback              | Live keyboard                                                                 |
