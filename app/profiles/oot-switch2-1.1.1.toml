@@ -17,6 +17,7 @@
 #   ESTIMATE        based on a rough observation (no tool, no error bar); to be confirmed. (No value uses it
 #                   since Story 1.6; kept for future values.)
 #   DESIGN DEFAULT  not measured at all; a starting value for the design, to be tuned later.
+#   REFERENCE       taken from a public source, not played on the console; the comment names the source.
 #
 # Caveats:
 # - Timing analysis: the analyser definitions behind the 1-frame U7 counts, U2 at 2 to 3 frames and the
@@ -27,7 +28,7 @@
 # - Allow-listed inputs only (AD-9): L, R, A, Y, X, D-pad up/down, left stick. No ZL (opens the song
 #   menu, U11), no ZR, no right stick.
 
-schema = 1  # integer schema version (AD-17); Story 5.1 owns the schema and bumps it on shape changes
+schema = 2  # integer schema version (AD-17); 2 since Story 5.6 added the required [[songs]] table (no migration from 1)
 
 [profile]
 name = "OoT Switch 2"  # label, not data; with game_version, the identity a user copy overrides (AD-17)
@@ -432,3 +433,59 @@ dpad = "up"
 stick = "up"
 pitch = 89
 chart = true
+
+# Official songs (Story 5.6, FR-05b, R2): the game recognises a song by its pitch sequence, at any tempo and with any
+# fingering, and the recognised song ends free play (test plan 1.8). The pipeline warns when consecutive played notes
+# match one; it never tries another fingering (no fingering avoids a match). Pitches are sounding MIDI numbers from the
+# [buttons] above (L 74, R 77, A 81, Y 83, X 86). Titles are the only game names in the app, shown only for a detected
+# song (UX-DR63). The Scarecrow's Song is composed by the player and has no fixed sequence: not listed.
+# REFERENCE source for the songs not measured: games.gg, "Ocarina of Time remake songs: all 12 melodies and their
+# inputs" (2026), Switch 2 inputs; Song of Time, Nocturne and Prelude also agree with web search snippets (2026-11-28).
+
+[[songs]]  # Y X A Y X A: MEASURED: test plan 1.8 (Spike 1.8), recognised in free play by pitch, also with an alternative fingering
+title = "Zelda's Lullaby"
+pitches = [83, 86, 81, 83, 86, 81]
+
+[[songs]]  # X Y A X Y A: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Epona's Song"
+pitches = [86, 83, 81, 86, 83, 81]
+
+[[songs]]  # R A Y R A Y: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Saria's Song"
+pitches = [77, 81, 83, 77, 81, 83]
+
+[[songs]]  # A R X A R X: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Sun's Song"
+pitches = [81, 77, 86, 81, 77, 86]
+
+[[songs]]  # A L R A L R: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Song of Time"
+pitches = [81, 74, 77, 81, 74, 77]
+
+[[songs]]  # L R X L R X: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Song of Storms"
+pitches = [74, 77, 86, 74, 77, 86]
+
+[[songs]]  # L X Y A Y A: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Minuet of Forest"
+pitches = [74, 86, 83, 81, 83, 81]
+
+[[songs]]  # R L R L A R A R: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Bolero of Fire"
+pitches = [77, 74, 77, 74, 81, 77, 81, 77]
+
+[[songs]]  # L R A A Y: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Serenade of Water"
+pitches = [74, 77, 81, 81, 83]
+
+[[songs]]  # L R L A R L: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Requiem of Spirit"
+pitches = [74, 77, 74, 81, 77, 74]
+
+[[songs]]  # Y A A L Y A R: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Nocturne of Shadow"
+pitches = [83, 81, 81, 74, 83, 81, 77]
+
+[[songs]]  # X A X A Y X: REFERENCE: games.gg 2026 (see above), not played on the console yet
+title = "Prelude of Light"
+pitches = [86, 81, 86, 81, 83, 86]

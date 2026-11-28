@@ -32,6 +32,9 @@ fn oot() -> Profile {
 /// keeping only the fingerings inside it.
 fn narrow() -> Profile {
     let b = bundled_text().replacen("high = 89", "high = 80", 1);
+    // The songs table (Story 5.6) has pitches above 80: cut it, and add one
+    // test song inside the narrow range after the kept fingerings.
+    let b = b[..b.find("\n# Official songs").unwrap()].to_owned();
     let mut parts = b.split("[[fingerings]]");
     let mut out = parts.next().unwrap().to_owned();
     for block in parts {
@@ -47,6 +50,7 @@ fn narrow() -> Profile {
             out.push_str(block);
         }
     }
+    out.push_str("\n[[songs]]\ntitle = \"Test\"\npitches = [71, 72]\n");
     let p = profile::parse(&out).unwrap();
     assert_eq!((p.range.low, p.range.high), (71, 80));
     p

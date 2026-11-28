@@ -49,7 +49,7 @@ Weights live in the profile's `[cost]` table (keys `dpad_change`, `stick_change`
 Source of truth: [`app/profiles/oot-switch2-1.1.1.toml`](../app/profiles/oot-switch2-1.1.1.toml) (bundled default for OoT 1.1.1, Story 1.5). Every value there has a comment with its test plan row and a tag (`MEASURED`, `MARGIN`, `OWNER CHOICE`, `ESTIMATE`, `DESIGN DEFAULT`). Shape (abridged; the rules are in › Loading and validation below):
 
 ```toml
-schema = 1                 # integer (AD-17)
+schema = 2                 # integer (AD-17); 2 since Story 5.6 ([[songs]])
 
 [profile]
 name = "OoT Switch 2"      # (name, game_version) = what a user copy overrides (AD-17)
@@ -96,6 +96,10 @@ dpad = "down"              # none / up / down
 stick = "down"             # none / up / down
 pitch = 71                 # measured sounding pitch = button + D-pad offset + stick offset
 chart = true               # true for the 19 chart fingerings
+
+[[songs]]                  # 12 official songs (Story 5.6); sounding pitches
+title = "Song of Time"
+pitches = [81, 74, 77, 81, 74, 77]
 ```
 
 Why these units: the three grid values are integer frames because every measurement is in frames and the pipeline snaps to the frame grid (2 or 5 frames in ms are not integers, so ms would risk off-by-one rounding at the snap). `max_sustain_ms` and `start_lead_ms` are not on the frame grid.
@@ -116,6 +120,8 @@ Only the core `profile` module (`ocb_core::profile`) parses a profile (AD-17); e
    - Cost weights are finite and ≥ 0.
    - Fingerings use a known button, D-pad and stick. Each pitch lies inside the range, no (button, dpad, stick) appears twice, and every pitch of the range has at least one fingering.
 5. **Timing floor (AD-15).** `min_press_frames` and `min_gap_same_button_frames` must last at least `2 × max(report_period_us, frame time)`. The frame time is `1 000 000 / frame_rate` µs, rounded down (16 666 at 60 Hz). At load the report period is unknown, so 2 frames is the floor. Once the controller's `INFO.report_period_us` is known, `Profile::check_report_period` applies the full rule (Play gating, Epic 6).
+
+**Official songs (Story 5.6, FR-05b).** `[[songs]]` is required. Each song has a non-empty, unique `title` and 2–16 sounding `pitches` inside the range. The game recognises a song by its pitch sequence, at any tempo and with any fingering, and the recognised song ends free play (test plan 1.8). So the pipeline reports every occurrence of a song as consecutive **played** notes (after the fit, the too-short removal and the time limit) as a warning (`CompileReport::songs`: the title and the note indexes). It never changes the fingering or the timeline. The bundled OoT profile lists the 12 official songs: Zelda's Lullaby is measured (test plan 1.8), and the other eleven are taken from a public guide (tag `REFERENCE`). The Scarecrow's Song is composed by the player and is not listed. Song titles appear only in this data and in the warning (UX-DR63). A schema-1 file is refused: a migration would have to invent the songs.
 
 **User copies.** A user copy is any `*.toml` file (extension in any case, not a dot-file such as `._x.toml`) in `<config dir>/profiles/`:
 - macOS: `~/Library/Application Support/Bonooru/profiles/`

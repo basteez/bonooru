@@ -375,6 +375,9 @@ fn is_press(events: &[TimedState], e: &TimedState) -> bool {
 /// A narrow test profile (range 71–80) for the drop path.
 fn narrow() -> Profile {
     let b = bundled().replacen("high = 89", "high = 80", 1);
+    // The songs table (Story 5.6) has pitches above 80: cut it, and add one
+    // test song inside the narrow range after the kept fingerings.
+    let b = b[..b.find("\n# Official songs").unwrap()].to_owned();
     let mut parts = b.split("[[fingerings]]");
     let mut out = parts.next().unwrap().to_owned();
     for block in parts {
@@ -390,6 +393,7 @@ fn narrow() -> Profile {
             out.push_str(block);
         }
     }
+    out.push_str("\n[[songs]]\ntitle = \"Test\"\npitches = [71, 72]\n");
     profile::parse(&out).unwrap()
 }
 

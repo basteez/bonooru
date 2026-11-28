@@ -63,7 +63,7 @@ fn user(name: &str, text: &str) -> UserFile {
 #[test]
 fn c30_bundled_values() {
     let p = profile::parse(&bundled()).unwrap();
-    assert_eq!(p.schema, 1);
+    assert_eq!(p.schema, 2);
     assert_eq!(p.name, "OoT Switch 2");
     assert_eq!(p.game_version, "1.1.1");
     assert_eq!(p.frame_rate, 60);
@@ -228,7 +228,8 @@ fn c30_validation_rules() {
     // A pitch of the range with no fingering: drop the only F6 row.
     let b = bundled();
     let at = b.rfind("[[fingerings]]").unwrap();
-    let uncovered = b[..at].to_owned();
+    let songs = b.find("\n# Official songs").unwrap();
+    let uncovered = format!("{}{}", &b[..at], &b[songs..]);
     assert_eq!(invalid_field(&uncovered), "fingerings");
     // Every error names its value and rule in its text.
     let e = profile::parse(&edit("min_press_frames = 3", "min_press_frames = 1")).unwrap_err();
@@ -280,7 +281,7 @@ fn c30_shape() {
         at + b[at..].find('\n').unwrap() + 1
     })
     .collect();
-    spots.push(b.find("schema = 1").unwrap());
+    spots.push(b.find("schema = 2").unwrap());
     for at in spots {
         let text = format!("{}zz_extra = 1\n{}", &b[..at], &b[at..]);
         let e = profile::parse(&text).unwrap_err();
@@ -304,47 +305,50 @@ fn c30_shape() {
 /// AC 6: schema check and the migration chain.
 #[test]
 fn c30_schema_and_migration() {
-    assert_eq!(profile::SCHEMA, 1);
+    assert_eq!(profile::SCHEMA, 2);
+    // Newer, older without a path, negative: refused with the value.
     for (to, found) in [
-        ("schema = 2", Some(2)),
+        ("schema = 3", Some(3)),
+        ("schema = 1", Some(1)),
         ("schema = 0", Some(0)),
         ("schema = -1", Some(-1)),
     ] {
-        let e = profile::parse(&edit("schema = 1", to)).unwrap_err();
+        let e = profile::parse(&edit("schema = 2", to)).unwrap_err();
         assert_eq!(e, ProfileError::Schema { found }, "{to}");
         assert_eq!(e.reason(), "schema");
     }
-    for to in ["schema = \"1\"", "schema = 1.0", ""] {
-        let e = profile::parse(&edit("schema = 1", to)).unwrap_err();
+    for to in ["schema = \"2\"", "schema = 2.0", ""] {
+        let e = profile::parse(&edit("schema = 2", to)).unwrap_err();
         assert_eq!(e, ProfileError::Schema { found: None }, "{to:?}");
     }
-    // A test-only step 0 → 1: schema 0 had no `start_lead_ms`.
+    // A test-only step 1 → 2: this "schema 1" had no `start_lead_ms`.
     fn add_start_lead(t: &mut toml::Table) -> Result<(), ProfileError> {
         let timing = t
             .get_mut("timing")
             .and_then(toml::Value::as_table_mut)
-            .ok_or(ProfileError::Schema { found: Some(0) })?;
+            .ok_or(ProfileError::Schema { found: Some(1) })?;
         timing.insert("start_lead_ms".to_owned(), toml::Value::Integer(250));
         Ok(())
     }
     let steps = [Migration {
-        from: 0,
+        from: 1,
         apply: add_start_lead,
     }];
-    let old = edit("schema = 1", "schema = 0").replacen("start_lead_ms = 500", "", 1);
+    let old = edit("schema = 2", "schema = 1").replacen("start_lead_ms = 500", "", 1);
     let p = profile::parse_with(&old, &steps).unwrap();
-    assert_eq!(p.schema, 1);
+    assert_eq!(p.schema, 2);
     assert_eq!(p.timing.start_lead_ms, 250);
-    // Without the step the same file is refused; schema 2 is never guessed.
+    // Without the step the same file is refused; schema 3 is never guessed.
     assert_eq!(
         profile::parse(&old).unwrap_err(),
-        ProfileError::Schema { found: Some(0) }
+        ProfileError::Schema { found: Some(1) }
     );
     assert_eq!(
-        profile::parse_with(&edit("schema = 1", "schema = 2"), &steps).unwrap_err(),
-        ProfileError::Schema { found: Some(2) }
+        profile::parse_with(&edit("schema = 2", "schema = 3"), &steps).unwrap_err(),
+        ProfileError::Schema { found: Some(3) }
     );
-    // The real chain is empty today (schema 1 is the first).
+    // The real chain is empty: schema 2 added a required table (Story 5.6)
+    // that no step could fill without inventing data.
     assert!(profile::MIGRATIONS.is_empty());
 }
 
@@ -412,7 +416,7 @@ fn c30_resolve() {
             &b.replacen("min_press_frames = 3", "min_press_frames = 1", 1),
         ),
         user("b-parse.toml", "schema = = 1"),
-        user("c-schema.toml", &b.replacen("schema = 1", "schema = 9", 1)),
+        user("c-schema.toml", &b.replacen("schema = 2", "schema = 9", 1)),
         UserFile {
             name: "a-io.toml".to_owned(),
             text: Err("permission denied".to_owned()),

@@ -4,7 +4,7 @@ baseline_commit: dcf7383
 
 # Story 5.5: Fingering and timing rules compile a timeline
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 

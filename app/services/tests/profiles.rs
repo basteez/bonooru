@@ -72,7 +72,7 @@ fn c31_load_from_dir() {
     );
     assert_eq!(
         lines[2],
-        "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=1 source=user file=\"mine.toml\""
+        "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=user file=\"mine.toml\""
     );
     // File names only, never a path.
     for l in &lines {
@@ -101,13 +101,13 @@ fn c31_log_lines() {
             "ignored file=\"a.toml\" reason=other_identity".to_owned(),
             "ignored file=\"c.toml\" reason=duplicate".to_owned(),
             "refused file=\"d.toml\" reason=invalid detail=\"timing.min_press_frames = 1: 16666 us is below 2 x max(report period, frame) = 33332 us\"".to_owned(),
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=1 source=user file=\"b.toml\"".to_owned(),
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=user file=\"b.toml\"".to_owned(),
         ]
     );
     assert_eq!(
         profiles::log_lines(&profiles::bundled_only()),
         vec![
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=1 source=bundled file=-"
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=bundled file=-"
                 .to_owned()
         ]
     );
