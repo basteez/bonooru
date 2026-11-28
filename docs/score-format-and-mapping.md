@@ -145,7 +145,7 @@ C4/4 C4/4 D4/4 E4/4 | E4/4. D4/8 D4/2 |
 r/4                # rest
 ```
 
-**Tokens.** Tokens are separated by spaces, tabs or line breaks (LF or CRLF); `|` may touch its neighbours (`E4/4|F4/4`).
+**Tokens.** Tokens are separated by spaces, tabs or line breaks (LF, CRLF or a lone CR); `|` may touch its neighbours (`E4/4|F4/4`).
 
 | Token | Meaning |
 |---|---|
@@ -156,17 +156,17 @@ r/4                # rest
 | `tempo 90` | quarter notes per minute, 20–400, anywhere; the number must be on the same line. The default is 120 until the first `tempo`. |
 | `transpose -12` | −24…+24, at most once, before the first note or rest |
 | `# …` | a comment to the end of the line, when `#` starts a token. Inside a token, `#` is a sharp: `C#5/4`. |
-| `# title: Name` | the title (the first one; later ones are plain comments) |
+| `# title: Name` | the title (the first non-empty one; later ones are plain comments) |
 
 **Pitch.** The written pitch in scientific notation: C4 = 60, A4 = 69, MIDI numbers, the same as in `.mid` files. The parser does not move notes into the ocarina's sounding range; the range fit does (Story 5.4), and it adds the score's `transpose` to the user's.
 
 **Time.** A whole note is 64 units. One unit lasts `3 750 000 / bpm` µs. Every position is computed from the start of its tempo segment, so a long score never drifts. A `tempo` change or a raw `ms` duration starts a new segment. Rests are gaps. A note lasts from its start to the next position.
 
-**Bar checks.** Bar 1 may be a pickup, and the last bar may be shorter. Every other bar must be as long as the first full bar (bar 2). A bar that holds a raw `ms` duration is not checked. A wrong bar is reported on the `|` that closes it, or on the last token of the last bar.
+**Bar checks.** The reference length is the most common length among the closed bars from bar 2 on (on a tie, the earliest), so one wrong bar is the one reported. Bar 1 may be a pickup and the last bar may be shorter; neither may be longer. Every other bar must match the reference. A bar that holds a raw `ms` duration or a bad token is not checked. An empty bar (`||`, or a leading `|`) is not a bar and takes no number. With no closed bar from bar 2 on, nothing is checked. A wrong bar is reported on the `|` that closes it, or on the last token of the last bar.
 
 **Limits.** Pitch at most G9 (127). A score lasts at most 2^31 − 1 µs (about 35 minutes; the timeline limit, AD-15) and holds at most 100 000 notes and rests.
 
-**Errors.** The parser never stops at the first error: it reports every error in text order, and its score is the last valid parse, everything before the first error, so the editor can keep drawing it (Epic 9). Each error has a line, a column span (characters, 1-based, end exclusive), a message and a fix line:
+**Errors.** The parser never stops at the first error: it reports every error in text order, and its score is the last valid parse, everything before the first token or limit error, so the editor can keep drawing it (Epic 9). A bar-length error leaves every note valid, so it does not cut the score. Each error has a line, a column span (characters, 1-based, end exclusive), a message and a fix line:
 
 | Example | Message | Fix |
 |---|---|---|
@@ -178,7 +178,7 @@ r/4                # rest
 | `D5` | Note “D5” has no length. | Add a length, e.g. D5/4. |
 | `C##4/4` | Only one sharp or flat per note: “C##4/4”. | Use one # or b, e.g. C#4/4. |
 | `E4:0` | Duration “0” ms is out of range. | Use 1 to 60000 ms, e.g. E4:250. |
-| `tempo` (no number) | “tempo” needs a number. | Write e.g. tempo 120. |
+| `tempo` (no number, or `tempo 120.5`) | “tempo” needs a number. | Write e.g. tempo 120. |
 | `tempo 10` | Tempo “10” is out of range. | Use 20 to 400, e.g. tempo 120. |
 | `transpose` (no number) | “transpose” needs a number. | Write e.g. transpose -12. |
 | `transpose 30` | Transpose “30” is out of range. | Use -24 to 24, e.g. transpose -12. |

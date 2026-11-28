@@ -170,6 +170,23 @@ None: D1–D10 are technical defaults; the draft format and UX copy are followed
 - [Source: _bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md] editor error example, Text editor
 - [Source: _bmad-output/planning-artifacts/architecture/architecture-bonooru-2026-11-19/ARCHITECTURE-SPINE.md] AD-15, conventions (time units)
 
+### Review Findings (2026-11-28)
+
+Code review of `4a1c987..e33593d` (layers: blind, edge case, acceptance). Every claim below was reproduced with a scratch binary against `ocb_core::score::text::parse`. C.32, purity and clippy are green as committed.
+
+- [x] [Review][Decision] **Which bar is the reference ("the first full bar")** (Medium) — `text.rs:450-476`, `544-549`. The reference is always bar 2, so a wrong bar 2 is never reported and the error lands on bar 1 and on every correct bar after it. `C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 |` gives "Bar 1 is 4/4 long; the first full bar is 3/4." plus the same error on bars 3 and 4, and nothing on bar 2. A long bar 2 does the same: `C4/1 | C4/1 C4/4 | C4/1 | C4/1 |` flags bars 3 and 4 ("… the first full bar is 5/4"). Because a bar error cuts the last valid parse, the live editor (Story 9.2) loses every note after bar 1 while the user is still typing bar 2. With only bar 1 and an unclosed last bar, nothing is checked: `C4/1 | C4/1 C4/1 C4/1` has no error. Options: (a) when bar 1 ≥ bar 2, bar 1 is the reference and bar 2 is flagged (a pickup can only be shorter); (b) the most common length among the closed bars 2…n−1 is the reference, and every other bar is flagged; (c) keep "bar 2" as documented and accept the cascade. Also decide whether a bar-check error should cut the last valid parse (AC 5 says yes today). → **Resolved (Claude, technical).** The reference is the most common length among the closed, checked bars from bar 2 on (ties: the earliest). Bar 1 and the last bar may be shorter, never longer. A bar-length error no longer cuts the last valid parse, because its notes are valid. Docs updated. Red proofs N1, N2.
+- [x] [Review][Patch] **A bar with a bad token is still bar-checked, and can become the reference** (Medium) [`text.rs:483-489`] — `C4/4 C4/4 C4/4 C4/4 | C4/4 Q4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 |` gives 4 errors: the real "Unknown note “Q4/4”." plus three bogus ones ("Bar 1 is 4/4 long; the first full bar is 3/4.", bars 3 and 4), and the cut moves to bar 1's `|`. Fix: set a `bar_bad` flag when a token fails to parse and treat that bar like an ms bar (not checked, never `first_bar` or `reference`), reset on `|`. → Fixed. A bar holding a bad token is unchecked and never the reference. Red proof N3.
+- [x] [Review][Patch] **Empty bars are counted** (Medium) [`text.rs:450-481`] — a final `||`, a leading `|`, or a line ending with `|` and the next one starting with `|` make an empty bar. `C4/1 | C4/1 ||` → "Bar 3 is 0/4 long; the first full bar is 4/4."; `C4/1 |\n| C4/1 |` → "Bar 1 is 4/4 long; the first full bar is 0/4." and a bar 3 error; `| C4/1 | C4/1 | C4/1 C4/4 |` reports "Bar 4" for what the user reads as bar 3. Fix: a `|` with no note or rest since the previous `|` (or since the start) is ignored: no bar number, no check. Add a C.32 case for each form. → Fixed. An empty bar is not a bar: no number, no check. Red proof N4.
+- [x] [Review][Patch] **A limit stop is followed by the final bar check** (Low) [`text.rs:506-529`, `543-549`] — AC 7 says one error, then stop. `tempo 20` + `C4/1 |` × 177 + `C4/1 C4/1 C4/1` gives two errors: "Bar 178 is 8/4 long …" (its length includes the refused 179th note) on the 178th note, then "The score is longer than 35 minutes."; the cut lands on the bar error, so the score has 177 notes instead of 178. Fix: remember that parsing stopped at a limit and skip the final bar check (or add the units to `bar_units` only after the limit check). → Fixed. After a limit stop no bar check runs, and the units of the refused note are not added. The test now has an open last bar of 8/4. Red proof N5 (it stayed green at first, because the old test's last bar was 4/4).
+- [x] [Review][Patch] **A non-integer number after a keyword gives two errors** (Low) [`text.rs:391-404`] — `tempo 120.5 C4/4` → "“tempo” needs a number." and "Unknown note “120.5”."; same for `transpose -3.5`. Fix: when the next token starts with a digit or a sign, consume it with the keyword error (span over the number), so it is not parsed as a note. → Fixed. A number-like token after a keyword is part of the keyword error. Red proof N6.
+- [x] [Review][Patch] **An empty title is kept** (Low) [`text.rs:84-87`, `380-384`] — `# title:\nC4/4` → `title = Some("")`. Fix: ignore an empty `# title:` (so `None`, or a later non-empty one wins); add a C.32 case. → Fixed. An empty title is ignored, so a later title counts. Red proof N7.
+- [x] [Review][Patch] **A lone CR is a column** (Low) [`text.rs:376-380`, `80`] — D10 says "a CR is never a column", but `C4/4\rH4/4` reports `H4/4` at column 6 (the CR counted as whitespace in the same line). Fix: treat a lone CR as a line break (like CRLF) or skip it without counting a column; pin it in C.32. → Fixed. LF, CRLF and a lone CR each end a line. Red proof N8.
+- [x] [Review][Patch] **Two tests measure less than the AC table says** (Low) [`app/core/tests/score_text.rs:194`, `526-537`] — `c32_no_drift` uses 2 000 sixteenths (AC 3 row: 10 000; the test plan says 2 000); AC 5 asks for "random edits of valid scores", but the second strategy is a token soup, not edits of a valid score. Fix: 10 000 sixteenths (or change the AC row with a reason), and a strategy that inserts, deletes or replaces random characters in `ODE`. → Fixed. `c32_no_drift` uses 10 000 sixteenths, or as many as fit in 35 minutes at that tempo (the AC row's 10 000 does not fit at 20–60 bpm). Added `c32_fuzz_edits`, which makes random character edits of the Ode excerpt. Red proof N9.
+- [x] [Review][Patch] **Red proof M2 has no failure line** (Low) [Debug Log, M2 row] — rc=101 with an empty "First failure" cell (E4-A3 asks for the pasted failure). Fix: re-run M2 and paste the first failure. → Fixed. M2 was re-run with every mutation on the final code (Debug Log, second table).
+- [x] [Review][Defer] **Error collection is unbounded** [`text.rs:483-488`] — deferred to Story 9.2 (live reparse on every keystroke) / 5.7 (file size cap): 500 000 tokens `x ` (1 MB) give 500 000 errors, 116 MB RSS and 0.63 s in a debug build. AC 7 caps notes and rests only. A cap on errors or on input size (with a new error row) belongs with the editor.
+
+Dismissed (5): `tempo fast` giving two errors (both true); MIDI pitches 0–10 unreachable (octave 0–9 by AC 2, lowest Cb0 = 11); Unicode whitespace (NBSP, U+2028) splitting tokens; the unreachable `u8::try_from` fallback; error ordering (sorted, checked by the proptest).
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -224,6 +241,54 @@ M24 (bar 1 longer than the first full bar) **stayed green at first**: no test co
 - `cargo test --workspace` twice: 573 passed, 0 failed (Story 5.1 ended at 563: +10 C.32).
 - deny ok.
 
+**Review fixes (2026-11-28): red proofs re-run on the final code.** Some mutations target code the review rewrote: M4, M9, M12 and M20 became M4b, M9b, M12b and M20b, and P1 and P2 replace M11, M19 and M24, which are marked "PATTERN NOT FOUND" below. The first M20 stayed green, because a second sort still ordered the output. M20b removes that output sort and fails.
+
+| # | Mutation | rc | First failure |
+|---|---|---|---|
+| P1 | bar 1 checked exactly (no pickup) | rc=101 | thread 'c32_bar_checks' (51753290) panicked at core/tests/score_text.rs:21:5: |
+| P2 | a long bar 1 or last bar accepted | rc=101 | thread 'c32_bar_checks' (51753749) panicked at core/tests/score_text.rs:40:5: |
+| N1 | reference is bar 2, not the most common length | rc=101 | thread 'c32_bar_checks' (51754228) panicked at core/tests/score_text.rs:40:5: |
+| N2 | a bar error cuts the parse | rc=101 | thread 'c32_bar_checks' (51754715) panicked at core/tests/score_text.rs:40:5: |
+| N3 | a bar with a bad token is checked | rc=101 | thread 'c32_bar_checks' (51755163) panicked at core/tests/score_text.rs:456:5: |
+| N4 | empty bars counted | rc=101 | thread 'c32_bar_checks' (51755576) panicked at core/tests/score_text.rs:21:5: |
+| N5 | bar check after a limit stop | rc=101 | thread 'c32_limits' (51756209) panicked at core/tests/score_text.rs:492:5: |
+| N6 | decimal after a keyword gives two errors | rc=101 | thread 'c32_tokens' (51756604) panicked at core/tests/score_text.rs:40:5: |
+| N7 | an empty title kept | rc=101 | thread 'c32_tokens' (51757013) panicked at core/tests/score_text.rs:150:5: |
+| N8 | a lone CR is a column | rc=101 | thread 'c32_tokens' (51757395) panicked at core/tests/score_text.rs:157:5: |
+| N9 | a panic on edited scores | rc=101 | thread 'c32_fuzz_edits' (51757902) panicked at core/src/score/text.rs:431:49: |
+| M1 | flat adds a semitone | rc=101 | thread 'c32_tokens' (51758296) panicked at core/tests/score_text.rs:97:5: |
+| M2 | octave base C0 = 0 | rc=101 |  |
+| M3 | dotted x2 | rc=101 | thread 'c32_tokens' (51759228) panicked at core/tests/score_text.rs:102:5: |
+| M4 | durations summed (drift) | PATTERN NOT FOUND |  |
+| M5 | no new segment at a tempo change | rc=101 | thread 'c32_segments' (51759624) panicked at core/tests/score_text.rs:170:5: |
+| M6 | no new segment after an ms note | rc=101 | thread 'c32_tokens' (51760082) panicked at core/tests/score_text.rs:117:5: |
+| M7 | # inside a token starts a comment | rc=101 | thread 'c32_tokens' (51760586) panicked at core/tests/score_text.rs:21:5: |
+| M8 | the last title wins | rc=101 | thread 'c32_tokens' (51761080) panicked at core/tests/score_text.rs:147:5: |
+| M9 | parsing stops at the first error | PATTERN NOT FOUND |  |
+| M10 | the prefix keeps notes after the error | rc=101 | thread 'c32_last_valid_parse' (51761603) panicked at core/tests/score_text.rs:374:5: |
+| M11 | the pickup bar is checked | PATTERN NOT FOUND |  |
+| M12 | an ms bar is checked | PATTERN NOT FOUND |  |
+| M13 | a message changed | rc=101 | thread 'c32_error_table' (51762056) panicked at core/tests/score_text.rs:284:9: |
+| M14 | a fix changed | rc=101 | thread 'c32_error_table' (51762568) panicked at core/tests/score_text.rs:284:9: |
+| M15 | span end off by one | rc=101 |  |
+| M16 | the 35-minute limit off | rc=101 | thread 'c32_limits' (51763558) panicked at core/tests/score_text.rs:482:5: |
+| M17 | the 100000-event limit off | rc=101 | thread 'c32_limits' (51764031) panicked at core/tests/score_text.rs:498:5: |
+| M18 | a panic on a rare input | rc=101 | thread 'c32_tokens' (51764523) panicked at core/src/score/text.rs:431:30: |
+| M19 | a long last bar not checked | PATTERN NOT FOUND |  |
+| M20 | errors not sorted | rc=0 |  |
+| M21 | tempo floor 10 | rc=101 | thread 'c32_error_table' (51765504) panicked at core/tests/score_text.rs:40:5: |
+| M22 | transpose twice accepted | rc=101 | thread 'c32_error_table' (51766027) panicked at core/tests/score_text.rs:40:5: |
+| M23 | tempo marks at the same time not merged | rc=101 | thread 'c32_note_model' (51766428) panicked at core/tests/score_text.rs:59:5: |
+| M24 | bar 1 longer than the first full bar accepted | PATTERN NOT FOUND |  |
+| M4b | durations summed (drift) | rc=101 | thread 'c32_segments' (51767287) panicked at core/tests/score_text.rs:191:5: |
+| M9b | parsing stops at the first error | rc=101 | thread 'c32_last_valid_parse' (51767778) panicked at core/tests/score_text.rs:381:5: |
+| M12b | an ms bar is checked | rc=101 | thread 'c32_bar_checks' (51768322) panicked at core/tests/score_text.rs:21:5: |
+| M20b | output errors not sorted | rc=101 | thread 'c32_fuzz_edits' (51768749) panicked at core/tests/score_text.rs:530:5: |
+
+**Green runs after the review fixes (macOS):** fmt and clippy `-D warnings` ok; `cargo test --workspace` twice, 574 passed and 0 failed (+1 `c32_fuzz_edits`); deny ok. The proptest regression files that the mutated builds wrote were deleted.
+
+**Deferred** (from the review): error collection is unbounded; cap it at Story 9.2 or 5.7, when the editor re-parses on every keystroke.
+
 ### Completion Notes List
 
 - **`ocb_core::score`** (`score/mod.rs`): `Note { pitch, start_us, duration_us }` (u64 µs), `TempoMark`, `Score { title, tempo_bpm, tempos, transpose, notes }`, `MAX_SCORE_US` = 2^31 − 1 and `MAX_EVENTS` = 100 000.
@@ -254,3 +319,4 @@ M24 (bar 1 longer than the first full bar) **stayed green at first**: no test co
 
 - 2026-11-28: story created (ready-for-dev).
 - 2026-11-28: implemented (`ocb_core::score`, the text parser, C.32, docs); 24 red proofs (one weak test strengthened); status review.
+- 2026-11-28: code review (1 decision, 8 patches, 1 defer) handled: the bar reference is the most common length, a bar error no longer cuts the parse, unchecked bars with bad tokens, empty bars, no bar check after a limit stop, a decimal after a keyword, an empty title, a lone CR; drift test at 10 000 notes and an edits fuzz.

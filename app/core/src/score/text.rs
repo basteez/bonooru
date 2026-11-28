@@ -16,7 +16,7 @@
 //! drifts; a tempo change or a raw `ms` duration starts a new segment.
 //! Parsing goes on after an error to report every one (in text order); the
 //! returned score is the last valid parse, everything before the first
-//! error. Never panics.
+//! token or limit error (a bar-length error does not cut it). Never panics.
 
 use super::{MAX_EVENTS, MAX_SCORE_US, Note, Score, TempoMark};
 
@@ -326,28 +326,102 @@ impl Builder {
     }
 }
 
-fn bar_error(
-    b: &mut Builder,
-    n: u64,
+/// A span: (line, col_start, col_end).
+type Span = (usize, usize, usize);
+
+/// One bar the user wrote (empty bars, `||`, are not bars).
+#[derive(Clone, Copy, Debug)]
+struct Bar {
+    /// 1-based, counting only non-empty bars.
+    number: u64,
     units: u64,
-    reference: u64,
-    line: usize,
-    cs: usize,
-    ce: usize,
-) {
-    b.error(
-        line,
-        cs,
-        ce,
-        (
-            format!(
-                "Bar {n} is {} long; the first full bar is {}.",
-                bar_fraction(units),
-                bar_fraction(reference)
-            ),
-            format!("Check the note lengths in bar {n}."),
+    /// Not checked: it holds a raw `ms` duration or a bad token.
+    unchecked: bool,
+    /// The closing `|`, or the last token of an unclosed last bar.
+    span: Span,
+    closed: bool,
+}
+
+/// The bar being written.
+#[derive(Clone, Copy, Debug, Default)]
+struct OpenBar {
+    units: u64,
+    unchecked: bool,
+    has_content: bool,
+    last: Option<Span>,
+}
+
+fn bar_message(n: u64, units: u64, reference: u64) -> Msg {
+    (
+        format!(
+            "Bar {n} is {} long; the first full bar is {}.",
+            bar_fraction(units),
+            bar_fraction(reference)
         ),
-    );
+        format!("Check the note lengths in bar {n}."),
+    )
+}
+
+/// The bar-check errors (AC 6, review 2026-11-28 D1): the reference is the
+/// most common length among the closed, checked bars from bar 2 on (ties:
+/// the earliest), so one wrong bar is the one reported. Bar 1 may be
+/// shorter (a pickup) and the last, unclosed bar may be shorter; neither
+/// may be longer. With no closed bar from bar 2 on, nothing is checked.
+fn bar_errors(bars: &[Bar]) -> Vec<ScoreError> {
+    let candidates: Vec<&Bar> = bars
+        .iter()
+        .filter(|b| b.closed && b.number >= 2 && !b.unchecked)
+        .collect();
+    let mut reference: Option<(u64, usize)> = None;
+    for c in &candidates {
+        let count = candidates.iter().filter(|o| o.units == c.units).count();
+        if reference.is_none_or(|(_, best)| count > best) {
+            reference = Some((c.units, count));
+        }
+    }
+    let Some((r, _)) = reference else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for b in bars.iter().filter(|b| !b.unchecked) {
+        let wrong = if b.number == 1 || !b.closed {
+            b.units > r
+        } else {
+            b.units != r
+        };
+        if wrong {
+            let (message, fix) = bar_message(b.number, b.units, r);
+            out.push(ScoreError {
+                line: b.span.0,
+                col_start: b.span.1,
+                col_end: b.span.2,
+                message,
+                fix,
+            });
+        }
+    }
+    out
+}
+
+/// The lines of `src`: LF, CRLF and a lone CR each end a line, so a CR is
+/// never a column (D10).
+fn lines(src: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while let Some(&c) = bytes.get(i) {
+        if c == b'\n' || c == b'\r' {
+            out.push(src.get(start..i).unwrap_or(""));
+            if c == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    out.push(src.get(start..).unwrap_or(""));
+    out
 }
 
 /// Parses a text score. Never panics; see the module doc.
@@ -367,18 +441,15 @@ pub fn parse(src: &str) -> Parsed {
         },
     ));
     let mut events = 0usize;
-    let mut bar_number = 1u64;
-    let mut bar_units = 0u64;
-    let mut bar_ms = false;
-    let mut bar_last: Option<(usize, usize, usize)> = None;
-    let mut first_bar: Option<(u64, (usize, usize, usize))> = None;
-    let mut reference: Option<u64> = None;
-    'lines: for (i, raw) in src.split('\n').enumerate() {
+    let mut bars: Vec<Bar> = Vec::new();
+    let mut open = OpenBar::default();
+    let mut stopped = false;
+    'lines: for (i, line) in lines(src).into_iter().enumerate() {
         let line_no = i + 1;
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
         let (toks, title) = tokenize(line, line_no);
         if let Some((pos, t)) = title
             && b.title.is_none()
+            && !t.is_empty()
         {
             b.title = Some((pos, t.to_owned()));
         }
@@ -388,11 +459,17 @@ pub fn parse(src: &str) -> Parsed {
             let lower = t.text.to_ascii_lowercase();
             if lower == "tempo" || lower == "transpose" {
                 let is_tempo = lower == "tempo";
-                let num = toks
-                    .get(k)
-                    .copied()
-                    .and_then(|n| int_token(n.text).map(|v| (n, v)));
+                let next = toks.get(k).copied();
+                let num = next.and_then(|n| int_token(n.text).map(|v| (n, v)));
                 let Some((n, v)) = num else {
+                    // A number-like token that is not an integer (`120.5`)
+                    // belongs to this error, not to a second one.
+                    if next.is_some_and(|n| {
+                        n.text
+                            .starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+                    }) {
+                        k += 1;
+                    }
                     let word = if is_tempo { "tempo" } else { "transpose" };
                     let fix = if is_tempo {
                         "Write e.g. tempo 120."
@@ -404,14 +481,13 @@ pub fn parse(src: &str) -> Parsed {
                 };
                 k += 1;
                 if is_tempo {
-                    let Ok(bpm) = u32::try_from(v) else {
+                    let bpm = u32::try_from(v)
+                        .ok()
+                        .filter(|_| (BPM_MIN..=BPM_MAX).contains(&v));
+                    let Some(bpm) = bpm else {
                         b.error_at(&n, tempo_range(n.text));
                         continue;
                     };
-                    if !(BPM_MIN..=BPM_MAX).contains(&v) {
-                        b.error_at(&n, tempo_range(n.text));
-                        continue;
-                    }
                     clock.restart();
                     clock.bpm = bpm;
                     b.tempos.push((
@@ -448,42 +524,27 @@ pub fn parse(src: &str) -> Parsed {
                 continue;
             }
             if t.text == "|" {
-                let n = bar_number;
-                let span = (t.line, t.col, t.end());
-                if !bar_ms {
-                    if n == 1 {
-                        first_bar = Some((bar_units, span));
-                    } else if let Some(r) = reference {
-                        if bar_units != r {
-                            bar_error(&mut b, n, bar_units, r, span.0, span.1, span.2);
-                        }
-                    } else {
-                        reference = Some(bar_units);
-                        if let Some((f, first_span)) = first_bar
-                            && f > bar_units
-                        {
-                            bar_error(
-                                &mut b,
-                                1,
-                                f,
-                                bar_units,
-                                first_span.0,
-                                first_span.1,
-                                first_span.2,
-                            );
-                        }
-                    }
+                // An empty bar (`||`, a leading `|`) is not a bar.
+                if open.has_content {
+                    bars.push(Bar {
+                        number: bars.len() as u64 + 1,
+                        units: open.units,
+                        unchecked: open.unchecked,
+                        span: (t.line, t.col, t.end()),
+                        closed: true,
+                    });
                 }
-                bar_number += 1;
-                bar_units = 0;
-                bar_ms = false;
-                bar_last = None;
+                open = OpenBar::default();
                 continue;
             }
             let item = match parse_item(t.text) {
                 Ok(item) => item,
                 Err(msg) => {
                     b.error_at(&t, msg);
+                    // A bar holding a bad token has an unknown length.
+                    open.unchecked = true;
+                    open.has_content = true;
+                    open.last = Some((t.line, t.col, t.end()));
                     continue;
                 }
             };
@@ -496,6 +557,7 @@ pub fn parse(src: &str) -> Parsed {
                         "Split it into shorter scores.".to_owned(),
                     ),
                 );
+                stopped = true;
                 break 'lines;
             }
             let (pitch, dur) = match item {
@@ -506,11 +568,9 @@ pub fn parse(src: &str) -> Parsed {
             let end = match dur {
                 Dur::Units(u) => {
                     clock.seg_units += u;
-                    bar_units += u;
                     clock.now()
                 }
                 Dur::Ms(ms) => {
-                    bar_ms = true;
                     let end = start.saturating_add(ms * 1000);
                     clock.seg_start = end;
                     clock.seg_units = 0;
@@ -525,9 +585,15 @@ pub fn parse(src: &str) -> Parsed {
                         "Split it into shorter scores.".to_owned(),
                     ),
                 );
+                stopped = true;
                 break 'lines;
             }
-            bar_last = Some((t.line, t.col, t.end()));
+            match dur {
+                Dur::Units(u) => open.units += u,
+                Dur::Ms(_) => open.unchecked = true,
+            }
+            open.has_content = true;
+            open.last = Some((t.line, t.col, t.end()));
             if let Some(pitch) = pitch {
                 b.notes.push((
                     t.pos(),
@@ -540,13 +606,23 @@ pub fn parse(src: &str) -> Parsed {
             }
         }
     }
-    // The last bar may be shorter than the first full bar, never longer.
-    if let (Some(r), Some(span)) = (reference, bar_last)
-        && !bar_ms
-        && bar_units > r
-    {
-        bar_error(&mut b, bar_number, bar_units, r, span.0, span.1, span.2);
+    // A limit stops the parse with one error: no bar check after it.
+    let mut bar_errs = Vec::new();
+    if !stopped {
+        if let (true, Some(last)) = (open.has_content, open.last) {
+            bars.push(Bar {
+                number: bars.len() as u64 + 1,
+                units: open.units,
+                unchecked: open.unchecked,
+                span: last,
+                closed: false,
+            });
+        }
+        bar_errs = bar_errors(&bars);
     }
+    // The last valid parse is cut at the first token or limit error. A bar
+    // length error leaves every note valid, so it does not cut (review
+    // 2026-11-28 D1: the editor keeps drawing while a bar is fixed).
     b.errors.sort_by_key(|e| (e.line, e.col_start));
     let cut = b.errors.first().map(|e| (e.line, e.col_start));
     let keep = |pos: &Pos| cut.is_none_or(|c| *pos < c);
@@ -571,6 +647,9 @@ pub fn parse(src: &str) -> Parsed {
         .map_or(DEFAULT_BPM, |m| m.bpm);
     let title = b.title.filter(|(p, _)| keep(p)).map(|(_, t)| t);
     let transpose = b.transpose.filter(|(p, _)| keep(p)).map_or(0, |(_, t)| t);
+    let mut errors = b.errors;
+    errors.extend(bar_errs);
+    errors.sort_by_key(|e| (e.line, e.col_start));
     Parsed {
         score: Score {
             title,
@@ -579,7 +658,7 @@ pub fn parse(src: &str) -> Parsed {
             transpose,
             notes,
         },
-        errors: b.errors,
+        errors,
     }
 }
 

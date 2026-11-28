@@ -146,6 +146,18 @@ fn c32_tokens() {
     let p = ok("#   title:  First  \n# title: Second\nC4/4");
     assert_eq!(p.score.title.as_deref(), Some("First"));
     assert_eq!(ok("C4/4").score.title, None);
+    // Review 2026-11-28: an empty title is ignored (a later one counts).
+    assert_eq!(ok("# title:\nC4/4").score.title, None);
+    assert_eq!(
+        ok("# title:\n# title: Later\nC4/4").score.title.as_deref(),
+        Some("Later")
+    );
+    // A lone CR ends a line (never a column).
+    let e = one_error("C4/4\rH4/4");
+    assert_eq!((e.line, e.col_start), (2, 1));
+    // A decimal after a keyword is one error, not two.
+    let e = one_error("tempo 120.5 C4/4");
+    assert_eq!(e.message, "“tempo” needs a number.");
     // Empty and comment-only scores.
     assert!(ok("").score.notes.is_empty());
     assert!(ok("# just a comment\n\n").score.notes.is_empty());
@@ -191,8 +203,9 @@ fn c32_segments() {
 /// AC 3: positions come from the segment start, so there is no drift.
 #[test]
 fn c32_no_drift() {
-    let n: u64 = 2_000;
     for bpm in [20u64, 47, 60, 97, 120, 333, 400] {
+        // 10 000 sixteenths, or as many as fit in the 35-minute limit.
+        let n: u64 = 10_000u64.min(((1u64 << 31) - 1) * bpm / 15_000_000);
         let src = format!("tempo {bpm}\n{}", "C4/16 ".repeat(n as usize));
         let s = ok(&src).score;
         assert_eq!(s.notes.len() as u64, n);
@@ -424,6 +437,31 @@ fn c32_bar_checks() {
     let e = one_error("C4/1 C4/4 | C4/1 | C4/1 |");
     assert_eq!(e.message, "Bar 1 is 5/4 long; the first full bar is 4/4.");
     assert_eq!((e.line, e.col_start, e.col_end), (1, 11, 12));
+    // Review 2026-11-28 (D1): the reference is the most common length
+    // from bar 2 on, so a wrong bar 2 is the one reported.
+    let e = one_error(
+        "C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 |",
+    );
+    assert_eq!(e.message, "Bar 2 is 3/4 long; the first full bar is 4/4.");
+    let e = one_error("C4/1 | C4/1 C4/4 | C4/1 | C4/1 |");
+    assert_eq!(e.message, "Bar 2 is 5/4 long; the first full bar is 4/4.");
+    // A bar error does not cut the last valid parse.
+    let p = text::parse("C4/1 | C4/2 | C4/1 | C4/1 | D4/4");
+    assert_eq!(p.errors.len(), 1);
+    assert_eq!(p.score.notes.len(), 5);
+    // A bar with a bad token is not checked (only the token's error).
+    let p = text::parse(
+        "C4/4 C4/4 C4/4 C4/4 | C4/4 Q4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 | C4/4 C4/4 C4/4 C4/4 |",
+    );
+    assert_eq!(p.errors.len(), 1);
+    assert_eq!(p.errors[0].message, "Unknown note “Q4/4”.");
+    // Empty bars are not bars: no error, no number taken.
+    ok("C4/1 | C4/1 ||");
+    ok("C4/1 |\n| C4/1 |");
+    let e = one_error("| C4/1 | C4/1 | C4/1 C4/4 |");
+    assert_eq!(e.message, "Bar 3 is 5/4 long; the first full bar is 4/4.");
+    // With no closed bar from bar 2 on, nothing is checked.
+    ok("C4/1 | C4/1 C4/1 C4/1");
     // A bar with a raw ms note is not checked.
     ok("C4/4 C4/4 C4/4 C4/4 | C4:250 | C4/1 |");
     // A last bar longer than the first full bar is an error, on its last token.
@@ -446,6 +484,14 @@ fn c32_limits() {
     assert_eq!(p.errors[0].fix, "Split it into shorter scores.");
     assert_eq!(p.score.notes.len(), 178);
     ok(&format!("tempo 20\n{}", "C4/1 ".repeat(178)));
+    // A limit stop is one error: no bar check runs after it.
+    // The open last bar holds two whole notes (8/4) before the third one
+    // hits the limit: without the stop rule it would also be a bar error.
+    let src = format!("tempo 20\n{}C4/1 C4/1 C4/1", "C4/1 | ".repeat(176));
+    let p = text::parse(&src);
+    assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+    assert_eq!(p.errors[0].message, "The score is longer than 35 minutes.");
+    assert_eq!(p.score.notes.len(), 178);
     // 100 000 notes and rests fit, the 100 001st does not.
     let src = "C4:1 ".repeat(100_001);
     let p = text::parse(&src);
@@ -458,9 +504,10 @@ fn c32_limits() {
 }
 
 fn check_invariants(src: &str, p: &Parsed) {
+    // LF, CRLF and a lone CR each end a line (D10).
     let lines: Vec<&str> = src
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .split("\r\n")
+        .flat_map(|l| l.split(['\n', '\r']))
         .collect();
     for e in &p.errors {
         assert!(e.line >= 1 && e.line <= lines.len(), "{e:?}");
@@ -519,6 +566,19 @@ proptest! {
     /// AC 5: arbitrary text never panics; errors and notes are well-formed.
     #[test]
     fn c32_fuzz_arbitrary(src in "(?s).{0,300}") {
+        let p = text::parse(&src);
+        check_invariants(&src, &p);
+    }
+
+    /// AC 5: random character edits of a valid score.
+    #[test]
+    fn c32_fuzz_edits(edits in prop::collection::vec((any::<prop::sample::Index>(), any::<char>()), 1..10)) {
+        let mut chars: Vec<char> = ODE.chars().collect();
+        for (i, c) in edits {
+            let at = i.index(chars.len());
+            chars[at] = c;
+        }
+        let src: String = chars.into_iter().collect();
         let p = text::parse(&src);
         check_invariants(&src, &p);
     }
