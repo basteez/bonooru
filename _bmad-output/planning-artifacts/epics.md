@@ -1103,7 +1103,7 @@ So that polyphonic or wide songs still become playable, with a clear report (FR-
 
 **Given** the profile range (B4–F6, sounding pitch)
 **When** auto transpose runs
-**Then** it tries every shift in −24…+24 and keeps the one with fewest out-of-range notes (tie: smallest shift, then most natural notes)
+**Then** it tries every shift in −24…+24 and keeps the one with fewest out-of-range notes (tie: most natural notes, then smallest shift, then the positive shift; owner decision 2026-11-28, Story 5.4)
 **And** a manual transpose value overrides it
 
 **Given** notes still out of range
