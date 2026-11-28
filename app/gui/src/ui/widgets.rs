@@ -320,3 +320,244 @@ fn paint_stop(ui: &Ui, rect: Rect, state: ButtonState) {
     painter.galley(egui::pos2(x, top), label, theme::STOP_IDLE_TEXT);
     painter.galley(egui::pos2(x, top + label_h), sub, sub_color);
 }
+
+/// The look of a [`text_button`] (Story 5.7): its text, fill, border,
+/// size and focus ring.
+#[derive(Clone, Copy, Debug)]
+pub struct TextButtonLook {
+    pub style: TypeStyle,
+    pub foreground: Color32,
+    pub fill: Option<Color32>,
+    /// Width and colour of a 1 pt-style inside border.
+    pub border: Option<(f32, Color32)>,
+    pub radius: f32,
+    pub padding_x: f32,
+    /// A fixed height, else [`Self::text_height`] plus `padding_y` twice.
+    pub height: Option<f32>,
+    /// The text's line height for the layout: a fixed whole number at least
+    /// the galley's height at every pixel density 1–2 (G.28), so nothing
+    /// moves with the density (G.1).
+    pub text_height: f32,
+    pub padding_y: f32,
+    /// The focus ring in `amber-ink` (on parchment) instead of `amber`.
+    pub on_parchment: bool,
+}
+
+impl TextButtonLook {
+    /// The empty state's Open… (`.pb.ink`): `ink` fill, `parchment` text.
+    #[must_use]
+    pub fn parchment_ink() -> Self {
+        use theme::components::parchment_button as pb;
+        Self {
+            style: theme::BUTTON_MD,
+            foreground: pb::FOREGROUND,
+            fill: Some(pb::FILL),
+            border: None,
+            radius: pb::RADIUS,
+            padding_x: pb::PADDING_X,
+            height: Some(pb::HEIGHT),
+            text_height: 20.0,
+            padding_y: 0.0,
+            on_parchment: true,
+        }
+    }
+
+    /// An example chip (`.chips span`): `ink` text in a 1 pt `note` pill.
+    #[must_use]
+    pub fn example_chip() -> Self {
+        use theme::components::example_chip as c;
+        Self {
+            style: theme::EXAMPLE_CHIP,
+            foreground: c::FOREGROUND,
+            fill: None,
+            border: Some((c::BORDER, c::BORDER_COLOR)),
+            radius: c::RADIUS,
+            padding_x: c::PADDING_X,
+            height: None,
+            text_height: 19.0,
+            padding_y: c::PADDING_Y,
+            on_parchment: true,
+        }
+    }
+
+    /// `components.button-small` (the song panel's Open… pill).
+    #[must_use]
+    pub fn button_small() -> Self {
+        use theme::components::button_small as b;
+        Self {
+            style: theme::BUTTON_SMALL,
+            foreground: b::FOREGROUND,
+            fill: None,
+            border: Some((b::BORDER, b::BORDER_COLOR)),
+            radius: b::RADIUS,
+            padding_x: b::PADDING_X,
+            height: None,
+            text_height: 18.0,
+            padding_y: b::PADDING_Y,
+            on_parchment: false,
+        }
+    }
+
+    /// The banner's ghost action (`.bb.g`).
+    #[must_use]
+    pub fn banner_ghost() -> Self {
+        use theme::components::banner_dialogue as b;
+        Self {
+            style: theme::BUTTON_MD,
+            foreground: b::FOREGROUND,
+            fill: None,
+            border: Some((1.0, b::GHOST_BORDER)),
+            radius: b::ACTION_RADIUS,
+            padding_x: b::ACTION_PADDING_X,
+            height: Some(b::ACTION_HEIGHT),
+            text_height: 20.0,
+            padding_y: 0.0,
+            on_parchment: false,
+        }
+    }
+}
+
+/// The size of a [`text_button`] with `label`.
+#[must_use]
+pub fn text_button_size(ctx: &egui::Context, look: &TextButtonLook, label: &str) -> egui::Vec2 {
+    let galley = paint::layout_line(ctx, &look.style, label, Color32::PLACEHOLDER);
+    let height = look
+        .height
+        .unwrap_or(look.text_height + 2.0 * look.padding_y);
+    vec2(galley.rect.width().ceil() + 2.0 * look.padding_x, height)
+}
+
+/// A text button in `look` (Story 5.7): the pointer states of
+/// `components.state-layer`, the focus ring, one `Role::Button` node named
+/// `label`. Placed at `rect` when given, else allocated in the layout.
+pub fn text_button(
+    ui: &mut Ui,
+    look: &TextButtonLook,
+    label: &str,
+    rect: Option<Rect>,
+) -> Response {
+    let size = text_button_size(ui.ctx(), look, label);
+    let (rect, resp) = match rect {
+        Some(r) => (r, ui.allocate_rect(r, Sense::click())),
+        None => ui.allocate_exact_size(size, Sense::click()),
+    };
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, true);
+        let painter = ui.painter();
+        let ppp = ui.ctx().pixels_per_point();
+        let corner = theme::corner(look.radius);
+        match look.fill {
+            Some(fill) => {
+                painter.rect_filled(rect, corner, state.tint(fill));
+            }
+            // An outline-only button shows the state layer as a faint wash.
+            None if state != ButtonState::Idle => {
+                painter.rect_filled(rect, corner, state.tint(Color32::TRANSPARENT));
+            }
+            None => {}
+        }
+        if let Some((width, color)) = look.border {
+            painter.rect_stroke(
+                rect,
+                corner,
+                paint::stroke(width, state.tint(color), ppp),
+                StrokeKind::Inside,
+            );
+        }
+        let galley = paint::layout_line(ui.ctx(), &look.style, label, look.foreground);
+        let pos = rect.center() - galley.rect.size() / 2.0 - galley.rect.min.to_vec2();
+        painter.galley(pos, galley, look.foreground);
+    }
+    paint::paint_focus_ring(ui, &resp, look.radius, look.on_parchment);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    resp
+}
+
+/// `components.track-picker` (Story 5.7, UX-DR15): a 34 pt `well` box with
+/// the chosen row's label and a painted amber caret; a click opens the
+/// list of `rows` under it. One `Role::ComboBox` node named "Track" with
+/// the chosen row as its value. Returns the box's response and the row
+/// chosen in this frame, if any.
+pub fn track_picker(
+    ui: &mut Ui,
+    width: f32,
+    rows: &[String],
+    selected: Option<usize>,
+) -> (Response, Option<usize>) {
+    use theme::components::track_picker as tp;
+    let value = selected
+        .and_then(|i| rows.get(i))
+        .cloned()
+        .unwrap_or_default();
+    let text_w = width - 2.0 * tp::PADDING_X - tp::CARET_SIZE - theme::spacing::S2;
+    let galley = paint::layout(
+        ui.ctx(),
+        &theme::SMALL,
+        &value,
+        theme::TEXT,
+        text_w,
+        Align::Min,
+    );
+    let height = (galley.rect.height() + 2.0 * tp::PADDING_Y).max(tp::MIN_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, true);
+        let painter = ui.painter();
+        let ppp = ui.ctx().pixels_per_point();
+        painter.rect_filled(rect, theme::corner(tp::RADIUS), state.tint(tp::FILL));
+        painter.rect_stroke(
+            rect,
+            theme::corner(tp::RADIUS),
+            paint::stroke(tp::BORDER, tp::BORDER_COLOR, ppp),
+            StrokeKind::Inside,
+        );
+        let pos = egui::pos2(
+            rect.left() + tp::PADDING_X,
+            rect.center().y - galley.rect.height() / 2.0,
+        );
+        painter.galley(pos, galley, theme::TEXT);
+        let caret = Rect::from_center_size(
+            egui::pos2(
+                rect.right() - tp::PADDING_X - tp::CARET_SIZE / 2.0,
+                rect.center().y,
+            ),
+            vec2(tp::CARET_SIZE, tp::CARET_SIZE),
+        );
+        symbols::paint_symbol(painter, caret, Symbol::ChevronDown, tp::CARET, ppp);
+    }
+    paint::paint_focus_ring(ui, &resp, tp::RADIUS, false);
+    resp.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, "Track");
+        info.current_text_value = Some(value.clone());
+        info
+    });
+    let mut chosen = None;
+    egui::Popup::menu(&resp)
+        .width(width)
+        .align(egui::RectAlign::BOTTOM_START)
+        .show(|ui| {
+            for (i, row) in rows.iter().enumerate() {
+                let label = theme::rich(&theme::SMALL, row.as_str()).color(theme::TEXT);
+                if ui
+                    .add(egui::Button::selectable(selected == Some(i), label))
+                    .clicked()
+                {
+                    chosen = Some(i);
+                }
+            }
+        });
+    (resp, chosen)
+}
+
+/// Text in a box of its size at `pos` (top-left), one `Role::Label` node.
+pub fn label_at(
+    ui: &mut Ui,
+    pos: egui::Pos2,
+    style: &TypeStyle,
+    text: &str,
+    color: Color32,
+) -> Response {
+    let galley = paint::layout_line(ui.ctx(), style, text, color);
+    let rect = Rect::from_min_size(pos, galley.rect.size());
+    text_node_colored(ui, rect, galley, Align2::LEFT_TOP, color)
+}

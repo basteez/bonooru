@@ -17,7 +17,7 @@
 //! | `SpaceConsume` | frame start | any other Space press outside a text edit | none: Space never activates a button | consumed |
 //! | `EnterRepeat` | frame start | Enter key repeat, no text edit focused | none: a held Enter activates once | consumed |
 //! | `EnterText` | frame start | Enter key repeat, a text edit focused | none (the text edit's) | left |
-//! | `Shortcut` | frame start | fresh Cmd (macOS) / Ctrl (Windows, Linux) combo of [`Shortcut`], no Alt, any context | reported | left |
+//! | `Shortcut` | frame start | fresh Cmd (macOS) / Ctrl (Windows, Linux) combo of [`Shortcut`], no Alt, any context | reported | left; Open consumed (Story 5.7) |
 //! | `PadKey` | gamepad pass | a mapped physical key, no Cmd/Ctrl | a [`KeyEdge`] | consumed |
 //! | `PadCommand` | gamepad pass | a mapped physical key with Cmd/Ctrl | a [`KeyEdge`] with `command` | left |
 //! | `FocusEsc` | gamepad pass | Esc press without modifiers | the panel loses focus | read |
@@ -69,8 +69,9 @@
 //! `Modifiers::command` (Cmd on macOS, Ctrl on Windows and Linux; Ctrl on
 //! macOS is not a shortcut, `EXPERIENCE.md`), matched by the logical key
 //! (so Cmd+Z follows the layout's letters), Alt held matches none; reported
-//! in every context in [`FrameKeys::shortcuts`] and left in the input.
-//! Since Story 5.0 nothing acts on them; the story that adds each feature
+//! in every context in [`FrameKeys::shortcuts`] and left in the input,
+//! except Open: Story 5.7 acts on it (the file dialog) and consumes it
+//! ([`Shortcut::keeps_event`]). The story that adds each other feature
 //! decides whether its row is consumed. Note for the Play stories: a
 //! Cmd/Ctrl+Enter left in the input also fake-clicks a focused button (egui
 //! clicks on Enter whatever the modifiers), so Play's rows must be consumed
@@ -181,6 +182,16 @@ pub enum Shortcut {
     Redo,
 }
 
+impl Shortcut {
+    /// Whether the shortcut's event is left in the input. Open is consumed
+    /// since Story 5.7, which acts on it; the others are left until their
+    /// stories act on them.
+    #[must_use]
+    pub const fn keeps_event(self) -> bool {
+        !matches!(self, Self::Open)
+    }
+}
+
 /// Cmd, Ctrl or macOS Cmd held: the one definition of "a Cmd/Ctrl combo".
 #[must_use]
 pub fn command_held(m: Modifiers) -> bool {
@@ -271,7 +282,7 @@ pub fn frame_route(e: &Event, cx: FrameContext) -> Option<FrameRoute> {
         Key::Enter if *repeat => Some(FrameRoute::new(Rule::EnterText, true)),
         _ if fresh => shortcut(*key, *modifiers).map(|s| FrameRoute {
             shortcut: Some(s),
-            ..FrameRoute::new(Rule::Shortcut, true)
+            ..FrameRoute::new(Rule::Shortcut, s.keeps_event())
         }),
         _ => None,
     }
@@ -285,7 +296,7 @@ pub struct FrameKeys {
     /// A fresh Space press for the preview (Story 5.11 acts on it; one flag
     /// per frame, see the module doc).
     pub listen: bool,
-    /// The frame's global shortcuts, in order (nothing acts on them yet).
+    /// The frame's global shortcuts, in order (the app acts on Open).
     pub shortcuts: Vec<Shortcut>,
 }
 

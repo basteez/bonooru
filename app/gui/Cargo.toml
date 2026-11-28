@@ -34,6 +34,13 @@ eframe = { version = "=0.37.0", default-features = false, features = [
 ] }
 egui = "=0.37.0"
 raw-window-handle = "=0.6.2"
+# The native file dialog (Story 5.7 D2, E4-A6: MIT, MSRV 1.92). No
+# `wayland` (AD-18: X11 only); on Linux the dialog goes through the XDG
+# desktop portal (D-Bus), so the runtime needs an xdg-desktop-portal
+# backend (README). The dialog's future is awaited off the UI thread with
+# `pollster` (already in rfd's graph).
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
+pollster = "=1.0.3"
 
 # The X11 hook of `native_options()` (Story 4.1 D3, AC 7). Must stay on the
 # exact winit version eframe uses: `eframe::EventLoopBuilder` is winit's.

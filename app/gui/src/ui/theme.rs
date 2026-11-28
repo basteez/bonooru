@@ -493,6 +493,168 @@ pub mod components {
             ("action-gap", ACTION_GAP),
         ]
     }
+
+    /// `components.drop-zone` (Story 5.7, UX-DR47): the empty state's
+    /// dashed box. Width, padding, the icon box and the gaps are lifted from
+    /// `mockups/key-empty-state.html` (`.empty`, `.drop`, `.grp`, `.chips`).
+    pub mod drop_zone {
+        /// `2px dashed {colors.parchment-grid}`.
+        pub const BORDER: f32 = 2.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::PARCHMENT_GRID;
+        /// The border while a file hovers the window (UX-DR48).
+        pub const BORDER_HOVER: egui::Color32 = super::super::AMBER_INK;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        /// Dash and gap of the 2 pt dashed line (a CSS `dashed` border is
+        /// about 3 × its width per dash).
+        pub const DASH: f32 = 6.0;
+        pub const DASH_GAP: f32 = 4.0;
+        pub const WIDTH: f32 = 470.0;
+        pub const PADDING_TOP: f32 = 24.0;
+        pub const PADDING_X: f32 = 40.0;
+        pub const PADDING_BOTTOM: f32 = 26.0;
+        /// The painted drop icon's box (an arrow into a tray).
+        pub const ICON_WIDTH: f32 = 40.0;
+        pub const ICON_HEIGHT: f32 = 34.0;
+        pub const ICON_STROKE: f32 = 2.2;
+        pub const ICON_COLOR: egui::Color32 = super::super::INK_SOFT;
+        pub const TITLE_GAP_TOP: f32 = 8.0;
+        pub const TITLE_GAP_BOTTOM: f32 = 14.0;
+        /// Between the drop zone and the examples group (`.empty{gap}`).
+        pub const STACK_GAP: f32 = 22.0;
+        /// Under the group label (`.gl2{margin-bottom}`).
+        pub const LABEL_GAP: f32 = 6.0;
+    }
+
+    /// `components.drop-outline` (Story 5.7 D5, a draft: the UX gives no
+    /// token): outside the empty state, a hovering file outlines the whole
+    /// note-view card with the drop zone's stroke in `amber-ink`, inset
+    /// `card-inset`.
+    pub mod drop_outline {
+        pub const WIDTH: f32 = super::drop_zone::BORDER;
+        pub const COLOR: egui::Color32 = super::super::AMBER_INK;
+        pub const INSET: f32 = super::super::spacing::CARD_INSET;
+    }
+
+    /// The example chips (Story 5.7, UX-DR47; `.chips span` in the mock):
+    /// `ink` text in a 1 pt `note` pill.
+    pub mod example_chip {
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::NOTE;
+        pub const FOREGROUND: egui::Color32 = super::super::INK;
+        pub const RADIUS: f32 = super::super::rounded::FULL;
+        pub const PADDING_Y: f32 = 3.0;
+        pub const PADDING_X: f32 = 12.0;
+        pub const GAP: f32 = 8.0;
+    }
+
+    /// The parchment buttons of the empty state (`.pb` in the mock): the
+    /// ink fill (Open…) and the ink outline (Epic 9's New song).
+    pub mod parchment_button {
+        pub const HEIGHT: f32 = 32.0;
+        pub const PADDING_X: f32 = 16.0;
+        pub const RADIUS: f32 = super::super::rounded::MD;
+        pub const FILL: egui::Color32 = super::super::INK;
+        pub const FOREGROUND: egui::Color32 = super::super::PARCHMENT;
+        pub const BORDER: f32 = 1.0;
+    }
+
+    /// `components.button-small` (the song panel's Open… pill; padding from
+    /// `.pill` in the mock).
+    pub mod button_small {
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const FOREGROUND: egui::Color32 = super::super::AMBER;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        pub const PADDING_Y: f32 = 3.0;
+        pub const PADDING_X: f32 = 11.0;
+    }
+
+    /// `components.panel-tab` (padding from `.ph span.tab` in the mock).
+    pub mod panel_tab {
+        pub const FILL: egui::Color32 = super::super::PARCHMENT;
+        pub const FOREGROUND: egui::Color32 = super::super::INK;
+        /// Top corners only.
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        pub const UNDERLINE: f32 = 1.0;
+        pub const UNDERLINE_COLOR: egui::Color32 = super::super::RIM;
+        pub const PADDING_TOP: f32 = 2.0;
+        pub const PADDING_X: f32 = 14.0;
+    }
+
+    /// The song panel's layout (`.left`, `.file`, `.lbl`, `.phint` in the
+    /// mock).
+    pub mod song_panel {
+        pub const PADDING_Y: f32 = 12.0;
+        pub const PADDING_X: f32 = 14.0;
+        /// Above the file row.
+        pub const FILE_GAP: f32 = 8.0;
+        /// Around a label (`.lbl{margin:12px 0 4px}`).
+        pub const LABEL_GAP_TOP: f32 = 12.0;
+        pub const LABEL_GAP_BOTTOM: f32 = 4.0;
+        /// The footer hint, from the panel's bottom-left corner.
+        pub const HINT_BOTTOM: f32 = 12.0;
+        pub const HINT_OPACITY: f32 = 0.75;
+        /// Between ♪ and the file name.
+        pub const NOTE_GAP: f32 = 6.0;
+    }
+
+    /// `components.track-picker` (padding from `.select` in the mock).
+    pub mod track_picker {
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const RADIUS: f32 = super::super::rounded::MD;
+        pub const CARET: egui::Color32 = super::super::AMBER;
+        pub const MIN_HEIGHT: f32 = 34.0;
+        pub const PADDING_Y: f32 = 4.0;
+        pub const PADDING_X: f32 = 10.0;
+        pub const CARET_SIZE: f32 = 10.0;
+    }
+
+    /// `components.banner-dialogue` and `banner-name-tab` (geometry from
+    /// `.banner`, `.who`, `.bb.g` in the mock).
+    pub mod banner_dialogue {
+        pub const FILL: egui::Color32 = super::super::BANNER_FILL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::BANNER_BORDER;
+        pub const RADIUS: f32 = super::super::rounded::MD;
+        pub const FOREGROUND: egui::Color32 = super::super::TEXT;
+        pub const INSET_X: f32 = 24.0;
+        pub const INSET_BOTTOM: f32 = 18.0;
+        pub const PADDING_TOP: f32 = 20.0;
+        pub const PADDING_X: f32 = 20.0;
+        pub const PADDING_BOTTOM: f32 = 18.0;
+        /// Between the text and the actions (`.banner p{margin:2px 0 12px}`).
+        pub const TEXT_GAP_TOP: f32 = 2.0;
+        pub const TEXT_GAP_BOTTOM: f32 = 12.0;
+        /// The name tab: 13 pt above the banner's top edge, 16 pt in.
+        pub const TAB_RISE: f32 = 13.0;
+        pub const TAB_LEFT: f32 = 16.0;
+        pub const TAB_PADDING_X: f32 = 12.0;
+        pub const TAB_FILL: egui::Color32 = super::super::PANEL_RAISED;
+        pub const TAB_BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const TAB_FOREGROUND: egui::Color32 = super::super::PARCHMENT;
+        pub const TAB_RADIUS: f32 = 3.0;
+        /// The ghost action (`.bb.g`): 32 pt high, 1 pt `#f3e3bd80`.
+        pub const ACTION_HEIGHT: f32 = 32.0;
+        pub const ACTION_PADDING_X: f32 = 16.0;
+        pub const ACTION_RADIUS: f32 = super::super::rounded::MD;
+        pub const GHOST_BORDER: egui::Color32 = super::super::rgba(0xf3e3_bd80);
+        /// The ▾ on the bottom edge.
+        pub const CHEVRON_SIZE: f32 = 12.0;
+    }
+
+    /// The note-view header (`.ch`, `.tbtn`, `.time`, `.dim` in the mock).
+    pub mod note_view_header {
+        pub const FILL: egui::Color32 = super::super::PARCHMENT_HEADER;
+        pub const RULE: egui::Color32 = super::super::PARCHMENT_GRID;
+        pub const PADDING_X: f32 = 30.0;
+        pub const TRANSPORT_BUTTON: f32 = 26.0;
+        pub const TRANSPORT_GAP: f32 = 6.0;
+        pub const TIME_GAP: f32 = 4.0;
+        /// The transport with no song (and until Epic 6 plays).
+        pub const DIM_OPACITY: f32 = 0.45;
+    }
 }
 
 /// Glow blur values: the `<n>` of every `components.*.glow` string written
@@ -667,6 +829,14 @@ pub const SAFETY_NOTE: TypeStyle = TypeStyle::new(Body, 13.0, 400.0).lh(1.35);
 /// confirmed by the owner 2026-11-27, UX Open Question 7). Hack is static: the
 /// weight is its only weight, Regular.
 pub const CODE: TypeStyle = TypeStyle::new(Code, 13.0, 400.0);
+/// The song panel's Open… pill (Story 5.7, `.pill` in the mock).
+pub const BUTTON_SMALL: TypeStyle = TypeStyle::new(Body, 12.5, 600.0);
+/// The example chips (Story 5.7, `.chips span` in the mock).
+pub const EXAMPLE_CHIP: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
+/// "Drop a .mid or score here" (Story 5.7, `.drop .dt` in the mock).
+pub const DROP_TITLE: TypeStyle = TypeStyle::new(Body, 17.0, 700.0);
+/// The song panel's footer hint (Story 5.7, `.phint` in the mock).
+pub const PANEL_HINT: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
 
 /// Every typography token by its `DESIGN.md` name.
 #[must_use]

@@ -1,0 +1,7 @@
+# title: Twinkle Twinkle
+# Traditional (French melody "Ah ! vous dirai-je, maman", 18th century). Public domain.
+# Bundled example (Story 5.7). Written pitch; the range fit moves it.
+tempo 100
+C4/4 C4/4 G4/4 G4/4 | A4/4 A4/4 G4/2 | F4/4 F4/4 E4/4 E4/4 | D4/4 D4/4 C4/2 |
+G4/4 G4/4 F4/4 F4/4 | E4/4 E4/4 D4/2 | G4/4 G4/4 F4/4 F4/4 | E4/4 E4/4 D4/2 |
+C4/4 C4/4 G4/4 G4/4 | A4/4 A4/4 G4/2 | F4/4 F4/4 E4/4 E4/4 | D4/4 D4/4 C4/2 |

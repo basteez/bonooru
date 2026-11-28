@@ -18,10 +18,15 @@ use raw_window_handle::HasWindowHandle as _;
 use crate::gamepad::{self, KeysOff, KeysOn, Pad, PadKey, Release, Target};
 use crate::gating::{self, FirmwareWatch, Gate, GateTracker};
 use crate::leds::{self, LedTracker, Leds};
+use crate::loader::{
+    self, Dialog, FilePicker, Job, Loader, NativePicker, NoPicker, Outcome, Request,
+};
 use crate::smoke::{self, Report, Smoke};
+use crate::song::{self, Song};
 use crate::stop::{self, CommandResult, StopSource};
 use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
-use crate::ui::keyboard::{self, FrameKeys};
+use crate::ui::keyboard::{self, FrameKeys, Shortcut};
+use crate::ui::main_screen::SongView;
 use crate::ui::modal::{ModalOutcome, Modals};
 use crate::ui::{firmware, gallery, main_screen, theme};
 
@@ -228,6 +233,21 @@ pub struct App {
     /// The mapping profile in use and where it came from (Story 5.1,
     /// AD-17): loaded once at start.
     profile: Resolved,
+    /// The loaded song (Story 5.7), `None` in the empty state.
+    song: Option<Song>,
+    /// The import-failure banner's text (Story 5.7 AC 6).
+    banner: Option<String>,
+    /// The song loader thread (`None` only if it could not start).
+    loader: Option<Loader>,
+    /// Jobs submitted and not answered yet.
+    pending: usize,
+    /// The file dialog in flight.
+    dialog: Dialog,
+    /// Opens the file dialog: the native one in `App::new`, none in the
+    /// test constructors unless a test injects one.
+    picker: Box<dyn FilePicker>,
+    /// For the loader's and the dialog's wakers.
+    ctx: Context,
 }
 
 impl App {
@@ -250,7 +270,9 @@ impl App {
         .map(|h| Link::new(h, Some(logger), clock.now()));
         // The mapping profile: the bundled default or the user copy from the
         // OS config dir (Story 5.1); a bad user file never stops the app.
-        Self::build(cc, mode, link, clock, app_log).profile(profiles::load())
+        Self::build(cc, mode, link, clock, app_log)
+            .profile(profiles::load())
+            .file_picker(Box::new(NativePicker))
     }
 
     /// Builds the app on a worker the caller started (tests: a fake
@@ -308,7 +330,95 @@ impl App {
             panel_surrender_pending: false,
             // Tests: the bundled default, no file access, no line.
             profile: profiles::bundled_only(),
+            song: None,
+            banner: None,
+            loader: loader::spawn(repaint_waker(&cc.egui_ctx)).ok(),
+            pending: 0,
+            dialog: Dialog::default(),
+            picker: Box::new(NoPicker),
+            ctx: cc.egui_ctx.clone(),
         }
+    }
+
+    /// This app opening files with `picker` (tests: a fake dialog).
+    #[must_use]
+    pub fn file_picker(mut self, picker: Box<dyn FilePicker>) -> Self {
+        self.picker = picker;
+        self
+    }
+
+    /// The loaded song, if any (Story 5.7).
+    #[must_use]
+    pub fn song(&self) -> Option<&Song> {
+        self.song.as_ref()
+    }
+
+    /// The import-failure banner's text, if one is up.
+    #[must_use]
+    pub fn banner(&self) -> Option<&str> {
+        self.banner.as_deref()
+    }
+
+    /// Whether a load (file, example or track change) is in flight.
+    #[must_use]
+    pub fn loading(&self) -> bool {
+        self.pending > 0
+    }
+
+    /// Whether the file dialog is open.
+    #[must_use]
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.is_open()
+    }
+
+    /// Queues a loader job with the profile in use (never waits). A full
+    /// queue drops the job with a `song busy` line.
+    fn submit(&mut self, job: Job) {
+        let request = Request {
+            job,
+            profile: self.profile.profile.clone(),
+        };
+        match self.loader.as_ref() {
+            Some(l) if l.try_submit(request) => self.pending += 1,
+            Some(_) => self.log.log("song", "busy reason=queue_full".to_owned()),
+            None => self.log.log("song", "busy reason=no_loader".to_owned()),
+        }
+    }
+
+    /// The loader's results and the dialog's answer since the last frame
+    /// (first pass only): each result writes its `song` line.
+    fn song_drain(&mut self) {
+        while let Some(out) = self.loader.as_ref().and_then(Loader::try_take) {
+            self.pending = self.pending.saturating_sub(1);
+            match out {
+                Outcome::Opened(s) => {
+                    self.log.log("song", s.opened_line());
+                    self.song = Some(*s);
+                    self.banner = None;
+                }
+                Outcome::Track(s) => {
+                    self.log.log("song", s.track_line());
+                    self.song = Some(*s);
+                }
+                Outcome::Failed { file, error } => {
+                    self.log.log("song", song::error_line(&file, &error));
+                    self.banner = Some(song::banner_text(&file, &error));
+                }
+            }
+        }
+        if let Some(Some(path)) = self.dialog.take() {
+            self.submit(Job::Open(path));
+        }
+    }
+
+    /// Opens the file dialog (Open…, the pill, Cmd/Ctrl+O), unless one is
+    /// open or a modal dialog is up.
+    fn open_dialog(&mut self, frame: &eframe::Frame) {
+        if self.modals.is_open() {
+            return;
+        }
+        let waker = repaint_waker(&self.ctx);
+        let _ = self.dialog.open(self.picker.as_mut(), frame, waker);
     }
 
     /// This app on a given profile resolution (Story 5.1 AC 10): writes its
@@ -960,7 +1070,45 @@ impl eframe::App for App {
                     gate.gamepad_enabled(),
                     gate.gamepad.map(|b| b.gamepad_hint()),
                 );
-                let out = main_screen::show(ui, &leds, &gate, &view);
+                // Story 5.7: the loader's results, a hovering or dropped file.
+                let (hovering, dropped) = ui.ctx().input(|i| {
+                    (
+                        !i.raw.hovered_files.is_empty(),
+                        i.raw.dropped_files.first().map(|f| f.path().to_path_buf()),
+                    )
+                });
+                if first_pass {
+                    self.song_drain();
+                }
+                let custom = matches!(self.profile.source, Source::User { .. });
+                let song_view = SongView {
+                    song: self.song.as_ref(),
+                    banner: self.banner.as_deref(),
+                    hovering,
+                    custom_profile: custom,
+                };
+                let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
+                if first_pass {
+                    if let Some(path) = dropped {
+                        self.submit(Job::Open(path));
+                    }
+                    let shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
+                    if out.song_panel.open || out.note_view.open || shortcut_open {
+                        self.open_dialog(frame);
+                    }
+                    if let Some(i) = out.note_view.example {
+                        self.submit(Job::Example(i));
+                    }
+                    if let (Some(row), Some(s)) = (out.song_panel.track, self.song.as_ref())
+                        && s.track != Some(row)
+                    {
+                        let song = Box::new(s.clone());
+                        self.submit(Job::Track { song, row });
+                    }
+                    if out.note_view.dismiss {
+                        self.banner = None;
+                    }
+                }
                 if out.stop_clicked && stop.is_none() {
                     stop = Some(StopSource::Button);
                 }

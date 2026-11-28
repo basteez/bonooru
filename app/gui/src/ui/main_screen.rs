@@ -5,17 +5,20 @@
 //! gate's inline hint under the legend while the gamepad is blocked (Story
 //! 4.6, 4.8); the bottom
 //! bar shows STOP and the safety note, its Play/Listen slots reserved and
-//! empty (Story 4.7); the other regions are empty placeholders until later
-//! stories.
+//! empty (Story 4.7); the song panel and the note view show the loaded
+//! song or the empty state (Story 5.7).
 
 use egui::{Rect, Stroke, Ui, UiBuilder, pos2};
 
 use super::gamepad::Variant;
 use super::gamepad::{self, PadInput, PadView, TextHeights};
 use super::layout::{RegionId, regions};
+use super::note_view::{self, NoteViewOutput};
+use super::song_panel::{self, SongPanelOutput};
 use super::{bottom_bar, paint, status_strip, theme};
 use crate::gating::Gate;
 use crate::leds::Leds;
+use crate::song::Song;
 
 /// Draws the main screen over `ui.max_rect()`, the status strip showing
 /// `leds` and the gamepad region the pad of `pad` (its hint from
@@ -23,6 +26,28 @@ use crate::leds::Leds;
 /// region comes first, so its LEDs are first in the tab order; the bottom
 /// bar comes last, so STOP is last.
 pub fn show(ui: &mut Ui, leds: &Leds, gate: &Gate, pad: &PadView) -> MainOutput {
+    show_with(ui, leds, gate, pad, &SongView::default())
+}
+
+/// What the song panel and the note view show (Story 5.7).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SongView<'a> {
+    pub song: Option<&'a Song>,
+    pub banner: Option<&'a str>,
+    /// A file hovers the window.
+    pub hovering: bool,
+    /// The mapping profile is a user copy.
+    pub custom_profile: bool,
+}
+
+/// [`show`] with the song panel and the note view's content (Story 5.7).
+pub fn show_with(
+    ui: &mut Ui,
+    leds: &Leds,
+    gate: &Gate,
+    pad: &PadView,
+    song: &SongView<'_>,
+) -> MainOutput {
     let mut out = MainOutput::default();
     let content = ui.max_rect();
     ui.painter()
@@ -34,6 +59,27 @@ pub fn show(ui: &mut Ui, leds: &Leds, gate: &Gate, pad: &PadView) -> MainOutput 
             paint_region(ui, id, rect, card);
             if id == RegionId::Status {
                 status_strip::show(ui, rect, leds);
+            }
+            if id == RegionId::Song {
+                out.song_panel = song_panel::show(
+                    ui,
+                    rect,
+                    &song_panel::SongPanelView {
+                        song: song.song,
+                        custom_profile: song.custom_profile,
+                    },
+                );
+            }
+            if id == RegionId::NoteView {
+                out.note_view = note_view::show(
+                    ui,
+                    card,
+                    &note_view::NoteViewView {
+                        song: song.song,
+                        hovering: song.hovering,
+                        banner: song.banner,
+                    },
+                );
             }
             if id == RegionId::Gamepad {
                 let mut view = *pad;
@@ -60,6 +106,10 @@ pub struct MainOutput {
     pub stop_clicked: bool,
     /// What the pointer did on the gamepad.
     pub pad: PadInput,
+    /// The song panel's Open… and track choice (Story 5.7).
+    pub song_panel: SongPanelOutput,
+    /// The note view's Open…, example chips and banner (Story 5.7).
+    pub note_view: NoteViewOutput,
 }
 
 /// Where the gamepad hint goes for the main-screen content rect `content`

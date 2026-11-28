@@ -630,6 +630,44 @@ pub fn diamond_points(center: Pos2, side: f32) -> Vec<Pos2> {
     ]
 }
 
+/// The drop icon (Story 5.7, UX-DR47): an original arrow into a tray, in
+/// the mock's 40 × 34 viewBox (`mockups/key-empty-state.html` `.drop svg`):
+/// the arrow `M20 2 L20 20 M13 13 L20 20 L27 13`, the tray `M4 18 L4 30
+/// Q4 32 6 32 L34 32 Q36 32 36 30 L36 18`, stroked
+/// `components.drop-zone.icon-stroke` with round caps, scaled to `rect`.
+pub fn paint_drop_icon(painter: &Painter, rect: Rect, color: Color32, ppp: f32) {
+    use theme::components::drop_zone::{ICON_HEIGHT, ICON_STROKE, ICON_WIDTH};
+    let sx = rect.width() / ICON_WIDTH;
+    let sy = rect.height() / ICON_HEIGHT;
+    let p = |x: f32, y: f32| pos2(rect.left() + x * sx, rect.top() + y * sy);
+    let s = stroke(ICON_STROKE * sx.min(sy), color, ppp);
+    let r = s.width / 2.0;
+    let mut tray = vec![p(4.0, 18.0), p(4.0, 30.0)];
+    tray.extend(
+        quad_points(p(4.0, 30.0), p(4.0, 32.0), p(6.0, 32.0), 6)
+            .into_iter()
+            .skip(1),
+    );
+    tray.push(p(34.0, 32.0));
+    tray.extend(
+        quad_points(p(34.0, 32.0), p(36.0, 32.0), p(36.0, 30.0), 6)
+            .into_iter()
+            .skip(1),
+    );
+    tray.push(p(36.0, 18.0));
+    for line in [
+        vec![p(20.0, 2.0), p(20.0, 20.0)],
+        vec![p(13.0, 13.0), p(20.0, 20.0), p(27.0, 13.0)],
+        tray,
+    ] {
+        // Round caps and joins: a dot of the stroke's radius on every vertex.
+        for q in &line {
+            painter.circle_filled(*q, r, color);
+        }
+        painter.add(Shape::line(line, s));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
