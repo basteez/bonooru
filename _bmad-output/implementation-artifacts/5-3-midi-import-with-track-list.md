@@ -4,7 +4,7 @@ baseline_commit: 1451a74
 
 # Story 5.3: MIDI import with track list
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 

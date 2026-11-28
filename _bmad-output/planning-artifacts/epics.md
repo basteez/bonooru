@@ -39,7 +39,7 @@ Priority in brackets (MoSCoW). FR-16…FR-25 come from the UX session; owner con
 - FR-01 [M]: Import a `.mid` file and choose its track/channel.
 - FR-02 [M]: Import a hand-written text score (custom format, `docs/score-format-and-mapping.md`); both formats produce the same `(pitch, start, duration)` note model.
 - FR-03 [M]: Reduce polyphony to one melodic line (chords → highest note "skyline"; overlaps cut the earlier note).
-- FR-04 [M]: Fit the melody into the playable range B4–F6, sounding pitch (Story 1.1) (auto transpose over −24…+24 with fewest out-of-range notes, tie-break smallest shift then most natural notes; manual override); octave-fold or drop left-over notes and always report what doesn't fit.
+- FR-04 [M]: Fit the melody into the playable range B4–F6, sounding pitch (Story 1.1) (auto transpose over −24…+24 with fewest out-of-range notes, tie-break most natural notes, then smallest shift, then the positive shift (owner decision 2026-11-28, Story 5.4); manual override); octave-fold or drop left-over notes and always report what doesn't fit.
 - FR-05 [M]: Pick an input combination (button + modifiers) for every pitch with a min-cost fingering path (Viterbi/DP, profile weights).
 - FR-06 [M]: Mapping and timing parameters (pitches, modifiers, timing rules, range, cost weights) live in an editable TOML mapping profile, never in code.
 - FR-07 [M]: Playback: start (with countdown), stop, tempo scale; stop releases every input.
@@ -1103,7 +1103,7 @@ So that polyphonic or wide songs still become playable, with a clear report (FR-
 
 **Given** the profile range (B4–F6, sounding pitch)
 **When** auto transpose runs
-**Then** it tries every shift in −24…+24 and keeps the one with fewest out-of-range notes (tie: smallest shift, then most natural notes)
+**Then** it tries every shift in −24…+24 and keeps the one with fewest out-of-range notes (tie: most natural notes, then smallest shift, then the positive shift; owner decision 2026-11-28, Story 5.4)
 **And** a manual transpose value overrides it
 
 **Given** notes still out of range
