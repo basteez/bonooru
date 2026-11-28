@@ -95,9 +95,19 @@ const ROOTS: &[&str] = &["std", "core", "alloc"];
 const ALLOWED_RUNTIME: &[&str] = &["toml", "serde", "midly"];
 
 /// Allowed crates whose default features would break purity: they must
-/// say `default-features = false` (Story 5.3: midly's defaults pull rayon
-/// threads and file access).
-const NO_DEFAULT_FEATURES: &[&str] = &["midly"];
+/// say `default-features = false` and list exactly these features (Story
+/// 5.3: midly's `std` adds file access, `parallel` rayon threads).
+const PINNED_FEATURES: &[(&str, &str)] = &[("midly", "[\"alloc\"]")];
+
+/// One runtime dependency as the manifest spells it.
+#[derive(Debug, Default)]
+struct RuntimeDep {
+    line: usize,
+    versions: Vec<String>,
+    bad_keys: Vec<String>,
+    no_defaults: bool,
+    features: Vec<String>,
+}
 
 /// Crates the core must never depend on, in any dependency table.
 const BANNED_CRATES: &[&str] = &["egui", "eframe", "serialport"];
@@ -269,13 +279,8 @@ fn is_dep_table(name: &str) -> bool {
 fn manifest_problems(toml: &str) -> Vec<String> {
     let mut problems = Vec::new();
     let mut section = String::new();
-    // Runtime deps: crate → (first line, `version` values, forbidden keys,
-    // `default-features = false` seen).
-    #[allow(clippy::type_complexity)]
-    let mut runtime_deps: std::collections::BTreeMap<
-        String,
-        (usize, Vec<String>, Vec<String>, bool),
-    > = std::collections::BTreeMap::new();
+    let mut runtime_deps: std::collections::BTreeMap<String, RuntimeDep> =
+        std::collections::BTreeMap::new();
     for (i, raw) in toml.lines().enumerate() {
         if let Some(h) = header(raw) {
             if h.starts_with("target.") && is_dep_table(&h) {
@@ -312,16 +317,20 @@ fn manifest_problems(toml: &str) -> Vec<String> {
                     None => (rest.to_owned(), dep_pairs(value)),
                 }
             };
-            let e = runtime_deps
-                .entry(krate)
-                .or_insert_with(|| (i + 1, Vec::new(), Vec::new(), false));
+            let e = runtime_deps.entry(krate).or_insert_with(|| RuntimeDep {
+                line: i + 1,
+                ..RuntimeDep::default()
+            });
             for (k, v) in pairs {
                 if k == "default-features" && v == "false" {
-                    e.3 = true;
+                    e.no_defaults = true;
+                } else if k == "features" {
+                    e.features
+                        .push(v.chars().filter(|c| !c.is_whitespace()).collect());
                 } else if k == "version" {
-                    e.1.push(v);
+                    e.versions.push(v);
                 } else if FORBIDDEN_DEP_KEYS.contains(&k.as_str()) {
-                    e.2.push(k);
+                    e.bad_keys.push(k);
                 }
             }
         }
@@ -338,15 +347,20 @@ fn manifest_problems(toml: &str) -> Vec<String> {
             problems.push(format!("line {}: banned crate in `{line}`", i + 1));
         }
     }
-    for (krate, (line, versions, bad, no_defaults)) in runtime_deps {
+    for (krate, d) in runtime_deps {
+        let features_ok = match PINNED_FEATURES.iter().find(|(c, _)| *c == krate) {
+            Some((_, want)) => d.no_defaults && d.features.len() == 1 && d.features[0] == *want,
+            None => true,
+        };
         let ok = ALLOWED_RUNTIME.contains(&krate.as_str())
-            && (no_defaults || !NO_DEFAULT_FEATURES.contains(&krate.as_str()))
-            && bad.is_empty()
-            && versions.len() == 1
-            && versions.first().is_some_and(|v| exact_pin(v));
+            && features_ok
+            && d.bad_keys.is_empty()
+            && d.versions.len() == 1
+            && d.versions.first().is_some_and(|v| exact_pin(v));
         if !ok {
             problems.push(format!(
-                "line {line}: runtime dependency `{krate}` (versions {versions:?}, keys {bad:?})"
+                "line {}: runtime dependency `{krate}` (versions {:?}, keys {:?}, features {:?})",
+                d.line, d.versions, d.bad_keys, d.features
             ));
         }
     }
@@ -486,6 +500,11 @@ fn c4_manifest_rules() {
         // midly with its default features (rayon threads, file access).
         "[dependencies]\nmidly = \"=0.5.3\"\n",
         "[dependencies]\nmidly = { version = \"=0.5.3\", features = [\"alloc\"] }\n",
+        // Review 2026-11-28: features back on by name.
+        "[dependencies]\nmidly = { version = \"=0.5.3\", default-features = false, features = [\"std\", \"parallel\"] }\n",
+        "[dependencies]\nmidly = { version = \"=0.5.3\", default-features = false, features = [\"alloc\", \"std\"] }\n",
+        "[dependencies]\nmidly = { version = \"=0.5.3\", default-features = false }\n",
+        "[dependencies.midly]\nversion = \"=0.5.3\"\ndefault-features = false\nfeatures = [\"parallel\"]\n",
     ] {
         assert!(!manifest_problems(bad).is_empty(), "not flagged:\n{bad}");
     }

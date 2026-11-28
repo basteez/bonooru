@@ -193,19 +193,20 @@ Read by `ocb_core::score::midi` (Story 5.3) with the `midly` crate (alloc only: 
 
 - **Files:** Standard MIDI Files, format 0, 1 or 2, with metrical (ticks per quarter) or SMPTE timing.
 - **Rows:** `name` is the track's name meta event, else "Track N" (1-based). `channel` is 1–16. Channel 10 (percussion) is skipped.
-- **Tempo:** formats 0 and 1 merge the tempo events of every track into one map; format 2 gives each track its own. The default is 120 bpm (500 000 µs per quarter) until the first tempo event. Ticks become µs per tempo segment from the segment start, as for text scores, so nothing drifts. With SMPTE timing a tick has a fixed length (`1 000 000 / (fps × subframes)` µs) and tempo events are ignored.
+- **Tempo:** formats 0 and 1 merge the tempo events of every track into one map; format 2 gives each track its own. The default is 120 bpm (500 000 µs per quarter) until the first tempo event. Ticks become µs per tempo segment from the segment start, as for text scores, so nothing drifts. With SMPTE timing a tick has a fixed length (`1 000 000 / (fps × subframes)` µs; code −29 is 29.97 fps exactly, `1 001 000 000 / (30 000 × subframes)`), tempo events are ignored, and the map reports a fixed 120 bpm. In format 2 the import's `tempos` is the first track's map, and each row's score uses its own track's map.
 - **Notes:**
   - A Note On (velocity > 0) lasts until the matching Note Off, or a Note On with velocity 0, on the same channel and key.
-  - A Note On on a sounding key ends the earlier note and starts a new one.
+  - A Note On on a sounding key ends the earlier note and starts a new one. An Off for that key at the same tick belongs to the earlier note, so the new one keeps sounding.
   - An unmatched Note Off is ignored.
   - A note still open at the end of its track ends at the track's last event.
   - Zero-length notes are dropped.
   - Notes are sorted by start, then pitch.
-- **A row as a score:** title = the track name; tempo = the tempo at its first note, rounded to the nearest bpm; the tempo map; transpose 0.
+- **A row as a score:** title = the track's first non-blank name; tempo = the tempo at its first note, rounded to the nearest bpm; the tempo map; transpose 0.
 - **Errors** (the reason after "Couldn't open <file>: "):
   - "not a MIDI file or score": the bytes do not start with `MThd`;
-  - "the file is damaged": `midly` cannot parse the file, it has fewer tracks than its header declares, it is over 16 MiB, or it holds over 100 000 notes;
-  - "the MIDI file has no notes": no note outside channel 10.
+  - "the file is damaged": `midly` cannot parse the file; it has fewer tracks than its header declares; a track does not end with an End of Track event (the file is cut short, or a track stops at a bad event); it has an SMPTE code other than −24, −25, −29 or −30, or zero subframes or ticks per quarter; it is over 16 MiB; it holds over 100 000 notes and tempo events;
+  - "the MIDI file has no notes": no note outside channel 10;
+  - "the song is longer than 35 minutes": a note ends after 2^31 − 1 µs (the timeline limit, AD-15).
 - **CAP-1 golden test:** the Ode to Joy excerpt as a text score and as `app/core/tests/fixtures/midi/ode.mid` give identical note lists (C.33).
 
 ## Live MIDI keyboard (analysis)

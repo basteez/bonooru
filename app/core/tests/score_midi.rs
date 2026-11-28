@@ -193,7 +193,7 @@ fn c33_score() {
     assert_eq!(s.tempos, vec![TempoMark { at_us: 0, bpm: 120 }]);
     assert_eq!(s.notes, text::parse(ODE_TEXT).score.notes);
     assert!(m.score(1).is_none());
-    // 100 bpm at 600 000 µs per quarter; 140 bpm rounds 428 571 µs.
+    // 100 bpm at 600 000 µs per quarter; 140 bpm rounds 428 572 µs (139.9997 bpm, so truncating would give 139).
     let f = smf(
         0,
         100,
@@ -208,7 +208,7 @@ fn c33_score() {
         0,
         100,
         &[track(&[
-            (0, tempo(428_571)),
+            (0, tempo(428_572)),
             (0, on(0, 60, 90)),
             (100, off(0, 60)),
         ])],
@@ -338,6 +338,35 @@ fn c33_tempo() {
         rows(&m).iter().map(|r| r.2[0].2).collect::<Vec<_>>(),
         [1_000_000, 500_000]
     );
+    // `tempos` is the first track's map; each row's score uses its own.
+    assert_eq!(m.tempos, vec![TempoMark { at_us: 0, bpm: 60 }]);
+    assert_eq!(
+        (m.score(0).unwrap().tempo_bpm, m.score(1).unwrap().tempo_bpm),
+        (60, 120)
+    );
+    // Tempo events count toward the 100 000-event cap.
+    let mut ev = Vec::new();
+    for _ in 0..100_001 {
+        ev.push((1, tempo(500_000)));
+    }
+    ev.push((0, on(0, 60, 90)));
+    ev.push((1, off(0, 60)));
+    assert_eq!(
+        midi::import(&smf(0, 100, &[track(&ev)])).unwrap_err(),
+        MidiError::Damaged
+    );
+    // SMPTE 29.97 (code −29) × 100 subframes: 2 997 ticks last 999 999 µs
+    // (2 997 × 1 001 000 000 / 3 000 000), not 29 fps.
+    let division = (u16::from((-29i8) as u8) << 8) | 100;
+    let f = smf(
+        0,
+        division,
+        &[track(&[(0, on(0, 60, 90)), (2_997, off(0, 60))])],
+    );
+    assert_eq!(
+        rows(&midi::import(&f).unwrap())[0].2,
+        vec![(60, 0, 999_999)]
+    );
     // SMPTE: 25 fps × 40 subframes = 1 000 ticks per second; tempo ignored.
     let division = (u16::from((-25i8) as u8) << 8) | 40;
     let f = smf(
@@ -390,6 +419,30 @@ fn c33_note_rules() {
     );
 }
 
+/// Review 2026-11-28: a repeated note written On(new) before Off(old) at
+/// the same tick keeps both notes; a blank first name does not hide a
+/// real one.
+#[test]
+fn c33_retrigger_order_and_names() {
+    let t = track(&[
+        (0, name("   ")),
+        (0, name("Flute")),
+        (0, on(0, 60, 90)),
+        (96, on(0, 60, 90)),
+        (0, off(0, 60)),
+        (96, off(0, 60)),
+    ]);
+    let m = midi::import(&smf(0, 96, &[t])).unwrap();
+    assert_eq!(
+        rows(&m),
+        vec![(
+            "Flute".to_owned(),
+            1,
+            vec![(60, 0, 500_000), (60, 500_000, 500_000)]
+        )]
+    );
+}
+
 /// AC 4: typed errors with the epic's wording.
 #[test]
 fn c33_errors() {
@@ -420,6 +473,52 @@ fn c33_errors() {
         midi::import(&smf(1, 100, &[])).unwrap_err(),
         MidiError::NoNotes
     );
+    // Review 2026-11-28: cut inside the melody track (midly alone would
+    // keep the start of it), a bad status byte inside a track, an SMPTE
+    // code the standard does not define (midly 0.5.3 would panic in a
+    // debug build), zero subframes.
+    // (Cutting only the End of Track's final zero-length byte is harmless
+    // and midly still reads the event, so the last cut drops the event.)
+    for cut in [100, 140, ode.len() - 4] {
+        assert_eq!(
+            midi::import(&ode[..cut]).unwrap_err(),
+            MidiError::Damaged,
+            "cut at {cut}"
+        );
+    }
+    let bad_status = smf(
+        0,
+        100,
+        &[track(&[
+            (0, on(0, 60, 90)),
+            (10, vec![0xF4]),
+            (10, off(0, 60)),
+        ])],
+    );
+    assert_eq!(midi::import(&bad_status).unwrap_err(), MidiError::Damaged);
+    for division in [0x8028u16, 0xFF28, 0xE700] {
+        let f = smf(
+            0,
+            division,
+            &[track(&[(0, on(0, 60, 90)), (10, off(0, 60))])],
+        );
+        assert_eq!(
+            midi::import(&f).unwrap_err(),
+            MidiError::Damaged,
+            "{division:#06x}"
+        );
+    }
+    assert_eq!(
+        MidiError::TooLong.to_string(),
+        "the song is longer than 35 minutes"
+    );
+    // A note ending after 2^31 − 1 µs: 480 000 ticks at 100 ppq, 120 bpm.
+    let late = smf(
+        0,
+        100,
+        &[track(&[(480_000, on(0, 60, 90)), (10, off(0, 60))])],
+    );
+    assert_eq!(midi::import(&late).unwrap_err(), MidiError::TooLong);
 }
 
 /// AC 8: limits.
