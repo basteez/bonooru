@@ -243,7 +243,7 @@ fn g29_example_chip() {
         r.song_lines()[0]
             .starts_with("opened file=\"greensleeves.txt\" kind=example rows=0 track=- notes=")
     );
-    // The empty state is gone; the panel and the interim view show it.
+    // The empty state is gone; the panel and (Story 5.8) the Roll show it.
     assert!(
         r.h.query_by_label(ocb_app::ui::note_view::DROP_TITLE)
             .is_none()
@@ -252,7 +252,17 @@ fn g29_example_chip() {
     let _ = r.h.get_by_role_and_label(Role::Label, "greensleeves.txt");
     let _ =
         r.h.get_by_role_and_label(Role::Label, &format!("0:00 / {dur}"));
-    let _ = r.h.get_by_role_and_label(Role::Label, "Greensleeves");
+    let notes = s.fit.notes.iter().filter(|n| n.pitch.is_some()).count();
+    let canvas = r.h.get_by_role(Role::Canvas);
+    assert!(
+        canvas
+            .accesskit_node()
+            .label()
+            .unwrap_or_default()
+            .starts_with(&format!("Roll view, {notes} notes, ")),
+        "{:?}",
+        canvas.accesskit_node().label()
+    );
     assert!(r.h.query_by_label("No song loaded").is_none());
     assert!(
         r.h.query_all_by_role(Role::ComboBox).next().is_none(),

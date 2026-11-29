@@ -197,7 +197,7 @@ fn g28_copy() {
         song_panel::hint_text(true),
         "Mapping profile: Custom \u{b7} Switch 2"
     );
-    assert_eq!(note_view::time_text(None), "0:00 / 0:00");
+    assert_eq!(note_view::time_text(None, 0), "0:00 / 0:00");
     assert_eq!(OPEN, "Open\u{2026}");
     assert_eq!(note_view::BANNER_TAB, "Couldn\u{2019}t open");
     assert_eq!(note_view::DISMISS, "Dismiss");

@@ -655,6 +655,90 @@ pub mod components {
         /// The transport with no song (and until Epic 6 plays).
         pub const DIM_OPACITY: f32 = 0.45;
     }
+
+    /// `components.segmented-toggle` (Story 5.8): the Roll / Staff toggle,
+    /// mock `.seg` (padding 3/14, 13 px / 600).
+    pub mod segmented_toggle {
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::INK;
+        pub const ACTIVE_FILL: egui::Color32 = super::super::INK;
+        pub const ACTIVE_FG: egui::Color32 = super::super::PARCHMENT;
+        pub const FG: egui::Color32 = super::super::INK;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        pub const PADDING_Y: f32 = 3.0;
+        pub const PADDING_X: f32 = 14.0;
+        /// A disabled segment (Staff until Epic 9): `button-disabled`.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+    }
+
+    /// The header's "Preview · PC only" (mock `.pv`: 12 px, 75 %).
+    pub mod preview_label {
+        pub const COLOR: egui::Color32 = super::super::INK;
+        pub const OPACITY: f32 = 0.75;
+        /// The mock's `.ch` gap between header groups.
+        pub const GROUP_GAP: f32 = 14.0;
+    }
+
+    /// The Roll's ruler (Story 5.8, `DESIGN.md:716`; sizes from the Hybrid
+    /// roll in `mockups/key-dialogs.html`, a draft where DESIGN.md is
+    /// silent).
+    pub mod ruler {
+        pub const FILL: egui::Color32 = super::super::PARCHMENT_RULER;
+        pub const TICK: egui::Color32 = super::super::INK_RULER;
+        pub const CORNER_FILL: egui::Color32 = super::super::PARCHMENT_HEADER;
+        pub const CORNER_LABEL: &str = "note \u{b7} input";
+        pub const CORNER_LABEL_COLOR: egui::Color32 = super::super::INK_SOFT;
+        pub const CORNER_LABEL_X: f32 = 10.0;
+        /// A beat tick: 4 pt at the ruler's bottom, 60 %.
+        pub const BEAT_TICK: f32 = 4.0;
+        pub const BEAT_OPACITY: f32 = 0.6;
+        /// A labelled tick (every 2 s): 8 pt, full.
+        pub const LONG_TICK: f32 = 8.0;
+        pub const LABEL_X: f32 = 3.0;
+        pub const LABEL_TOP: f32 = 3.0;
+        /// The vertical grid at every drawn beat: 1 pt `parchment-grid`, 55 %.
+        pub const GRID: egui::Color32 = super::super::PARCHMENT_GRID;
+        pub const GRID_OPACITY: f32 = 0.55;
+    }
+
+    /// `components.lane`.
+    pub mod lane {
+        pub const FILL: egui::Color32 = super::super::PARCHMENT;
+        pub const FILL_ACCIDENTAL: egui::Color32 = super::super::PARCHMENT_LANE_ALT;
+        pub const SEPARATOR: f32 = 1.0;
+        pub const SEPARATOR_COLOR: egui::Color32 = super::super::PARCHMENT_RULE;
+    }
+
+    /// `components.lane-header`; insets from the mock (name 8 pt in,
+    /// fingering 6 pt from the right).
+    pub mod lane_header {
+        pub const FILL: egui::Color32 = super::super::PARCHMENT_HEADER;
+        pub const FILL_ACCIDENTAL: egui::Color32 = super::super::PARCHMENT_HEADER_ALT;
+        pub const NAME_COLOR: egui::Color32 = super::super::INK;
+        pub const FINGERING_COLOR: egui::Color32 = super::super::INK_SOFT;
+        pub const NAME_X: f32 = 8.0;
+        pub const FINGERING_RIGHT: f32 = 6.0;
+    }
+
+    /// `components.note-bar`.
+    pub mod note_bar {
+        pub const FILL: egui::Color32 = super::super::NOTE;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::INK;
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        /// Gap above and below a bar in its lane (D4: 3 pt at 21 pt lanes).
+        pub const MARGIN_Y: f32 = 3.0;
+        /// Inset at each end (the mock's 1 px gap between notes).
+        pub const INSET_X: f32 = 1.0;
+        pub const MIN_WIDTH: f32 = 3.0;
+    }
+
+    /// `components.playhead`; the handle from `DESIGN.md:716`.
+    pub mod playhead {
+        pub const COLOR: egui::Color32 = super::super::EMBER;
+        pub const WIDTH: f32 = 2.0;
+        pub const HANDLE_WIDTH: f32 = 12.0;
+    }
 }
 
 /// Glow blur values: the `<n>` of every `components.*.glow` string written
@@ -837,6 +921,10 @@ pub const EXAMPLE_CHIP: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
 pub const DROP_TITLE: TypeStyle = TypeStyle::new(Body, 17.0, 700.0);
 /// The song panel's footer hint (Story 5.7, `.phint` in the mock).
 pub const PANEL_HINT: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
+/// The Roll / Staff toggle's segments (mock `.seg`, Story 5.8).
+pub const SEGMENT: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
+/// "Preview · PC only" (mock `.pv`, Story 5.8).
+pub const PREVIEW_LABEL: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
 
 /// Every typography token by its `DESIGN.md` name.
 #[must_use]

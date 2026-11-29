@@ -28,6 +28,7 @@ use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
 use crate::ui::modal::{ModalOutcome, Modals};
+use crate::ui::roll::{RollSong, RollView};
 use crate::ui::{firmware, gallery, main_screen, theme};
 
 /// Which screen the window shows.
@@ -246,6 +247,14 @@ pub struct App {
     generation: u64,
     /// The generation of the loaded song.
     song_generation: u64,
+    /// The Roll's data for the loaded song, computed once per song (Story
+    /// 5.8).
+    roll_song: Option<RollSong>,
+    /// The Roll's pan, zoom and scroll (Story 5.8 D6).
+    roll_view: RollView,
+    /// The shared cursor, song µs (Story 5.8 AC 4): preview and Play from
+    /// cursor read it.
+    cursor_us: u64,
     /// The file dialog in flight.
     dialog: Dialog,
     /// Opens the file dialog: the native one in `App::new`, none in the
@@ -341,6 +350,9 @@ impl App {
             pending: 0,
             generation: 0,
             song_generation: 0,
+            roll_song: None,
+            roll_view: RollView::default(),
+            cursor_us: 0,
             dialog: Dialog::default(),
             picker: Box::new(NoPicker),
             ctx: cc.egui_ctx.clone(),
@@ -425,12 +437,21 @@ impl App {
             match out {
                 Outcome::Opened { song, generation } => {
                     self.log.log("song", song.opened_line());
+                    self.roll_song = Some(RollSong::new(&song, &self.profile.profile));
                     self.song = Some(*song);
                     self.song_generation = generation;
                     self.banner = None;
+                    // A new song: the view and the cursor start over.
+                    self.roll_view = RollView::default();
+                    self.cursor_us = 0;
                 }
                 Outcome::Track { song, generation } if generation == self.song_generation => {
                     self.log.log("song", song.track_line());
+                    let roll = RollSong::new(&song, &self.profile.profile);
+                    // A track change keeps the zoom; the start and the
+                    // cursor are clamped by the Roll and here.
+                    self.cursor_us = self.cursor_us.min(roll.duration_us);
+                    self.roll_song = Some(roll);
                     self.song = Some(*song);
                 }
                 // The song was replaced while its track change ran.
@@ -447,6 +468,25 @@ impl App {
         if let Some(Some(path)) = self.dialog.take() {
             self.open_path(path);
         }
+    }
+
+    /// The shared cursor (Story 5.8 AC 4), song µs.
+    #[must_use]
+    pub fn cursor_us(&self) -> u64 {
+        self.cursor_us
+    }
+
+    /// The Roll's view (Story 5.8 D6).
+    #[must_use]
+    pub fn roll_view(&self) -> RollView {
+        self.roll_view
+    }
+
+    /// Sets the shared cursor and writes `song cursor us=<n> source=<s>`.
+    fn set_cursor(&mut self, us: u64, source: &str) {
+        self.cursor_us = us;
+        self.log
+            .log("song", format!("cursor us={us} source={source}"));
     }
 
     /// Opens the file dialog (Open…, the pill, Cmd/Ctrl+O), unless one is
@@ -1124,6 +1164,9 @@ impl eframe::App for App {
                     banner: self.banner.as_deref(),
                     hovering,
                     custom_profile: custom,
+                    roll: self.roll_song.as_ref(),
+                    view: self.roll_view,
+                    cursor_us: self.cursor_us,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -1142,6 +1185,12 @@ impl eframe::App for App {
                     }
                     if out.note_view.dismiss {
                         self.banner = None;
+                    }
+                    if let Some(roll) = out.note_view.roll {
+                        self.roll_view = roll.view;
+                        if let Some(t) = roll.cursor {
+                            self.set_cursor(t, "ruler");
+                        }
                     }
                 }
                 if out.stop_clicked && stop.is_none() {

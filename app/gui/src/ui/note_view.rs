@@ -1,17 +1,21 @@
 //! The note-view card's content (Story 5.7, UX-DR47, UX-DR48, UX-DR49):
-//! the header (transport dimmed, the time), the empty state (drop zone,
-//! Open…, the example chips), the interim loaded view (title and note
-//! count until the Roll of Story 5.8), the drop outline and the import
-//! failure banner. The card itself (parchment, brackets) is painted by
+//! the header (Roll / Staff toggle, transport dimmed, the cursor time,
+//! "Preview · PC only"; Story 5.8), the empty state (drop zone, Open…, the
+//! example chips), the Roll (`ui::roll`, Story 5.8), the drop outline and
+//! the import failure banner. The card itself (parchment, brackets) is painted by
 //! `main_screen`.
 
 use egui::{Align, Align2, Rect, Sense, StrokeKind, Ui, pos2, vec2};
 
 use super::paint;
+use super::roll::{self, RollOutput, RollSong, RollView};
 use super::symbols::{self, Symbol};
 use super::theme::{
     self,
-    components::{banner_dialogue as bd, drop_outline, drop_zone as dz, note_view_header as hd},
+    components::{
+        banner_dialogue as bd, drop_outline, drop_zone as dz, note_view_header as hd,
+        preview_label as pv, segmented_toggle as st,
+    },
 };
 use super::widgets::{self, TextButtonLook};
 use crate::song::{self, EXAMPLES, Song};
@@ -24,10 +28,16 @@ pub struct NoteViewView<'a> {
     pub hovering: bool,
     /// The import-failure banner's text, if one is up.
     pub banner: Option<&'a str>,
+    /// The Roll's data for the song (Story 5.8).
+    pub roll: Option<&'a RollSong>,
+    /// The Roll's view (pan, zoom, scroll).
+    pub view: RollView,
+    /// The shared cursor, song µs.
+    pub cursor_us: u64,
 }
 
 /// What the card reports for the frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NoteViewOutput {
     /// The empty state's Open… was activated.
     pub open: bool,
@@ -35,6 +45,8 @@ pub struct NoteViewOutput {
     pub example: Option<usize>,
     /// The banner's Dismiss was activated.
     pub dismiss: bool,
+    /// The Roll's view and cursor after this frame (`None` with no song).
+    pub roll: Option<RollOutput>,
 }
 
 /// "Drop a .mid or score here".
@@ -50,6 +62,10 @@ pub const DISMISS: &str = "Dismiss";
 /// galley's height at pixel densities 1–2, G.28), so nothing moves with the
 /// density (G.1).
 pub mod heights {
+    /// A toggle segment's label (`SEGMENT`, 13 pt / 600).
+    pub const SEGMENT: f32 = 18.0;
+    /// "Preview · PC only" (12 pt).
+    pub const PREVIEW: f32 = 17.0;
     /// The header's time (`body-strong`).
     pub const TIME: f32 = 19.0;
     /// The drop zone's title (`DROP_TITLE`).
@@ -58,11 +74,24 @@ pub mod heights {
     pub const LABEL: f32 = 16.0;
 }
 
-/// The header's time: "0:00 / <duration>" ("0:00 / 0:00" with no song).
+/// The header's time: "<cursor> / <duration>" ("0:00 / 0:00" with no
+/// song; Story 5.8: the cursor is the shared cursor).
 #[must_use]
-pub fn time_text(song: Option<&Song>) -> String {
-    format!("0:00 / {}", song::clock(song.map_or(0, Song::duration_us)))
+pub fn time_text(song: Option<&Song>, cursor_us: u64) -> String {
+    match song {
+        Some(s) => format!(
+            "{} / {}",
+            song::clock(cursor_us.min(s.duration_us())),
+            song::clock(s.duration_us())
+        ),
+        None => "0:00 / 0:00".to_owned(),
+    }
 }
+
+/// The toggle's labels and the header's right label (Story 5.8).
+pub const ROLL: &str = "Roll";
+pub const STAFF: &str = "Staff";
+pub const PREVIEW: &str = "Preview \u{b7} PC only";
 
 /// The header's rect in `card`.
 #[must_use]
@@ -124,11 +153,14 @@ pub fn banner_rect(card: Rect, text_h: f32) -> Rect {
 /// Draws the card's content over `card`.
 pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput {
     let mut out = NoteViewOutput::default();
-    header(ui, card, view.song);
+    header(ui, card, view.song, view.cursor_us);
     match view.song {
         None => empty_state(ui, card, view.hovering, &mut out),
-        Some(s) => {
-            interim(ui, card, s);
+        Some(_) => {
+            let body = Rect::from_min_max(pos2(card.left(), header_rect(card).bottom()), card.max);
+            if let Some(r) = view.roll {
+                out.roll = Some(roll::show(ui, body, r, view.view, view.cursor_us));
+            }
             if view.hovering {
                 let ppp = ui.ctx().pixels_per_point();
                 paint::paint_dashed_rect(
@@ -148,7 +180,7 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
     out
 }
 
-fn header(ui: &mut Ui, card: Rect, song: Option<&Song>) {
+fn header(ui: &mut Ui, card: Rect, song: Option<&Song>, cursor_us: u64) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let rect = header_rect(card);
@@ -162,13 +194,17 @@ fn header(ui: &mut Ui, card: Rect, song: Option<&Song>) {
         ],
         paint::stroke(1.0, hd::RULE, ppp),
     );
-    // The transport: ▶ and ■ in 26 pt ink circles, dimmed (no song, and
-    // nothing plays before Epic 6). Painted only: Epic 6 makes them buttons.
+    let mut x = rect.left() + hd::PADDING_X;
+    x = toggle(ui, rect, x) + pv::GROUP_GAP;
+    // The transport: ▶ and ■ in 26 pt ink circles, dimmed (nothing plays
+    // before Story 5.11). Painted only: Story 5.11 makes them buttons.
     let mut dim = ui.painter().clone();
     dim.set_opacity(hd::DIM_OPACITY);
     let d = hd::TRANSPORT_BUTTON;
-    let mut x = rect.left() + hd::PADDING_X;
-    for sym in [Symbol::Play, Symbol::Stop] {
+    for (i, sym) in [Symbol::Play, Symbol::Stop].into_iter().enumerate() {
+        if i > 0 {
+            x += hd::TRANSPORT_GAP;
+        }
         let c = Rect::from_min_size(pos2(x, rect.center().y - d / 2.0), vec2(d, d));
         dim.circle_stroke(
             c.center(),
@@ -182,9 +218,9 @@ fn header(ui: &mut Ui, card: Rect, song: Option<&Song>) {
             theme::INK,
             ppp,
         );
-        x += d + hd::TRANSPORT_GAP;
+        x += d;
     }
-    let text = time_text(song);
+    let text = time_text(song, cursor_us);
     let w = paint::digits_size(&ctx, &theme::BODY_STRONG, &text)
         .x
         .ceil();
@@ -201,6 +237,80 @@ fn header(ui: &mut Ui, card: Rect, song: Option<&Song>) {
         theme::INK,
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    // "Preview · PC only", right-aligned at 75 %.
+    let color = pv::COLOR.gamma_multiply(pv::OPACITY);
+    let galley = paint::layout_line(&ctx, &theme::PREVIEW_LABEL, PREVIEW, color);
+    let pw = galley.rect.width().ceil();
+    let prect = Rect::from_min_size(
+        pos2(
+            rect.right() - hd::PADDING_X - pw,
+            rect.center().y - heights::PREVIEW / 2.0,
+        ),
+        vec2(pw, heights::PREVIEW),
+    );
+    widgets::text_node_colored(ui, prect, galley, Align2::LEFT_TOP, color);
+}
+
+/// The Roll / Staff toggle from `x`; returns its right edge. Roll is
+/// active, Staff disabled (Epic 9); neither is focusable (D3).
+fn toggle(ui: &mut Ui, header: Rect, x: f32) -> f32 {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let h = heights::SEGMENT + 2.0 * st::PADDING_Y;
+    let top = (header.center().y - h / 2.0).round();
+    let mut right = x;
+    for (i, label) in [ROLL, STAFF].into_iter().enumerate() {
+        let active = i == 0;
+        let fg = if active { st::ACTIVE_FG } else { st::FG };
+        let galley = paint::layout_line(&ctx, &theme::SEGMENT, label, fg);
+        let w = galley.rect.width().ceil() + 2.0 * st::PADDING_X;
+        let seg = Rect::from_min_size(pos2(right, top), vec2(w, h));
+        let rad = st::RADIUS as u8;
+        let corners = if active {
+            egui::CornerRadius {
+                nw: rad,
+                sw: rad,
+                ne: 0,
+                se: 0,
+            }
+        } else {
+            egui::CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: rad,
+                se: rad,
+            }
+        };
+        let mut painter = ui.painter().clone();
+        if !active {
+            painter.set_opacity(st::DISABLED_OPACITY);
+        }
+        if active {
+            painter.rect_filled(seg, corners, st::ACTIVE_FILL);
+        } else {
+            painter.rect_stroke(
+                seg,
+                corners,
+                paint::stroke(st::BORDER, st::BORDER_COLOR, ppp),
+                StrokeKind::Inside,
+            );
+        }
+        let text = Rect::from_min_size(
+            pos2(seg.left() + st::PADDING_X, seg.top() + st::PADDING_Y),
+            vec2(galley.rect.width().ceil(), heights::SEGMENT),
+        );
+        painter.galley(text.min, galley, fg);
+        let resp = ui.allocate_rect(seg, Sense::hover());
+        resp.widget_info(|| {
+            if active {
+                egui::WidgetInfo::selected(egui::Role::Button, true, true, label)
+            } else {
+                egui::WidgetInfo::labeled(egui::Role::Button, false, label)
+            }
+        });
+        right = seg.right();
+    }
+    right
 }
 
 fn empty_state(ui: &mut Ui, card: Rect, hovering: bool, out: &mut NoteViewOutput) {
@@ -264,37 +374,6 @@ fn empty_state(ui: &mut Ui, card: Rect, hovering: bool, out: &mut NoteViewOutput
         }
         x += s.x + theme::components::example_chip::GAP;
     }
-}
-
-fn interim(ui: &mut Ui, card: Rect, song: &Song) {
-    let ctx = ui.ctx().clone();
-    let body = Rect::from_min_max(pos2(card.left(), header_rect(card).bottom()), card.max);
-    let width = (body.width() - 2.0 * theme::spacing::S6).max(1.0);
-    let title = paint::layout(
-        &ctx,
-        &theme::CARD_TITLE,
-        song.display_name(),
-        theme::INK,
-        width,
-        Align::Center,
-    );
-    let count = format!("{} notes", song.fit.notes.len());
-    let sub = paint::layout_line(&ctx, &theme::BODY, &count, theme::INK_SOFT);
-    let total = title.rect.height() + theme::spacing::S2 + sub.rect.height();
-    let top = body.center().y - total / 2.0;
-    let trect = Rect::from_min_size(
-        pos2(body.center().x - width / 2.0, top),
-        vec2(width, title.rect.height()),
-    );
-    widgets::text_node_colored(ui, trect, title, Align2::CENTER_TOP, theme::INK);
-    let srect = Rect::from_min_size(
-        pos2(
-            body.center().x - sub.rect.width() / 2.0,
-            trect.bottom() + theme::spacing::S2,
-        ),
-        sub.rect.size(),
-    );
-    widgets::text_node_colored(ui, srect, sub, Align2::LEFT_TOP, theme::INK_SOFT);
 }
 
 /// The banner; returns whether Dismiss was activated.

@@ -2255,6 +2255,7 @@ dependencies = [
  "ocb-services",
  "ocb-sim",
  "pollster",
+ "proptest",
  "raw-window-handle",
  "rfd",
  "winit",
