@@ -733,6 +733,79 @@ pub mod components {
         pub const MIN_WIDTH: f32 = 3.0;
     }
 
+    /// `components.out-of-range-zone` (Story 5.9).
+    pub mod out_of_range_zone {
+        pub const FILL: egui::Color32 = super::super::OUT_OF_RANGE_ZONE;
+        pub const LABEL: egui::Color32 = super::super::OUT_OF_RANGE_INK;
+        pub const DIVIDER: f32 = 1.0;
+        pub const DIVIDER_COLOR: egui::Color32 = super::super::PARCHMENT_GRID;
+        pub const DIVIDER_DASH: f32 = 4.0;
+        pub const DIVIDER_GAP: f32 = 3.0;
+        pub const LABEL_X: f32 = 8.0;
+    }
+
+    /// `components.ghost-note`; sizes from direction 3 (a draft where
+    /// DESIGN.md is silent).
+    pub mod ghost_note {
+        pub const FILL: egui::Color32 = super::super::OUT_OF_RANGE_NOTE;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::OUT_OF_RANGE_INK;
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        pub const DASH: f32 = 2.0;
+        pub const DASH_GAP: f32 = 2.0;
+        pub const HEIGHT: f32 = 16.0;
+        /// From the zone's outer edge (top zone: its top).
+        pub const INSET_Y: f32 = 7.0;
+        pub const LABEL_GAP: f32 = 5.0;
+        pub const LABEL_COLOR: egui::Color32 = super::super::OUT_OF_RANGE_INK;
+        /// A label closer than this to the previous one is skipped (D4).
+        pub const LABEL_SKIP_GAP: f32 = 12.0;
+    }
+
+    /// `components.fold-target`.
+    pub mod fold_target {
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::OUT_OF_RANGE_INK;
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        pub const DASH: f32 = 3.0;
+        pub const DASH_GAP: f32 = 2.0;
+    }
+
+    /// The dashed leader from a ghost to its fold target (`DESIGN.md:720`:
+    /// 70 %).
+    pub mod leader {
+        pub const COLOR: egui::Color32 = super::super::OUT_OF_RANGE_INK;
+        pub const OPACITY: f32 = 0.7;
+        pub const WIDTH: f32 = 1.0;
+        pub const DASH: f32 = 2.0;
+        pub const DASH_GAP: f32 = 3.0;
+    }
+
+    /// `components.official-song-group` (Story 5.9).
+    pub mod official_song_group {
+        pub const FILL: egui::Color32 = super::super::EMBER_WASH;
+        pub const BORDER: f32 = 1.6;
+        pub const BORDER_COLOR: egui::Color32 = super::super::EMBER;
+        pub const RADIUS: f32 = super::super::rounded::LG;
+        pub const NOTE_FILL: egui::Color32 = super::super::EMBER;
+        pub const DASH: f32 = 5.0;
+        pub const DASH_GAP: f32 = 3.0;
+        /// Around the notes' union (D6).
+        pub const PAD_X: f32 = 5.0;
+        pub const PAD_Y: f32 = 7.0;
+    }
+
+    /// `components.official-song-label`; the tab's size from direction 3.
+    pub mod official_song_label {
+        pub const FILL: egui::Color32 = super::super::EMBER;
+        pub const FG: egui::Color32 = super::super::ON_EMBER;
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        pub const HEIGHT: f32 = 18.0;
+        pub const PADDING_X: f32 = 7.0;
+        /// Between the tab and the group.
+        pub const GAP: f32 = 1.0;
+    }
+
     /// `components.playhead`; the handle from `DESIGN.md:716`.
     pub mod playhead {
         pub const COLOR: egui::Color32 = super::super::EMBER;
@@ -925,6 +998,8 @@ pub const PANEL_HINT: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
 pub const SEGMENT: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
 /// "Preview · PC only" (mock `.pv`, Story 5.8).
 pub const PREVIEW_LABEL: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
+/// A ghost note's label (`DESIGN.md:720`: 11 px semibold, Story 5.9).
+pub const GHOST_LABEL: TypeStyle = TypeStyle::new(Body, 11.0, 600.0);
 
 /// Every typography token by its `DESIGN.md` name.
 #[must_use]

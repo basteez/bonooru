@@ -103,6 +103,7 @@ fn bars_of(spec: &[(u64, u64)]) -> Bars {
             end_us: s + d,
             lane: 0,
             pitch: 71,
+            ..Bar::default()
         })
         .collect();
     let longest_us = spec.iter().map(|s| s.1).max().unwrap_or(0);
@@ -395,4 +396,207 @@ fn c38_summary() {
     assert_eq!(roll::summary(&Bars::default()), "Roll view, 0 notes");
     assert!(!ocb_app::ui::symbols::has_glyph(&roll::summary(&b)));
     assert_eq!(roll::spoken_name(70), "A sharp 4");
+}
+
+// --- C.39 (Story 5.9): ghosts, zones, groups, labels, the summary. ---
+
+/// B4 and F6 (the range's ends, so the auto shift stays 0), Zelda's
+/// Lullaby in range (B5 D6 A5 B5 D6 A5), then C8 (folds to C6), E2 (folds
+/// up into the range) and B5.
+pub const FIT_SCORE: &str = "tempo 120\nB4/4 F6/4 B5/4 D6/4 A5/4 B5/4 D6/4 A5/4 C8/4 E2/4 B5/4\n";
+
+fn fit_song() -> ocb_app::song::Song {
+    song::from_bytes("fit.txt", FIT_SCORE.as_bytes(), &profile()).unwrap()
+}
+
+fn text(pieces: &[Piece]) -> String {
+    roll::pieces_text(pieces)
+}
+
+/// UX-DR23, D5: the ghost labels.
+#[test]
+fn c39_ghost_labels() {
+    assert_eq!(
+        text(&roll::ghost_label(96, Some(84))),
+        "C7 \u{b7} out of range \u{2014} proposed: fold to C6"
+    );
+    assert_eq!(
+        text(&roll::ghost_label(91, Some(79))),
+        "G6 \u{b7} out of range \u{2014} proposed: fold to G5"
+    );
+    assert_eq!(
+        text(&roll::ghost_label(52, None)),
+        "E3 \u{b7} out of range \u{2014} dropped"
+    );
+    // Off the MIDI scale: no note name.
+    assert_eq!(
+        text(&roll::ghost_label(-3, None)),
+        "out of range \u{2014} dropped"
+    );
+    assert_eq!(
+        text(&roll::ghost_label(130, None)),
+        "out of range \u{2014} dropped"
+    );
+}
+
+/// UX-DR23: a song's ghosts, their zones and fold targets; zone heights.
+#[test]
+fn c39_ghosts_and_zones() {
+    let p = profile();
+    let s = fit_song();
+    assert_eq!(s.fit.shift, 0, "the line stays where it is");
+    let g = roll::ghosts(&s, p.range);
+    assert_eq!(g.ghosts.len(), 2);
+    let above = g
+        .ghosts
+        .iter()
+        .find(|x| x.zone == roll::Zone::Above)
+        .unwrap();
+    let below = g
+        .ghosts
+        .iter()
+        .find(|x| x.zone == roll::Zone::Below)
+        .unwrap();
+    assert_eq!(above.target_lane, Some(usize::from(p.range.high - 84)));
+    assert!(below.target_lane.is_some());
+    assert!(text(&above.label).starts_with("C8 "));
+    assert!(text(&below.label).starts_with("E2 "));
+    assert!(g.ghosts.windows(2).all(|w| w[0].start_us <= w[1].start_us));
+    assert_eq!(
+        g.zones(),
+        roll::Zones {
+            above: true,
+            below: true
+        }
+    );
+    assert_eq!(roll::Zones::default().heights(), (6.0, 6.0));
+    assert_eq!(
+        roll::Zones {
+            above: true,
+            below: false
+        }
+        .heights(),
+        (30.0, 6.0)
+    );
+    // An example fits: no ghost, both zones shut.
+    let ex = song::example(&EXAMPLES[0], &p);
+    assert!(roll::ghosts(&ex, p.range).ghosts.is_empty());
+    // Folded notes are fold targets, not solid bars (D2).
+    let b = roll::bars(&s, p.range);
+    let targets: Vec<&Bar> = b
+        .bars
+        .iter()
+        .filter(|x| x.kind == roll::BarKind::Target)
+        .collect();
+    assert_eq!(targets.len(), 2);
+    assert!(targets.iter().any(|t| t.pitch == 84));
+    assert!(targets.iter().all(|t| (71..=89).contains(&t.pitch)));
+}
+
+/// AC 3: the lane height with zones and the scroll range.
+#[test]
+fn c39_lane_fit_with_zones() {
+    let body = |h: f32| egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, h));
+    let open = roll::Zones {
+        above: true,
+        below: true,
+    };
+    // 22 ruler + 60 zones + 19 × 21 = 481.
+    let l = roll::layout(body(481.0), 19, open);
+    assert_eq!((l.top_zone, l.bottom_zone, l.lane_h), (30.0, 30.0, 21.0));
+    assert_eq!(l.lane_top(0, 0.0), 22.0 + 30.0);
+    assert_eq!(l.lane_top(1, 5.0), 22.0 + 30.0 + 21.0 - 5.0);
+    // 20 pt lanes when 19 pt less.
+    assert_eq!(roll::layout(body(481.0 - 19.0), 19, open).lane_h, 20.0);
+    // Shut zones give the lanes their room back.
+    assert_eq!(
+        roll::layout(body(481.0 - 48.0), 19, roll::Zones::default()).lane_h,
+        21.0
+    );
+    // Overflow: the scroll covers the zones too.
+    let short = roll::layout(body(300.0), 19, open);
+    assert_eq!(short.lane_h, 18.0);
+    let over = 60.0 + 19.0 * 18.0 - (300.0 - 22.0);
+    assert_eq!(
+        roll::clamp_scroll(1e6, 19, short.lane_h, short.lanes_area()),
+        over
+    );
+}
+
+/// UX-DR24: groups from the hits; repeats once; folded members; ember.
+#[test]
+fn c39_groups() {
+    let p = profile();
+    let s = fit_song();
+    assert_eq!(
+        s.compiled.report.songs.len(),
+        1,
+        "{:?}",
+        s.compiled.report.songs
+    );
+    let mut b = roll::bars(&s, p.range);
+    let g = roll::groups(&s.compiled, &mut b);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].title, "Zelda's Lullaby");
+    assert_eq!(g[0].members.len(), 6);
+    assert_eq!(b.bars.iter().filter(|x| x.ember).count(), 6);
+    assert_eq!((g[0].lane_min, g[0].lane_max), (89 - 86, 89 - 81));
+    // A hit with a repeated index and a folded note (C8 → C6).
+    let c7 = s.fit.notes.iter().find(|n| n.written == 108).unwrap().index;
+    let mut compiled = s.compiled.clone();
+    compiled.report.songs = vec![ocb_core::pipeline::SongHit {
+        title: "Test".into(),
+        notes: vec![0, 0, c7],
+    }];
+    let mut b2 = roll::bars(&s, p.range);
+    let g2 = roll::groups(&compiled, &mut b2);
+    assert_eq!(g2[0].members.len(), 2, "a repeated index counts once");
+    let folded = b2.bars.iter().find(|x| x.fit_index == c7).unwrap();
+    assert!(folded.ember && folded.kind == roll::BarKind::Target);
+    // A hit with nothing drawable is skipped.
+    compiled.report.songs[0].notes = vec![9999];
+    assert!(roll::groups(&compiled, &mut roll::bars(&s, p.range)).is_empty());
+}
+
+/// D6, D7, D4: the group rect, the tab placement and the label skip.
+#[test]
+fn c39_group_rect_tab_and_labels() {
+    let u = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(160.0, 260.0));
+    let g = roll::group_rect(u);
+    assert_eq!(
+        (g.left(), g.top(), g.right(), g.bottom()),
+        (95.0, 193.0, 165.0, 267.0)
+    );
+    let above = roll::tab_rect(g, 120.0, 100.0);
+    assert_eq!(
+        (above.left(), above.top(), above.height(), above.width()),
+        (95.0, 174.0, 18.0, 120.0)
+    );
+    let below = roll::tab_rect(g, 120.0, 180.0);
+    assert_eq!(below.top(), 268.0);
+    assert!(roll::keep_label(None, 0.0));
+    assert!(roll::keep_label(Some(100.0), 112.0));
+    assert!(!roll::keep_label(Some(100.0), 111.0));
+}
+
+/// AC 5: the summary with the counts.
+#[test]
+fn c39_summary() {
+    let b = bars_of(&[(0, 10)]);
+    assert_eq!(roll::summary_full(&b, 0, 0), "Roll view, 1 note, B4 to B4");
+    assert_eq!(
+        roll::summary_full(&b, 2, 1),
+        "Roll view, 1 note, B4 to B4, 2 out of range, 1 official-song sequence"
+    );
+    assert_eq!(
+        roll::summary_full(&b, 0, 3),
+        "Roll view, 1 note, B4 to B4, 3 official-song sequences"
+    );
+    let s = fit_song();
+    let r = roll::RollSong::new(&s, &profile());
+    assert_eq!(
+        r.summary,
+        "Roll view, 11 notes, B4 to F6, 2 out of range, 1 official-song sequence"
+    );
+    assert!(!ocb_app::ui::symbols::has_glyph(&r.summary));
 }
