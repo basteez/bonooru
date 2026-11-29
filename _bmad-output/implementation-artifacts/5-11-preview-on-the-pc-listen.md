@@ -4,7 +4,7 @@ baseline_commit: 586910e
 
 # Story 5.11: Preview on the PC (Listen)
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -198,7 +198,7 @@ Stopping the preview on Esc/STOP goes through `request_stop` (the existing STOP 
 - [x] Task 4: UI — header transport buttons and time from the preview clock, the error line and Retry, the Roll playhead and paging, the Listen big button and icon, theme components and G.3 (AC 2, 3, 5); G.35
 - [x] Task 5: G.36 in the app with the fake backend; G.13 `test_hits`; G.18/G.19 list updates (AC 1–6)
 - [x] Task 6: docs (test plan C.41/G.35/G.36/G.37/H.41 and G.26 note, EXPERIENCE, DESIGN drafts, README), red proofs, green, push, CI
-- [ ] Task 7: manual check with the owner (macOS listening + failure path; Linux VM build and listen), recorded as H.41
+- [x] Task 7: manual check with the owner (macOS listening + failure path; Linux VM build and listen), recorded as H.41
 
 ### Review Findings (2026-11-29)
 
@@ -358,3 +358,4 @@ After the review fixes: fmt, clippy clean, `cargo test --workspace` 736 passed o
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–6); manual check H.41 pending (Task 7).
 - 2026-11-29: code review handled (1 high and 7 medium fixed, the low items fixed, deferred or dismissed with reasons; D1, D2, D3, D5, D6, D10 and AC 7 amended).
+- 2026-11-29: H.41 passed on macOS and the Linux VM, the Bluetooth/unplug step deferred to the next bench session; story done.
