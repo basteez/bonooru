@@ -4,13 +4,16 @@
 //! thread), `worker` (the serial worker: one thread owns the port and the
 //! link session), `jobs` (Story 5.7: the background job thread and the
 //! bounded song-file read), `profiles` (Story 5.1: the bundled mapping profile, the
-//! config dir, the user copies, the `profile` log lines) and, with the
+//! config dir, the user copies, the `profile` log lines), `settings` (Story
+//! 5.12: the app settings file, its atomic save job and the `settings` log
+//! lines) and, with the
 //! dev-only feature `sim`, `sim` (fake backends for tests and dry runs).
 
 pub mod jobs;
 pub mod log;
 pub mod port;
 pub mod profiles;
+pub mod settings;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod worker;

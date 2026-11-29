@@ -8,9 +8,11 @@ use egui::{Context, ThemePreference};
 use ocb_audio::{AudioHandle, Backend, Event as AudioEvent, RodioBackend};
 use ocb_core::profile::{Profile, Resolved, Source};
 use ocb_core::protocol::Info;
+use ocb_services::jobs::Jobs;
 use ocb_services::log::{LogHandle, Logger};
 use ocb_services::port::SerialBackend;
 use ocb_services::profiles;
+use ocb_services::settings::{self, SaveResult, SettingsFile, Store};
 use ocb_services::worker::{
     self, LinkSnapshot, TimedEvent, TryRecvError, TrySendError, WorkerCommand, WorkerHandle,
 };
@@ -32,6 +34,7 @@ use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
 use crate::ui::modal::{ModalOutcome, Modals};
 use crate::ui::roll::{RollSong, RollView};
+use crate::ui::song_rail::RailItem;
 use crate::ui::{firmware, gallery, main_screen, theme};
 
 /// Which screen the window shows.
@@ -306,6 +309,20 @@ pub struct App {
     play_id: u64,
     /// A stop the audio queue refused, retried every frame.
     stop_retry: Option<(StopReason, bool)>,
+    /// The owner collapsed the song panel to the rail (Story 5.12); shown
+    /// only below 1280 pt, kept as it is from 1280 pt up (D2).
+    rail_collapsed: bool,
+    /// The settings file as read (its other lines are kept on a rewrite).
+    settings_file: SettingsFile,
+    /// The settings save job (`None` in the test constructors unless a
+    /// test gives a store, and if its thread could not start).
+    settings_saver: Option<Jobs<SettingsFile, SaveResult>>,
+    /// The control to focus in the next frame (Story 5.12 AC 4).
+    focus_next: Option<RailItem>,
+    /// The keyboard focus was inside the song panel at the end of the
+    /// previous first pass (a click on the collapse chevron takes it from
+    /// a focused control before the panel is drawn).
+    panel_focus_inside: bool,
 }
 
 impl App {
@@ -337,6 +354,7 @@ impl App {
             Box::new(RodioBackend::system()),
         )
         .profile(profiles::load())
+        .settings_store(Store::real())
         .file_picker(Box::new(NativePicker))
     }
 
@@ -424,6 +442,67 @@ impl App {
             audio_error: None,
             play_id: 0,
             stop_retry: None,
+            // Tests: expanded, no file access, no line.
+            rail_collapsed: false,
+            settings_file: SettingsFile::default(),
+            settings_saver: None,
+            focus_next: None,
+            panel_focus_inside: false,
+        }
+    }
+
+    /// This app on the settings at `store` (Story 5.12 AC 5): read once
+    /// now (a `settings loaded` or `settings ignored` line), saved on every
+    /// change by a background job thread. `App::new` passes the real file;
+    /// tests a temp dir. Call after [`App::led_log`] in tests.
+    #[must_use]
+    pub fn settings_store(mut self, store: Store) -> Self {
+        let loaded = store.load();
+        self.log.log("settings", loaded.log_line());
+        self.rail_collapsed = loaded.file.values.song_rail;
+        self.settings_file = loaded.file;
+        self.settings_saver = settings::spawn_saver(store, repaint_waker(&self.ctx)).ok();
+        self
+    }
+
+    /// Whether the owner collapsed the song panel (Story 5.12; the rail
+    /// shows only below 1280 pt).
+    #[must_use]
+    pub fn rail_collapsed(&self) -> bool {
+        self.rail_collapsed
+    }
+
+    /// Collapses or expands the song panel and saves the state on the
+    /// settings job thread (never on the UI thread). Nothing for no change.
+    fn set_rail(&mut self, collapsed: bool) {
+        if collapsed == self.rail_collapsed {
+            return;
+        }
+        self.rail_collapsed = collapsed;
+        self.settings_file = self.settings_file.with_song_rail(collapsed);
+        let queued = self
+            .settings_saver
+            .as_ref()
+            .is_some_and(|j| j.try_submit(self.settings_file.clone()));
+        if !queued {
+            let reason = if self.settings_saver.is_some() {
+                "queue full"
+            } else {
+                "no settings job"
+            };
+            self.log.log("settings", settings::error_line(reason));
+        }
+    }
+
+    /// The settings job's results since the last frame (first pass of
+    /// `logic`, so a hidden window still logs them).
+    fn settings_drain(&mut self) {
+        while let Some(r) = self.settings_saver.as_ref().and_then(Jobs::try_take) {
+            let line = match r {
+                Ok(values) => settings::saved_line(values),
+                Err(reason) => settings::error_line(&reason),
+            };
+            self.log.log("settings", line);
         }
     }
 
@@ -1457,9 +1536,11 @@ impl eframe::App for App {
         {
             link.drain(now);
         }
-        // The preview's news (Story 5.11), also with the window hidden.
+        // The preview's news (Story 5.11) and the settings saves (Story
+        // 5.12), also with the window hidden.
         if ctx.current_pass_index() == 0 {
             self.audio_drain();
+            self.settings_drain();
         }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
@@ -1551,6 +1632,13 @@ impl eframe::App for App {
                     self.song_drain();
                 }
                 let custom = matches!(self.profile.source, Source::User { .. });
+                // A focus asked for in the previous frame (Story 5.12 AC
+                // 4), never while a dialog is open.
+                let focus = if first_pass {
+                    self.focus_next.take().filter(|_| !self.modals.is_open())
+                } else {
+                    None
+                };
                 let song_view = SongView {
                     song: self.song.as_ref(),
                     banner: self.banner.as_deref(),
@@ -1568,6 +1656,8 @@ impl eframe::App for App {
                         playhead_us: self.preview_position_us(),
                         error: self.audio_error.as_deref(),
                     },
+                    rail_collapsed: self.rail_collapsed,
+                    focus,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -1583,6 +1673,29 @@ impl eframe::App for App {
                     }
                     if let Some(row) = out.song_panel.track {
                         self.choose_track(row);
+                    }
+                    // The song rail (Story 5.12 AC 2, 4): collapse with the
+                    // focus inside the panel moves it to the expand chevron;
+                    // an expand focuses the control asked for.
+                    let dialog = self.modals.is_open();
+                    let focus_inside = out.song_panel.focus_inside || self.panel_focus_inside;
+                    self.panel_focus_inside = out.song_panel.focus_inside;
+                    if out.song_panel.collapse {
+                        self.set_rail(true);
+                        self.panel_focus_inside = false;
+                        if focus_inside && !dialog {
+                            self.focus_next = Some(RailItem::Chevron);
+                        }
+                    }
+                    if let Some(item) = out.rail.expand {
+                        self.set_rail(false);
+                        if !dialog {
+                            self.focus_next = Some(item);
+                        }
+                    }
+                    if self.focus_next.is_some() {
+                        // The focus lands in the next frame: draw it now.
+                        ui.ctx().request_repaint();
                     }
                     self.bpm_draft = out.song_panel.bpm_draft;
                     if let Some(edit) = out.song_panel.edit {
@@ -1699,6 +1812,10 @@ impl eframe::App for App {
         let _ = self.shut_down_link();
         if let Some(a) = self.audio.as_mut() {
             let _ = a.shut_down(AUDIO_EXIT_LIMIT);
+        }
+        // A save in flight finishes (one small atomic write) before exit.
+        if let Some(j) = self.settings_saver.take() {
+            let _ = j.shut_down();
         }
     }
 

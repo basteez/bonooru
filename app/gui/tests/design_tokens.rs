@@ -1576,3 +1576,55 @@ fn g3_listen_tokens() {
         (1.0, theme::RULE_STRONG)
     );
 }
+
+/// Story 5.12: `components.song-rail` (background, icon, icon-active,
+/// width) and `components.collapsible-header.chevron` against the theme.
+#[test]
+fn g3_song_rail_tokens() {
+    use theme::components::{collapsible_header as ch, song_rail as sr};
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    assert_eq!(colour(&field("song-rail", "background")), sr::FILL);
+    assert_eq!(colour(&field("song-rail", "icon")), sr::ICON);
+    assert_eq!(colour(&field("song-rail", "icon-active")), sr::ICON_ACTIVE);
+    assert_eq!(field("song-rail", "width"), "{spacing.song-rail-width}");
+    assert_eq!(sr::WIDTH, 48.0);
+    assert_eq!(colour(&field("collapsible-header", "chevron")), ch::CHEVRON);
+    assert_eq!(
+        colour(&field("collapsible-header", "foreground")),
+        ch::FOREGROUND
+    );
+    assert_eq!(sr::CHEVRON_COLOR, ch::CHEVRON);
+    // The prose geometry (DESIGN.md › Song rail): literals, not the
+    // constants under test.
+    assert_eq!(
+        (sr::PADDING_TOP, sr::CHEVRON, sr::CHEVRON_ICON, sr::GAP),
+        (12.0, 24.0, 10.0, 12.0)
+    );
+    assert_eq!(
+        (sr::BUTTON, sr::BUTTON_GAP, sr::ICON_SIZE, sr::RADIUS),
+        (36.0, 8.0, 20.0, 6.0)
+    );
+    assert_eq!(sr::RADIUS, theme::rounded::MD);
+    assert_eq!(sr::DISABLED_OPACITY, 0.45);
+}

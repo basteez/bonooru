@@ -598,6 +598,43 @@ pub mod components {
         pub const NOTE_GAP: f32 = 6.0;
     }
 
+    /// `components.collapsible-header` (Story 5.12 uses its chevron colour
+    /// for the song panel's collapse and expand chevrons).
+    pub mod collapsible_header {
+        pub const FOREGROUND: egui::Color32 = super::super::TEXT_MUTED;
+        pub const CHEVRON: egui::Color32 = super::super::AMBER;
+    }
+
+    /// `components.song-rail` (Story 5.12, UX-DR19): the collapsed song
+    /// panel, a 48 pt column. Colours and width from `DESIGN.md`; the
+    /// geometry is specified there in prose (no mock, like the compact
+    /// gamepad).
+    pub mod song_rail {
+        /// The column's fill (the song region's own background).
+        pub const FILL: egui::Color32 = super::super::PANEL;
+        pub const ICON: egui::Color32 = super::super::TEXT_MUTED;
+        /// The icon while hovered, pressed or focused.
+        pub const ICON_ACTIVE: egui::Color32 = super::super::AMBER;
+        pub const WIDTH: f32 = super::super::spacing::SONG_RAIL_WIDTH;
+        /// From the region's top to the expand chevron.
+        pub const PADDING_TOP: f32 = 12.0;
+        /// The expand and collapse chevrons: button side, painted triangle
+        /// box, colour (`collapsible-header.chevron`).
+        pub const CHEVRON: f32 = 24.0;
+        pub const CHEVRON_ICON: f32 = 10.0;
+        pub const CHEVRON_COLOR: egui::Color32 = super::collapsible_header::CHEVRON;
+        /// Between the chevron and the first icon button.
+        pub const GAP: f32 = 12.0;
+        /// The icon buttons: side, gap between them, icon box.
+        pub const BUTTON: f32 = 36.0;
+        pub const BUTTON_GAP: f32 = 8.0;
+        pub const ICON_SIZE: f32 = 20.0;
+        /// The buttons' state tint and focus ring corner (`rounded.md`).
+        pub const RADIUS: f32 = super::super::rounded::MD;
+        /// `button-disabled`.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+    }
+
     /// `components.track-picker` (padding from `.select` in the mock).
     pub mod track_picker {
         pub const FILL: egui::Color32 = super::super::WELL;

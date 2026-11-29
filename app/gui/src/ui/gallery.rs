@@ -679,7 +679,7 @@ fn digit_samples(ui: &mut Ui) {
         });
 }
 
-/// All 12 symbols at four sizes, each named in plain words.
+/// Every symbol (`Symbol::ALL`) at four sizes, each named in plain words.
 fn symbol_samples(ui: &mut Ui) {
     egui::Grid::new("gallery-symbols")
         .num_columns(1 + SYMBOL_SIZES.len())
