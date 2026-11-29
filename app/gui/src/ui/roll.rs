@@ -942,11 +942,6 @@ pub fn show_with_playhead(
     }
     view.scroll_y = clamp_scroll(view.scroll_y, n, lay.lane_h, lay.lanes_area());
     let span = span_us(lay.lanes.width(), view.px_per_s);
-    if let Some(p) = playhead_us
-        && (p < view.start_us || p >= view.start_us.saturating_add(span))
-    {
-        view.start_us = clamp_start(p as f64 - span as f64 * FOLLOW_LEAD, song.duration_us, span);
-    }
     view.start_us = clamp_start(view.start_us as f64, song.duration_us, span);
     if resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
@@ -955,6 +950,17 @@ pub fn show_with_playhead(
     {
         let t = to_us(t_of(p.x - lay.lanes.left(), &view)).min(song.duration_us);
         cursor = Some(t);
+    }
+    // The view follows the playhead, after the click (which maps to the
+    // view the user saw) and not in a frame where the user moved the view.
+    let moved = (resp.hovered()
+        && ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO || i.zoom_delta() != 1.0))
+        || resp.dragged_by(PointerButton::Middle);
+    if let Some(p) = playhead_us
+        && !moved
+        && (p < view.start_us || p >= view.start_us.saturating_add(span))
+    {
+        view.start_us = clamp_start(p as f64 - span as f64 * FOLLOW_LEAD, song.duration_us, span);
     }
     let cursor_now = playhead_us
         .or(cursor)

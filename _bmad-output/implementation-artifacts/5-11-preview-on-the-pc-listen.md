@@ -54,7 +54,7 @@ Source:
 7. **Tests:**
    - **C.41** (core, `core/tests/preview.rs`): tones from a timeline (press → release at the next state change; a re-pressed note gives two tones; the modifier-lead offset is removed so tones are in song time; dropped and too-short notes give no tone); the synth starts from any `from_us` (tones before it are skipped, a tone in progress starts mid-way with a short fade-in); deterministic output; peak ≤ 1.0; the first and last samples of a tone are near 0 (no click); silence between tones; the total length is the last tone's end plus the release tail; the purity gate C.4 stays green.
    - **G.35** (harness, UI): the Listen button's rect in its slot, its look and the Listen icon's shapes (one wing pair: exactly two ellipse polygons, the core and glow circles, two sparkle dots), its disabled state with no song, the tooltips, its AccessKit node (name, description, toggled while playing); the header ▶ / ■ as Buttons named "Play preview" / "Stop preview" with their enabled states; the error line and Retry in the header; fixed line heights at ppp 1–2.
-   - **G.36** (in the app with a **fake** audio backend; wait for log lines): each trigger (▶, Listen, Space) starts the preview from the cursor with a `preview start` line; Listen / ■ / Space / Esc stop it with a `preview stop` line; the playhead and time follow the fake clock; the view pages with the playhead; an end of song sets the cursor per D5; a new song, a track change and a settings result stop it; an open failure shows the error line and Retry, Retry recovers; a device change clears the error; Space with the BPM field focused does nothing; no `pad` line and no worker command during preview.
+   - **G.36** (in the app with a **fake** audio backend; wait for log lines): each trigger (▶, Listen, Space) starts the preview from the cursor with a `preview play` line (amended in review: was `preview start`); Listen / ■ / Space / Esc stop it with a `preview end` line; the playhead and time follow the fake clock; the view pages with the playhead; an end of song sets the cursor per D5; a new song, a track change and a settings result stop it; an open failure shows the error line and Retry, Retry recovers; a device change clears the error; Space with the BPM field focused does nothing; no `pad` line and no worker command during preview.
    - **G.37** (in `ocb-audio`, fake output): the audio thread's state machine (lazy open, play, stop, end, open failure, stream error → failed, poll for a default-device change while failed → reopened, shut down within its limit).
    - Each new or changed test has a red proof (E4-A3). The anti-flake rules apply (E4-A4).
 8. **Manual (owner; H.41).**
@@ -71,26 +71,26 @@ Source:
 
 ### Decisions
 
-- **D1 Tones from the timeline (core).** `ocb_core::preview::tones(&Timeline, &Profile) -> Vec<Tone>` with `Tone { start_us: u64, end_us: u64, pitch: u8 }`. A tone starts at an event with `note: Some(n)` and ends at the next event whose `state.buttons` differ (or at the next press, whichever comes first). The timeline is what the Switch would get, so dropped and too-short notes are silent and re-presses are audible, which is the point of a dry run (FR-12). **Time base:** each event's `t_us` is `frame + modifier_lead_frames` ahead of song time (`pipeline/timing.rs:396`), so subtract `round(modifier_lead_frames × 1e6 / frame_rate)` (saturating) to land in the Roll's song time. `Timeline.lead_us` (the START lead) is not part of `t_us` and is ignored.
-- **D2 The synth (core, original timbre).** `ocb_core::preview::Synth::new(tones, from_us, sample_rate)` with `fill(&mut self, out: &mut [f32]) -> usize` (mono, returns the frames written, 0 at the end) and `position_frames()`. It is a pure, deterministic oscillator, chunk by chunk, so a long song never needs one huge buffer (a 35-minute timeline at 48 kHz would be 400 MB). The timbre is **original**: a sine fundamental plus a weak 2nd (≈ 0.12) and 3rd (≈ 0.05) harmonic, a 20 ms attack and a 40 ms release (raised-cosine), a gentle vibrato (5 Hz, ±0.25 %) that fades in after 150 ms, and a soft breath noise at about −30 dB from a fixed-seed integer LCG during the attack. Peak gain 0.5 before the volume. Equal temperament, A4 = 440 Hz. A tone that starts before `from_us` and is still sounding starts mid-way with a 4 ms fade-in. Floats are allowed in core (only the banned identifiers matter: no `io`, `os`, `thread`, `Instant` etc., even in doc comments — C.4).
-- **D3 The adapter is a new crate `ocb-audio` (`app/audio/`).** It holds the only `rodio` dependency, so ALSA stays out of `ocb-services` and of `ocb-probe` (whose CI `check-ldd.sh` allows only libudev and libc). `ocb-app` depends on it; nothing else does.
+- **D1 Tones from the timeline (core).** `ocb_core::preview::tones(&Timeline, &Profile) -> Vec<Tone>` with `Tone { start_us: u64, end_us: u64, pitch: u8 }`. A tone starts at an event with `note: Some(n)` and ends at the next event whose `state.buttons` differ (or at the next press, whichever comes first). The timeline is what the Switch would get, so dropped and too-short notes are silent and re-presses are audible, which is the point of a dry run (FR-12). **Time base:** each event's `t_us` is `frame + modifier_lead_frames` ahead of song time (`pipeline/timing.rs:396`), so subtract `round(modifier_lead_frames × 1e6 / frame_rate)` (saturating) to land in the Roll's song time. `Timeline.lead_us` (the START lead) is not part of `t_us` and is ignored. **Amended in review (2026-11-29):** a tone ends at the first later event that releases **its own** button or presses another note (not at any change of `state.buttons`: a modifier set for the next note no longer cuts the tone one lead early); with no releasing event it ends at the timeline's last event.
+- **D2 The synth (core, original timbre).** `ocb_core::preview::Synth::new(tones, from_us, sample_rate)` with `fill(&mut self, out: &mut [f32]) -> usize` (mono, returns the frames written, 0 at the end) and `position_frames()`. It is a pure, deterministic oscillator, chunk by chunk, so a long song never needs one huge buffer (a 35-minute timeline at 48 kHz would be 400 MB). The timbre is **original**: a sine fundamental plus a weak 2nd (≈ 0.12) and 3rd (≈ 0.05) harmonic, a 20 ms attack and a 40 ms release (raised-cosine), a gentle vibrato (5 Hz, ±0.25 %) that fades in after 150 ms, and a soft breath noise at about −30 dB from a fixed-seed integer LCG during the attack. Peak gain 0.5 before the volume. Equal temperament, A4 = 440 Hz. A tone that starts before `from_us` and is still sounding starts mid-way with a 4 ms fade-in. Floats are allowed in core (only the banned identifiers matter: no `io`, `os`, `thread`, `Instant` etc., even in doc comments — C.4). **Amended in review (2026-11-29):** the breath noise is a deterministic integer mixing hash of the tone and the frame (not a running LCG), so any start point gives the same samples. `Synth::finished()` says whether every sample was written; a malformed tone (end before start) is empty.
+- **D3 The adapter is a new crate `ocb-audio` (`app/audio/`).** It holds the only `rodio` dependency, so ALSA stays out of `ocb-services` and of `ocb-probe` (whose CI `check-ldd.sh` allows only libudev and libc). `ocb-app` depends on it; nothing else does. **Amended in review (2026-11-29):** there is no `Command::Retry`: Retry is a play (it opens the output when needed). Every play carries an id that `Started`/`Stopped`/`Ended`/`Failed` echo. State events are never dropped (a backlog holds them while the UI's queue is full); notes are rate-limited (one a second, `(+N more)`). Outputs report stream errors through an `ErrorSink` whose fatal flag survives a full channel. A stop fades out over 10 ms. The clock has a generation, so a stopped or replaced source never moves it. The output closes after 30 s idle.
   - `rodio = { version = "=0.23.0", default-features = false, features = ["playback"] }` (no decoders, no symphonia/MPL, no rand), `crossbeam-channel = "=0.5.17"`, `ocb-core`.
   - **One audio thread** (`bonooru-audio`), started when the app starts, owns the `MixerDeviceSink` and the `Player`. Commands in (bounded): `Play { tones, from_us, volume }`, `Stop`, `Retry`, `Shutdown`. Events out (bounded): `Started { from_us }`, `Stopped { at_us }`, `Ended { at_us }`, `Failed { reason }`, `Reopened`. A waker calls `ctx.request_repaint()` on each event (same pattern as `Jobs::spawn`).
   - **Lazy open:** the output is opened on the first `Play` (or `Retry`) with `DeviceSinkBuilder::from_default_device()?.with_error_callback(..).open_stream()` and kept open afterwards. CI's headless smoke runs never press play, so they never touch ALSA.
   - **A backend trait** (`Output`/`Backend`) hides rodio so G.37 and G.36 run with a fake that can fail on open, fail mid-stream, change the default device id, and advance a fake clock. The rodio implementation is thin and covered by H.41.
   - `AudioHandle { try_play, try_stop, try_retry, try_take, position_us(), shut_down(limit) }`. Only non-blocking calls are exposed to the GUI (G.13).
 - **D4 The clock.** The adapter wraps the synth in a `rodio::Source` (mono, the sink's sample rate) that adds each frame to an `Arc<AtomicU64>` (relaxed). `position_us = from_us + frames × 1_000_000 / rate` (u128, saturating). This is the clock of what was rendered, about 50 ms ahead of what is heard (rodio's fixed buffer; spike: 9–20 ms behind wall clock with no drift). No latency compensation in this story; H.41 checks it by ear. While the preview plays, the app calls `ctx.request_repaint_after(16 ms)` so the playhead moves at about 60 Hz (the spike measured 120 Hz at ~18 % of a core; 60 Hz is enough).
-- **D5 Stop rules and the cursor.**
+- **D5 Stop rules and the cursor.** **Amended in review (2026-11-29):** the controls show playing only after `Started` (▶ on only when idle, ■ on only while playing, Listen toggled only while playing). A press while a stop is on its way does nothing, so the next one continues from the stop point. A ruler click while playing is a stop (`reason=ruler`, the cursor stays at the click) followed by a start from the click. The end of the song leaves the cursor where it was (it never moves while playing). With the cursor at the end, a start plays from 0. Anything that takes the cursor while a stop is on its way (a ruler click, a song result) keeps the stop from moving it.
   - Stops: Listen while playing, ■, Space while playing, Esc / STOP (the existing `request_stop` path also stops the preview; "Esc stops at any time"), a new song (Opened), a track result, a settings result, an audio failure. A ruler click during preview stops and restarts from the new cursor.
   - **A user stop** (Listen, ■, Space, Esc/STOP) leaves the cursor at the stop point (like Play's interruption rule in Story 6.6), so the next Space continues from there. Log `song cursor us=<n> source=preview`.
   - **The end of the song** puts the cursor back where the preview started, so Space replays the same passage.
   - **An edit or a failure** leaves the cursor where it was before the preview (the old position may not exist in the new timeline; the Settings drain already rescales the cursor).
   - The header ▶ starts and ■ stops; ▶ is disabled while playing and ■ while idle (AC 2).
-- **D6 Device changes.** On macOS and Windows a stream on the default device follows the system default by itself (cpal 0.18: CoreAudio sends `DeviceChanged` as information; WASAPI reroutes silently). A sample-rate change (Bluetooth A2DP → HFP) gives `StreamInvalidated`, and an unplugged device gives `DeviceNotAvailable`: the error callback forwards these to the audio thread, which drops the sink, sends `Failed` and enters the failed state. **While failed** the thread polls the default output device id about every 1 s (`cpal` via `rodio::cpal`: `default_host().default_output_device()` and its id) and, when it changes or appears, reopens and sends `Reopened` (the header line goes away, nothing plays). `DeviceChanged` and `Xrun` are only logged. On Linux (ALSA) there is no auto-reroute; the poll is the only recovery besides Retry.
+- **D6 Device changes.** On macOS and Windows a stream on the default device follows the system default by itself (cpal 0.18: CoreAudio sends `DeviceChanged` as information; WASAPI reroutes silently). A sample-rate change (Bluetooth A2DP → HFP) gives `StreamInvalidated`, and an unplugged device gives `DeviceNotAvailable`: the error callback forwards these to the audio thread, which drops the sink, sends `Failed` and enters the failed state. **While failed** the thread polls the default output device id about every 1 s (`cpal` via `rodio::cpal`: `default_host().default_output_device()` and its id) and, when it changes or appears, reopens and sends `Reopened` (the header line goes away, nothing plays). `DeviceChanged` and `Xrun` are only logged. On Linux (ALSA) there is no auto-reroute; the poll is the only recovery besides Retry. **Amended in review (2026-11-29):** after a **stream** failure any default device reopens on the next poll (a sample-rate change keeps the same device); after an **open** failure only a new one. A fatal error while idle is a note, not a failure (nothing was playing; the next play reopens). A watchdog fails a play whose clock stands still for 3 s (sleep and wake, a drop-out): "the audio output stopped".
 - **D7 The header error line.** In the 40 pt note-view header, after the time readout: a 3 pt `ember` bar, then "Can't open the audio device." in 12.5 pt / 600 `ink` (ember text on parchment is only 3.98:1, too low for small text), then a **Retry** pill (ink 1 pt outline, `rounded.full`, 12.5 pt / 600 ink, padding 2/10) with the parchment focus ring. AccessKit: a Label with the message and a Button "Retry". "Preview · PC only" stays right-aligned; if the header is too narrow for both, "Preview · PC only" hides first. Draft in DESIGN.md.
 - **D8 Painting the Listen icon.** egui has no rotated ellipse: build each wing as a convex polygon (24 points on the rotated ellipse) and fill it with `paint::fill_convex` (G.11), then stroke the same closed polyline with `paint::stroke` (1 pt floor). The core and sparkles are `circle_filled`; the glow is `paint::paint_glow` on the amber circle (it only supports circles and rounded rects). Add `Symbol::ListenOrb` only if it fits `symbols.rs`; otherwise a `paint::paint_listen_icon(painter, rect, enabled, ppp)` helper. Name it "Listen icon" (AC 3: no copy refers to the orb; the DESIGN token name `fairy-orb-icon` is fine in theme constants).
 - **D9 Volume.** A constant `PREVIEW_VOLUME = 0.8` in `ocb-app` passed with each `Play`. Story 5.13 adds the setting.
-- **D10 Log lines (kind `preview`).** `preview start from_us=<n> trigger=<listen|header|space|retry|ruler>`, `preview stop at_us=<n> reason=<listen|header|space|stop|song|track|settings|ended|error>`, `preview device open rate=<n>`, `preview device error reason=<text>`, `preview device reopened`. No orb wording.
+- **D10 Log lines (kind `preview`).** `preview start from_us=<n> trigger=<listen|header|space|retry|ruler>`, `preview stop at_us=<n> reason=<listen|header|space|stop|song|track|settings|ended|error>`, `preview device open rate=<n>`, `preview device error reason=<text>`, `preview device reopened`. No orb wording. **Amended in review (2026-11-29):** the lines are `preview play from_us=<n> trigger=<…>` and `preview end at_us=<n> reason=<…|ruler|…>` (not start/stop: `stop` is a log kind of its own and `kind_texts` matched `preview stop` as a STOP line), plus `preview device note text=<text>` and `preview refused reason=queue_full`; a missing audio thread logs `preview device error reason=no audio thread` and shows the header line.
 
 ### Where things go
 
@@ -131,7 +131,7 @@ Source:
 
 | AC | Measured by |
 |----|-------------|
-| 1 preview | C.41 tones and synth; G.36 triggers, `preview start/stop` lines, playhead and time from the fake clock, paging, cursor rules, stops on edits, no `pad` line / worker command; H.41 by ear |
+| 1 preview | C.41 tones and synth; G.36 triggers, `preview play/end` lines, playhead and time from the fake clock, paging, cursor rules, stops on edits, no `pad` line / worker command; H.41 by ear |
 | 2 header transport | G.35 nodes and enabled states; G.36 ▶/■ clicks |
 | 3 Listen | G.35 rect, look, icon shapes, disabled, tooltips, AccessKit; G.36 toggle; H.41 eye check |
 | 4 Space | G.36 Space toggles, with BPM focused nothing; G.26 green (consumption) |
@@ -200,6 +200,72 @@ Stopping the preview on Esc/STOP goes through `request_stop` (the existing STOP 
 - [x] Task 6: docs (test plan C.41/G.35/G.36/G.37/H.41 and G.26 note, EXPERIENCE, DESIGN drafts, README), red proofs, green, push, CI
 - [ ] Task 7: manual check with the owner (macOS listening + failure path; Linux VM build and listen), recorded as H.41
 
+### Review Findings (2026-11-29)
+
+Review of `586910e..f7fc48a` (PR #66) with `gds-code-review`, run without the owner. Three layers ran in parallel: Blind Hunter, Edge Case Hunter and Acceptance Auditor. After removing duplicates there are 1 high, 7 medium and 17 low findings, 2 decisions and 1 dismissal. Where the workflow would have asked a question, the reviewer chose the answer: the full diff, the decisions as written below, the patch items as action items.
+
+**Checks that passed:** clippy; the `ocb-audio` tests; G.13 (no blocking call in `app/gui/src`), G.26 (key input only in `ui::keyboard`), G.11 (filled paths only in `paint.rs`); no `unwrap`/`expect`/`panic`/indexing in library code; AccessKit names are words; fixed line heights; no copy names the icon's figure; the UI never blocks on audio.
+
+**Dismissed (1):**
+- **Space on a focused Listen or STOP fires both.** `keyboard::frame_route` consumes the Space event before any widget sees it, so a focused button never gets it.
+
+- [x] [Review][Patch] **high**: state events can be lost behind notes [audio/src/lib.rs `emit`, `stream_errors`; rodio_backend.rs error callback]
+  - **Problem:** every non-fatal stream error became a `Note` in the 16-slot event queue, which drops when full; an underrun storm while the UI drains late drops `Started`/`Stopped`/`Ended`/`Failed`, and the UI sticks. A `StreamInvalidated` can also be dropped in the full error channel.
+- [x] [Review][Patch] **medium**: the controls show playing during `Starting`, before the output is open [main_screen.rs, note_view.rs]
+- [x] [Review][Patch] **medium**: no watchdog: a stream that stops calling back leaves the UI playing forever
+- [x] [Review][Patch] **medium**: a click on every stop and restart (`Player::stop()` with no fade-out) [rodio_backend.rs]
+- [x] [Review][Patch] **medium**: refused commands and a missing audio thread fail silently [app.rs]
+- [x] [Review][Patch] **medium**: a stop/start race: a press during `Stopping` restarts from the old cursor and loses the stop's end line and cursor rule; a late event can be taken for a newer play [app.rs]
+- [x] [Review][Patch] **medium**: G.36 has no track-change stop test
+- [x] [Review][Patch] **medium**: the idle output stays open forever, and a fatal error while idle raises the error line
+- [x] [Review][Patch] **low**: a same-device stream failure (a sample-rate change) never reopens by itself [lib.rs `poll_device`]
+- [x] [Review][Patch] **low**: Space is not re-checked against a dialog opened in the same frame [app.rs]
+- [x] [Review][Patch] **low**: a stopped or replaced source keeps counting into the new play's clock [rodio_backend.rs]
+- [x] [Review][Patch] **low**: a torn clock read (fixed with the generation; the UI reads only after `Started`)
+- [x] [Review][Defer] **low**: the playhead runs ahead of the sound by the output latency — D4 accepts it; H.41 records it by ear
+- [x] [Review][Patch] **low**: a replaced play leaves no end line, and a stale `Started` is taken for the newest request [app.rs]
+- [x] [Review][Patch] **low**: Retry clickable while `Starting`; the error is cleared only by `Started` or `Reopened`
+- [x] [Review][Patch] **low**: Retry can run past the header at the minimum window [note_view.rs]
+- [x] [Review][Patch] **low**: the time and playhead jump back to the cursor while `Stopping` [app.rs]
+- [x] [Review][Patch] **low**: a start at the end of the song plays nothing [app.rs]
+- [x] [Review][Patch] **low**: an unchecked `u64` subtraction in the synth [core preview.rs]
+- [x] [Review][Patch] **low**: a press with no releasing event is dropped [core preview.rs]
+- [x] [Review][Patch] **low**: a G.37 assertion that can never fail; shutdown tested only while idle
+- [x] [Review][Patch] **low**: G.36 paging does not check the 10 % lead
+- [x] [Review][Dismiss] **low**: G.36 cannot see a worker command — the preview code never touches the link (read in the code), and G.36 checks that no `pad` and no `stop` line appear; a fake-link variant would add a worker for nothing
+- [x] [Review][Patch] **low**: the fake reports the end one advance late at an exact boundary [fake.rs]
+- [x] [Review][Patch] **low**: other small issues: `App::new` starts a throwaway audio thread; a reopen logs no rate; `shut_down` can time out with a full queue; the follow paging undoes manual scrolls and can move a ruler click; the README describes the end wrongly. Not changed: `tones()` per start (linear in practice, the release is the next event) and the cpal host per 1 s poll (only while failed).
+- [x] [Review][Decision → reviewer: amend D10 and AC 7] **medium**: the log lines are `preview play`/`preview end`, not `preview start`/`preview stop` — keep the code (a `stop` kind already exists) and amend the spec, as 5.10 amended D2.
+- [x] [Review][Decision → reviewer: amend D1, D2, D3, D6] **low**: the code differs from the spec text (the tone end rule, the noise generator, no `Command::Retry`, the reopen rule) — the code is the better rule in each case; the spec is amended.
+
+#### Resolution (2026-11-29)
+
+**Fixed:**
+
+| Finding | Fix | Red proof |
+|---|---|---|
+| Lost state events | State events go through a backlog that is never dropped (sent in order as room frees up); notes are rate-limited to one a second (`(+N more)`) and only sent with room; outputs report through an `ErrorSink` whose fatal flag survives a full channel. | R1, R2, R3 |
+| Playing shown while starting | `PreviewView` has `idle` and `playing`: ▶ only when idle, ■ and Listen's toggle only after `Started`. | R11 |
+| No watchdog | A playing clock that stands still for 3 s fails the play ("the audio output stopped"). A hung open stays on the audio thread and never blocks the UI; Esc still stops and STOP still works. | R4 |
+| Click on stop | A stop fades out over 10 ms in the counting source; the player is dropped once the fade ends. | R9 |
+| Silent refusals | A missing audio thread shows the header line (`no audio thread`); a refused play logs `preview refused reason=queue_full`; a refused stop is retried every frame. | — (needs a full command queue; read in the code) |
+| Stop/start race, stale events | Every play has an id that its events echo; events for another play are only logged. A press while a stop is on its way does nothing. A ruler click is a stop (`reason=ruler`) then a start. Anything that takes the cursor meanwhile keeps the stop from moving it. | R12, R14 |
+| Track change untested | `g36_track_change_stops_the_preview`. | R15 |
+| Idle output | The output closes after 30 s idle; a fatal error while idle is a note. | R5, R6 |
+| Same-device failure | After a stream failure any default device reopens on the next poll. | R7 |
+| Space and a new dialog | `keys.listen && !modals.is_open()`. | — (one frame; read in the code) |
+| Old source counting | The clock has a generation; a source counts only for its own. | R8 |
+| Retry while starting, stale error | Retry acts only when idle; `Opened` clears the error. | — |
+| Retry past the header | In a narrow header the message gives way (Retry keeps it as a tooltip). The longest timeline is 2^31 µs (about 35:47), so the readout never reaches hours. | R16 |
+| Time jumps back while stopping | The playhead stays on the clock until the end line. | — (one frame) |
+| Start at the end | A start with the cursor at the end plays from 0. | — |
+| Synth subtraction, no releasing event | Saturating subtractions; a malformed tone is empty; a press without a releasing event ends at the last event. | — (not reachable from a compiled timeline) |
+| Weak tests | The never-failing G.37 assertion replaced; shutdown while playing; the paging test checks the 10 % lead on a minute-long score; G.37 checks the exact end, the stopped clock, the backlog with 25 events and the UI not draining. | R1, R17 |
+| Fake end boundary | `Synth::finished()`; the fake uses it. | — |
+| Small issues | The backend is passed to `App::build` (no throwaway thread); a reopen sends `Opened` then `Reopened`; `shut_down` drops the command sender; the follow paging runs after the ruler click and not in a frame where the user scrolled, zoomed or dragged; README reworded. | — |
+
+**Decisions kept as the reviewer chose:** D10 and AC 7 amended for `preview play`/`preview end`; D1, D2, D3, D5, D6 amended for the rules the code follows.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -242,6 +308,30 @@ A lesson for the red-proof scripts: restoring a file with its old mtime made car
 
 After the implementation: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 727 passed on two runs, `cargo deny check` ok, `--smoke-test` ok (no audio device opened).
 
+Review fixes (2026-11-29), red proofs (`red5_11r.py`):
+
+| # | Mutation | Red test |
+|---|----------|----------|
+| R1 | a full event queue drops state events | `g37_backlog_keeps_every_state_event` |
+| R2 | notes not rate-limited | `g37_state_events_survive_a_flood` |
+| R3 | the fatal flag ignored (a fatal error behind a full channel) | `g37_state_events_survive_a_flood` |
+| R4 | no watchdog | `g37_watchdog` |
+| R5 | a fatal error while idle fails | `g37_idle_output` |
+| R6 | the idle output never closes | `g37_idle_output` |
+| R7 | a stream failure waits for a new device | `g37_stream_errors` |
+| R8 | the clock counts any generation | `g37_counts_for_its_generation_only` |
+| R9 | no fade-out | `g37_stop_fades_out` |
+| R11 | ■ on while starting | `g35_header_transport` |
+| R12 | a start while a stop is on its way | `g36_space_during_a_stop` (with the fake holding the stop) |
+| R14 | no restart after a ruler stop | `g36_end_and_ruler_restart` |
+| R15 | a track change keeps playing | `g36_track_change_stops_the_preview` |
+| R16 | Retry runs past the header | `g35_retry_fits_a_narrow_header` |
+| R17 | the wrong follow lead | `g36_view_follows_the_playhead` |
+
+R1, R12 and R17 first stayed green: no test filled the event queue (notes were already limited), the stop's end line came within a frame, and the example was short enough for the end clamp to hide the lead (and the test used the constant itself). Added the backlog test, `FakeControl::hold_stops`, a minute-long score and the literal 10 %.
+
+After the review fixes: fmt, clippy clean, `cargo test --workspace` 736 passed on three runs, `cargo deny check` ok, smoke ok.
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -267,3 +357,4 @@ After the implementation: `cargo fmt --check`, `cargo clippy --workspace --all-t
 
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–6); manual check H.41 pending (Task 7).
+- 2026-11-29: code review handled (1 high and 7 medium fixed, the low items fixed, deferred or dismissed with reasons; D1, D2, D3, D5, D6, D10 and AC 7 amended).

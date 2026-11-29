@@ -55,8 +55,10 @@ pub struct SongView<'a> {
 pub struct PreviewView<'a> {
     /// A preview can start (a song is loaded).
     pub allowed: bool,
-    /// Starting or playing: ■ and Listen stop it.
-    pub active: bool,
+    /// Nothing is starting, playing or stopping (▶ can start).
+    pub idle: bool,
+    /// It plays (the audio thread said so): ■ is on, Listen is toggled.
+    pub playing: bool,
     /// The playhead while it plays (the audio clock).
     pub playhead_us: Option<u64>,
     /// The audio failure for the header line.
@@ -127,7 +129,7 @@ pub fn show_with(
                     rect,
                     &bottom_bar::BarView {
                         listen_enabled: song.preview.allowed,
-                        listen_playing: song.preview.active,
+                        listen_playing: song.preview.playing,
                     },
                 );
                 out.stop_clicked = bar.stop_clicked;

@@ -229,9 +229,9 @@ fn header(
         (
             Symbol::Play,
             PLAY_PREVIEW,
-            pv_state.allowed && !pv_state.active,
+            pv_state.allowed && pv_state.idle,
         ),
-        (Symbol::Stop, STOP_PREVIEW, pv_state.active),
+        (Symbol::Stop, STOP_PREVIEW, pv_state.playing),
     ];
     for (i, (sym, name, enabled)) in buttons.into_iter().enumerate() {
         if i > 0 {
@@ -269,7 +269,14 @@ fn header(
     if pv_state.error.is_some() {
         let bar_x = trect.right() + he::GAP;
         let g = paint::layout_line(&ctx, &theme::SMALL_STRONG, AUDIO_ERROR, he::FG);
-        let gw = g.rect.width().ceil();
+        let look = TextButtonLook::retry_pill();
+        let size = widgets::text_button_size(&ctx, &look, RETRY);
+        // In a narrow header (an hour-long song at the minimum window) the
+        // message gives way and Retry stays (review 2026-11-29); its tooltip
+        // then carries the message.
+        let room = rect.right() - hd::PADDING_X - bar_x - he::BAR_WIDTH - he::BAR_GAP;
+        let fits = g.rect.width().ceil() + he::RETRY_GAP + size.x <= room;
+        let gw = if fits { g.rect.width().ceil() } else { 0.0 };
         let msg = Rect::from_min_size(
             pos2(
                 bar_x + he::BAR_WIDTH + he::BAR_GAP,
@@ -285,14 +292,20 @@ fn header(
             0,
             he::BAR_COLOR,
         );
-        widgets::text_node_colored(ui, msg, g, Align2::LEFT_TOP, he::FG);
-        let look = TextButtonLook::retry_pill();
-        let size = widgets::text_button_size(&ctx, &look, RETRY);
-        let rr = Rect::from_min_size(
-            pos2(msg.right() + he::RETRY_GAP, rect.center().y - size.y / 2.0),
-            size,
-        );
-        out.retry = widgets::text_button(ui, &look, RETRY, Some(rr)).clicked();
+        let retry_x = if fits {
+            widgets::text_node_colored(ui, msg, g, Align2::LEFT_TOP, he::FG);
+            msg.right() + he::RETRY_GAP
+        } else {
+            msg.left()
+        };
+        let rr = Rect::from_min_size(pos2(retry_x, rect.center().y - size.y / 2.0), size);
+        let resp = widgets::text_button(ui, &look, RETRY, Some(rr));
+        let resp = if fits {
+            resp
+        } else {
+            resp.on_hover_text(AUDIO_ERROR)
+        };
+        out.retry = resp.clicked() && pv_state.idle;
         used = rr.right();
     }
     // "Preview · PC only", right-aligned at 75 %; it gives way to the

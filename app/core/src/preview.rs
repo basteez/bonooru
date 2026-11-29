@@ -65,6 +65,9 @@ pub fn tones(timeline: &Timeline, p: &Profile) -> Vec<Tone> {
             .iter()
             .skip(i + 1)
             .find(|x| x.note.is_some() || x.state.buttons & bit == 0)
+            // No releasing event (not possible for a compiled timeline,
+            // which ends with every button up): the timeline's last event.
+            .or(events.last())
             .map_or(e.t_us, |x| x.t_us);
         if end > e.t_us {
             out.push(Tone {
@@ -135,10 +138,14 @@ impl Synth {
         let release = frames(RELEASE_US, rate);
         let mut voices: Vec<Voice> = tones
             .iter()
-            .map(|t| Voice {
-                start: frames(t.start_us, rate),
-                end: frames(t.end_us, rate),
-                hz: hz_of(t.pitch),
+            .map(|t| {
+                let start = frames(t.start_us, rate);
+                Voice {
+                    start,
+                    // A malformed tone (end before start) is empty.
+                    end: frames(t.end_us, rate).max(start),
+                    hz: hz_of(t.pitch),
+                }
             })
             .collect();
         voices.sort_by_key(|v| v.start);
@@ -164,10 +171,16 @@ impl Synth {
         self.rate
     }
 
+    /// Whether every sample has been written (the next fill writes 0).
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.pos >= self.end
+    }
+
     /// Frames written so far.
     #[must_use]
     pub fn position_frames(&self) -> u64 {
-        self.pos - self.from
+        self.pos.saturating_sub(self.from)
     }
 
     /// Writes the next samples into `out` and returns how many were
@@ -195,7 +208,7 @@ impl Synth {
                 }
                 v += self.voice_at(voice, release);
             }
-            let since = self.pos - self.from;
+            let since = self.pos.saturating_sub(self.from);
             if since < fade {
                 v *= since as f64 / fade as f64;
             }
@@ -209,7 +222,7 @@ impl Synth {
     /// One voice's sample at the current frame.
     fn voice_at(&self, voice: &Voice, release: u64) -> f64 {
         let rate = f64::from(self.rate);
-        let k = self.pos - voice.start;
+        let k = self.pos.saturating_sub(voice.start);
         let tau = k as f64 / rate;
         // Envelope: attack, then the release from the end.
         let attack = ramp(tau / (ATTACK_US as f64 / 1e6));
@@ -217,7 +230,9 @@ impl Synth {
             attack
         } else {
             let into = (self.pos - voice.end) as f64 / release.max(1) as f64;
-            let level = ramp((voice.end - voice.start) as f64 / rate / (ATTACK_US as f64 / 1e6));
+            let level = ramp(
+                voice.end.saturating_sub(voice.start) as f64 / rate / (ATTACK_US as f64 / 1e6),
+            );
             level * (1.0 - ramp(into))
         };
         if amp <= 0.0 {

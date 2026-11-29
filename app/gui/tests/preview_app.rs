@@ -252,19 +252,25 @@ fn g36_end_and_ruler_restart() {
     let from = r.h.state().cursor_us();
     r.click(LISTEN_LABEL);
     r.until_line("preview", &format!("play from_us={from} trigger=listen"), 1);
-    // A ruler click while playing: a new start there, no stop line.
+    // A ruler click while playing: the play ends (`reason=ruler`, the
+    // cursor stays at the click) and starts again there.
+    r.advance(300_000);
     r.ruler_click(200.0);
     r.until("the new cursor", |r| r.h.state().cursor_us() != from);
     let again = r.h.state().cursor_us();
     r.until_line("preview", &format!("play from_us={again} trigger=ruler"), 1);
-    assert_eq!(r.count("preview", "end "), 0);
+    assert!(r.has(
+        "preview",
+        &format!("end at_us={} reason=ruler", from + 300_000)
+    ));
+    assert_eq!(r.h.state().cursor_us(), again);
     // Past the end.
     r.advance(10 * r.duration());
-    r.until_line("preview", "end at_us=", 1);
+    r.until_line("preview", "end at_us=", 2);
     let line = r
         .lines("preview")
         .into_iter()
-        .find(|l| l.starts_with("end "))
+        .rfind(|l| l.starts_with("end "))
         .unwrap();
     assert!(line.ends_with("reason=ended"), "{line}");
     assert_eq!(r.h.state().cursor_us(), again);
@@ -379,7 +385,22 @@ fn g36_space_in_the_bpm_field() {
 #[test]
 fn g36_view_follows_the_playhead() {
     let mut r = rig();
-    r.load_example(1);
+    // A minute-long score, so the page is not held back by the song's end.
+    let dir = std::env::temp_dir().join(format!("bonooru-g36v-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.txt");
+    std::fs::write(
+        &path,
+        format!("tempo 120\n{}\n", "B5:500 D6:500 ".repeat(60)),
+    )
+    .unwrap();
+    let n = r.lines("song").len();
+    r.h.state_mut().open_path(path);
+    r.until("the file", |r| {
+        r.lines("song").len() > n && r.h.state().song().is_some() && !r.h.state().loading()
+    });
+    r.h.step();
+    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r.h.state().roll_view().start_us, 0);
     let card = regions(r.h.ctx.content_rect()).note_card;
     let body = egui::Rect::from_min_max(
@@ -401,4 +422,113 @@ fn g36_view_follows_the_playhead() {
     let p = r.h.state().preview_position_us().unwrap();
     assert!(start > 0, "the view did not page");
     assert!(p >= start && p < start + span, "{p} not in {start}+{span}");
+    // The playhead lands 10 % in (or as far as the end of the song lets
+    // the view go).
+    let want = roll::clamp_start(p as f64 - span as f64 * 0.1, d, span);
+    assert_eq!(start, want);
+    assert!(want < d - span, "the end clamped the page");
+}
+
+fn vlq(mut v: u32) -> Vec<u8> {
+    let mut out = vec![(v & 0x7F) as u8];
+    v >>= 7;
+    while v > 0 {
+        out.insert(0, (v & 0x7F) as u8 | 0x80);
+        v >>= 7;
+    }
+    out
+}
+
+fn melody(ch: u8, keys: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for k in keys {
+        data.extend(vlq(0));
+        data.extend([0x90 | ch, *k, 90]);
+        data.extend(vlq(100));
+        data.extend([0x80 | ch, *k, 0]);
+    }
+    data.extend([0x00, 0xFF, 0x2F, 0x00]);
+    let mut out = b"MTrk".to_vec();
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(data);
+    out
+}
+
+/// A MIDI file with two melody rows.
+fn two_rows() -> Vec<u8> {
+    let mut bytes = b"MThd".to_vec();
+    bytes.extend(6u32.to_be_bytes());
+    bytes.extend(1u16.to_be_bytes());
+    bytes.extend(2u16.to_be_bytes());
+    bytes.extend(100u16.to_be_bytes());
+    bytes.extend(melody(0, &[72, 74, 76, 77, 79]));
+    bytes.extend(melody(1, &[79, 81, 83, 84, 86]));
+    bytes
+}
+
+/// Review 2026-11-29 (M6): a track change stops the preview and leaves the
+/// cursor alone.
+#[test]
+fn g36_track_change_stops_the_preview() {
+    let mut r = rig();
+    let dir = std::env::temp_dir().join(format!("bonooru-g36t-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.mid");
+    std::fs::write(&path, two_rows()).unwrap();
+    let n = r.lines("song").len();
+    r.h.state_mut().open_path(path);
+    r.until("the file", |r| {
+        r.lines("song").len() > n && r.h.state().song().is_some() && !r.h.state().loading()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let row = r.h.state().song().unwrap().track.unwrap();
+    r.click(LISTEN_LABEL);
+    r.until_line("preview", "play from_us=0 trigger=listen", 1);
+    r.advance(200_000);
+    r.h.state_mut().choose_track(1 - row);
+    r.until_line("preview", "end at_us=200000 reason=track", 1);
+    r.until("the track", |r| {
+        r.h.state().song().unwrap().track == Some(1 - row)
+    });
+    assert_eq!(r.h.state().cursor_us(), 0);
+    assert_eq!(r.h.state().preview(), Preview::Idle);
+}
+
+/// Review 2026-11-29 (M5): Space pressed again while the stop is on its
+/// way never restarts from the old cursor: every play starts at 0 or at
+/// the stop point, and the stop's end line and cursor rule are kept.
+#[test]
+fn g36_space_during_a_stop() {
+    let mut r = rig();
+    r.load_example(1);
+    r.space();
+    r.until_line("preview", "play from_us=0 trigger=space", 1);
+    r.advance(600_000);
+    // The stop is held on its way: a second press does nothing.
+    r.fake.hold_stops();
+    r.space();
+    r.until("stopping", |r| {
+        matches!(r.h.state().preview(), Preview::Stopping { .. })
+    });
+    r.space();
+    for _ in 0..4 {
+        r.h.step();
+    }
+    assert!(matches!(r.h.state().preview(), Preview::Stopping { .. }));
+    assert_eq!(r.count("preview", "play "), 1);
+    r.fake.release_stops();
+    r.until_line("preview", "end at_us=600000 reason=space", 1);
+    assert_eq!(r.h.state().cursor_us(), 600_000);
+    // The next press continues from the stop point.
+    r.space();
+    r.until_line("preview", "play from_us=600000 trigger=space", 1);
+    let plays: Vec<String> = r
+        .lines("preview")
+        .into_iter()
+        .filter(|l| l.starts_with("play "))
+        .collect();
+    assert_eq!(plays[0], "play from_us=0 trigger=space");
+    for l in &plays[1..] {
+        assert!(l.starts_with("play from_us=600000 "), "{plays:?}");
+    }
 }

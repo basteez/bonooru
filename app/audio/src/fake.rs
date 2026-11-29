@@ -3,13 +3,14 @@
 //! changes the default device and advances the clock by rendering the
 //! synth, so nothing depends on real time or a real device.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crossbeam_channel::Sender;
+use std::time::Duration;
+
 use ocb_core::preview::Synth;
 
-use crate::{Backend, Clock, Output, StreamError};
+use crate::{Backend, Clock, ErrorSink, Output};
 
 /// The fake's frame rate.
 pub const FAKE_RATE: u32 = 48_000;
@@ -18,17 +19,19 @@ pub const FAKE_RATE: u32 = 48_000;
 struct State {
     fail_open: Option<String>,
     device: Option<String>,
-    errors: Option<Sender<StreamError>>,
+    errors: Option<ErrorSink>,
     opens: u32,
-    playing: Option<(Synth, Arc<Clock>)>,
+    playing: Option<(Synth, Arc<Clock>, u64)>,
     finished: bool,
     volume: f32,
     plays: u32,
+    stall_limit: Option<Duration>,
+    idle_close: Option<Duration>,
 }
 
 /// The test's side of the fake.
 #[derive(Clone, Debug, Default)]
-pub struct FakeControl(Arc<Mutex<State>>);
+pub struct FakeControl(Arc<Mutex<State>>, Arc<AtomicBool>);
 
 impl FakeControl {
     fn lock(&self) -> Option<MutexGuard<'_, State>> {
@@ -68,13 +71,24 @@ impl FakeControl {
     /// Raises a stream error on the open output, as the device library
     /// would from its own thread.
     pub fn stream_error(&self, fatal: bool, text: &str) {
-        if let Some(s) = self.lock()
-            && let Some(tx) = s.errors.as_ref()
-        {
-            let _ = tx.try_send(StreamError {
-                fatal,
-                text: text.to_owned(),
-            });
+        let sink = self.lock().and_then(|s| s.errors.clone());
+        if let Some(sink) = sink {
+            sink.report(fatal, text.to_owned());
+        }
+    }
+
+    /// Sets the watchdog's stall limit (`None`, the default: off, since the
+    /// fake's clock moves only when a test advances it).
+    pub fn set_stall_limit(&self, limit: Option<Duration>) {
+        if let Some(mut s) = self.lock() {
+            s.stall_limit = limit;
+        }
+    }
+
+    /// Sets how long an idle output stays open (`None`, the default: always).
+    pub fn set_idle_close(&self, limit: Option<Duration>) {
+        if let Some(mut s) = self.lock() {
+            s.idle_close = limit;
         }
     }
 
@@ -85,7 +99,7 @@ impl FakeControl {
         let frames = usize::try_from(u128::from(us) * u128::from(FAKE_RATE) / 1_000_000)
             .unwrap_or(usize::MAX);
         let mut done = false;
-        if let Some((synth, clock)) = s.playing.as_mut() {
+        if let Some((synth, clock, generation)) = s.playing.as_mut() {
             let mut buf = [0.0f32; 1024];
             let mut left = frames;
             while left > 0 {
@@ -94,19 +108,29 @@ impl FakeControl {
                     break;
                 };
                 let n = synth.fill(slot);
-                clock
-                    .frames
-                    .fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
+                clock.count(*generation, u64::try_from(n).unwrap_or(0));
                 left -= n.min(left);
                 if n < want {
-                    done = true;
                     break;
                 }
             }
+            done = synth.finished();
         }
         if done {
             s.finished = true;
         }
+    }
+
+    /// Holds every stop until [`FakeControl::release_stops`]: the audio
+    /// thread waits inside the output's stop, so the UI stays in its
+    /// "stop on its way" state as long as a test needs.
+    pub fn hold_stops(&self) {
+        self.1.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets held stops (and later ones) through.
+    pub fn release_stops(&self) {
+        self.1.store(false, Ordering::Relaxed);
     }
 
     /// Outputs opened so far.
@@ -140,7 +164,7 @@ impl FakeControl {
 pub struct FakeBackend(FakeControl);
 
 impl Backend for FakeBackend {
-    fn open(&mut self, errors: Sender<StreamError>) -> Result<Box<dyn Output>, String> {
+    fn open(&mut self, errors: ErrorSink) -> Result<Box<dyn Output>, String> {
         let Some(mut s) = self.0.lock() else {
             return Err("fake lock".to_owned());
         };
@@ -157,6 +181,14 @@ impl Backend for FakeBackend {
     fn default_device(&mut self) -> Option<String> {
         self.0.lock().and_then(|s| s.device.clone())
     }
+
+    fn stall_limit(&self) -> Option<Duration> {
+        self.0.lock().and_then(|s| s.stall_limit)
+    }
+
+    fn idle_close(&self) -> Option<Duration> {
+        self.0.lock().and_then(|s| s.idle_close)
+    }
 }
 
 struct FakeOutput(FakeControl);
@@ -166,9 +198,9 @@ impl Output for FakeOutput {
         FAKE_RATE
     }
 
-    fn play(&mut self, synth: Synth, volume: f32, clock: Arc<Clock>) {
+    fn play(&mut self, synth: Synth, volume: f32, clock: Arc<Clock>, generation: u64) {
         if let Some(mut s) = self.0.lock() {
-            s.playing = Some((synth, clock));
+            s.playing = Some((synth, clock, generation));
             s.finished = false;
             s.volume = volume;
             s.plays += 1;
@@ -176,6 +208,9 @@ impl Output for FakeOutput {
     }
 
     fn stop(&mut self) {
+        while self.0.1.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
         if let Some(mut s) = self.0.lock() {
             s.playing = None;
             s.finished = false;

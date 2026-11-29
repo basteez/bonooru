@@ -61,6 +61,8 @@ pub enum StopReason {
     Track,
     /// A transpose or tempo change.
     Settings,
+    /// A ruler click while playing (a restart from the new cursor follows).
+    Ruler,
 }
 
 impl StopReason {
@@ -74,6 +76,7 @@ impl StopReason {
             Self::Song => "song",
             Self::Track => "track",
             Self::Settings => "settings",
+            Self::Ruler => "ruler",
         }
     }
 
@@ -85,7 +88,8 @@ impl StopReason {
     }
 }
 
-/// The preview's state in the app.
+/// The preview's state in the app. `id` is the play's id, echoed by the
+/// audio thread's events (a late event for an older play is ignored).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preview {
     #[default]
@@ -93,16 +97,26 @@ pub enum Preview {
     /// Asked to play; nothing shows as playing until the audio thread says
     /// it started (no silent fallback, AC 5).
     Starting {
+        id: u64,
         from_us: u64,
         trigger: Trigger,
     },
     Playing {
+        id: u64,
         from_us: u64,
         trigger: Trigger,
     },
     /// Asked to stop; the end line waits for the thread's position.
     Stopping {
+        id: u64,
         reason: StopReason,
+        /// Leave the cursor where it is (an edit, a ruler click, or
+        /// something that took the cursor meanwhile).
+        keep_cursor: bool,
+        /// Start again from the cursor once stopped (a ruler click).
+        restart: bool,
+        /// It was playing (the playhead stays shown until the end line).
+        was_playing: bool,
     },
 }
 

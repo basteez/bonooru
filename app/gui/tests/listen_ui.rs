@@ -93,7 +93,18 @@ fn near(a: f32, b: f32) -> bool {
 fn idle() -> PreviewView<'static> {
     PreviewView {
         allowed: true,
+        idle: true,
         ..PreviewView::default()
+    }
+}
+
+fn playing(at: u64) -> PreviewView<'static> {
+    PreviewView {
+        allowed: true,
+        idle: false,
+        playing: true,
+        playhead_us: Some(at),
+        error: None,
     }
 }
 
@@ -214,16 +225,7 @@ fn g35_listen_states() {
     assert!(flat.iter().any(|f| matches!(&f.shape,
         Shape::Rect(r) if common::rect_eq(r.rect, s, 0.5)
             && r.fill.a() < 255 && r.fill.r() < 60)));
-    let h = screen(
-        Some(example(1)),
-        PreviewView {
-            allowed: true,
-            active: true,
-            playhead_us: Some(1_000_000),
-            error: None,
-        },
-        1.0,
-    );
+    let h = screen(Some(example(1)), playing(1_000_000), 1.0);
     let node = h.get_by_role_and_label(Role::Button, LISTEN_LABEL);
     assert_eq!(node.accesskit_node().data().toggled(), Some(Toggled::True));
     // The header time shows the playhead while it plays.
@@ -250,17 +252,22 @@ fn g35_header_transport() {
     assert!(near(stop.left(), play.right() + 6.0));
     let header = note_view::header_rect(regions(h.state().content).note_card);
     assert!(near(play.center().y, header.center().y));
+    let h = screen(Some(example(1)), playing(0), 1.0);
+    assert!(!enabled(&h, PLAY_PREVIEW) && enabled(&h, STOP_PREVIEW));
+    // Starting (asked, not started yet; review 2026-11-29): nothing shows
+    // as playing: ▶ and ■ off, Listen not toggled.
     let h = screen(
         Some(example(1)),
         PreviewView {
             allowed: true,
-            active: true,
-            playhead_us: Some(0),
-            error: None,
+            ..PreviewView::default()
         },
         1.0,
     );
-    assert!(!enabled(&h, PLAY_PREVIEW) && enabled(&h, STOP_PREVIEW));
+    assert!(!enabled(&h, PLAY_PREVIEW) && !enabled(&h, STOP_PREVIEW));
+    let listen = h.get_by_role_and_label(Role::Button, LISTEN_LABEL);
+    assert_eq!(listen.accesskit_node().data().toggled(), None);
+    assert!(!listen.accesskit_node().is_disabled());
 }
 
 /// AC 5: the failure line in the header: the ember bar, the message and
@@ -272,9 +279,8 @@ fn g35_error_line() {
     let h = screen(
         Some(example(1)),
         PreviewView {
-            allowed: true,
             error: Some("busy"),
-            ..PreviewView::default()
+            ..idle()
         },
         1.0,
     );
@@ -340,4 +346,55 @@ fn g35_no_figure_wording() {
             assert!(!l.contains(w), "{s}");
         }
     }
+}
+
+/// Review 2026-11-29 (L8): at the minimum window with the longest time
+/// readout, Retry stays inside the header (the message gives way).
+#[test]
+fn g35_retry_fits_a_narrow_header() {
+    let p = profiles::bundled_only().profile;
+    // The longest song the timeline allows (2^31 µs, about 35:47): one
+    // note after 35 minutes of rests.
+    let text = format!("tempo 120\n{}B5:500\n", "r:60000 ".repeat(35));
+    let song = song::from_bytes("long.txt", text.as_bytes(), &p).unwrap();
+    let roll = RollSong::new(&song, &p);
+    let l: &'static Loaded = Box::leak(Box::new(Loaded { song, roll }));
+    let mut h = Harness::builder()
+        .with_size(vec2(1024.0, 680.0))
+        .with_context_setup(ocb_app::setup)
+        .build_ui_state(
+            move |ui, drawn: &mut Drawn| {
+                drawn.content = ui.max_rect();
+                let leds = leds::evaluate(None, 0, WorkerHealth::Running);
+                let sv = SongView {
+                    song: Some(&l.song),
+                    roll: Some(&l.roll),
+                    preview: PreviewView {
+                        error: Some("busy"),
+                        playhead_us: None,
+                        ..idle()
+                    },
+                    cursor_us: 2_100_000_000,
+                    ..SongView::default()
+                };
+                drawn.out = main_screen::show_with(
+                    ui,
+                    &leds,
+                    &Gate::default(),
+                    &ocb_app::ui::gamepad::PadView::default(),
+                    &sv,
+                );
+            },
+            Drawn {
+                out: MainOutput::default(),
+                content: Rect::NOTHING,
+            },
+        );
+    h.run();
+    let header = note_view::header_rect(regions(h.state().content).note_card);
+    let retry = h.get_by_role_and_label(Role::Button, RETRY).rect();
+    assert!(
+        retry.right() <= header.right() - 30.0 + 0.5,
+        "{retry:?} past {header:?}"
+    );
 }
