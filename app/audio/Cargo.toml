@@ -1,0 +1,27 @@
+[package]
+name = "ocb-audio"
+description = "Bonooru audio adapter (Story 5.11): plays the core's preview synth through rodio on its own thread; no GUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Exact pins (AD-18). `rodio` without its default features: playback only,
+# no decoders (no symphonia, no rand). On Linux it uses ALSA through cpal:
+# build needs `pkg-config` and `libasound2-dev`, run time `libasound.so.2`.
+# A crate of its own so ALSA stays out of `ocb-services` and `ocb-probe`.
+[dependencies]
+ocb-core = { path = "../core" }
+rodio = { version = "=0.23.0", default-features = false, features = ["playback"] }
+crossbeam-channel = "=0.5.17"
+
+[features]
+# The fake backend for tests (G.36, G.37). Never enabled by a shipped build.
+fake = []
+
+[dev-dependencies]
+ocb-audio = { path = ".", features = ["fake"] }
+
+[lints]
+workspace = true

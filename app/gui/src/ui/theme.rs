@@ -889,6 +889,72 @@ pub mod components {
         pub const WIDTH: f32 = 2.0;
         pub const HANDLE_WIDTH: f32 = 12.0;
     }
+
+    /// `components.button-listen` (Story 5.11, UX-DR33): the secondary big
+    /// button (`.big.secondary` in the mocks).
+    pub mod button_listen {
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const FG: egui::Color32 = super::super::TEXT;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        /// `button-disabled`: drawn at this opacity, no glow.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+    }
+
+    /// The Listen icon (`components.fairy-orb-icon`, `DESIGN.md:420–425,
+    /// 734`), in its 22 pt box: the geometry of
+    /// `mockups/key-editor-staff.html:348`.
+    pub mod listen_icon {
+        pub const SIZE: f32 = super::super::spacing::ORB_ICON_SIZE;
+        /// The cream core: centre and radius.
+        pub const CORE: (f32, f32, f32) = (11.0, 12.0, 3.4);
+        pub const CORE_COLOR: egui::Color32 = super::super::ON_EMBER;
+        /// The amber glow behind it: centre, radius, opacity.
+        pub const GLOW: (f32, f32, f32) = (11.0, 12.0, 5.5);
+        pub const GLOW_OPACITY: f32 = 0.75;
+        pub const GLOW_COLOR: egui::Color32 = super::super::AMBER;
+        /// One pair of wings: the left one's centre (the right one mirrors
+        /// it), radii and tilt (degrees, the left one tilted up-left).
+        pub const WING: (f32, f32) = (6.6, 7.4);
+        pub const WING_RX: f32 = 4.6;
+        pub const WING_RY: f32 = 2.5;
+        pub const WING_TILT: f32 = 35.0;
+        pub const WING_COLOR: egui::Color32 = super::super::TEXT;
+        pub const WING_FILL_OPACITY: f32 = 0.22;
+        pub const WING_STROKE_OPACITY: f32 = 0.85;
+        pub const WING_STROKE: f32 = 1.0;
+        /// Points on each wing's outline.
+        pub const WING_POINTS: usize = 24;
+        /// Two sparkle dots trailing below-left: centre, radius, opacity.
+        pub const SPARKLES: [(f32, f32, f32, f32); 2] =
+            [(5.2, 17.2, 1.0, 1.0), (2.8, 19.6, 0.7, 0.7)];
+        pub const SPARKLE_COLOR: egui::Color32 = super::super::AMBER;
+    }
+
+    /// The note-view header's audio failure line (Story 5.11 D7, draft): a
+    /// 3 pt ember bar, the message in ink, then Retry.
+    pub mod header_error {
+        /// After the time readout.
+        pub const GAP: f32 = 12.0;
+        pub const BAR_WIDTH: f32 = 3.0;
+        pub const BAR_COLOR: egui::Color32 = super::super::EMBER;
+        /// Bar to text.
+        pub const BAR_GAP: f32 = 6.0;
+        pub const FG: egui::Color32 = super::super::INK;
+        /// Text to Retry.
+        pub const RETRY_GAP: f32 = 8.0;
+    }
+
+    /// The Retry pill in the header (D7, draft): ink outline, ink text.
+    pub mod retry_pill {
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::INK;
+        pub const FG: egui::Color32 = super::super::INK;
+        pub const RADIUS: f32 = super::super::rounded::FULL;
+        pub const PADDING_X: f32 = 10.0;
+        pub const PADDING_Y: f32 = 2.0;
+    }
 }
 
 /// Glow blur values: the `<n>` of every `components.*.glow` string written

@@ -6,7 +6,7 @@
 # no GUI. `sim` and `tools/*` are dev-only and never shipped.
 [workspace]
 resolver = "3"
-members = ["core", "gui", "services", "sim", "tools/ocb-dev", "tools/ocb-probe"]
+members = ["audio", "core", "gui", "services", "sim", "tools/ocb-dev", "tools/ocb-probe"]
 
 [workspace.package]
 version = "0.0.0" # placeholder: the app version comes from git describe (core/build.rs, AD-14)

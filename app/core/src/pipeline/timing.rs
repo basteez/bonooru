@@ -141,7 +141,7 @@ fn time_of(k: i64, fr: u64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
-fn button_bit(b: Button) -> u16 {
+pub(crate) fn button_bit(b: Button) -> u16 {
     match b {
         Button::L => BTN_L,
         Button::R => BTN_R,

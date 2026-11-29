@@ -398,6 +398,24 @@ impl TextButtonLook {
         }
     }
 
+    /// The header's Retry (Story 5.11 D7, draft): an ink-outline pill.
+    #[must_use]
+    pub fn retry_pill() -> Self {
+        use theme::components::retry_pill as r;
+        Self {
+            style: theme::SMALL_STRONG,
+            foreground: r::FG,
+            fill: None,
+            border: Some((r::BORDER, r::BORDER_COLOR)),
+            radius: r::RADIUS,
+            padding_x: r::PADDING_X,
+            height: None,
+            text_height: 18.0,
+            padding_y: r::PADDING_Y,
+            on_parchment: true,
+        }
+    }
+
     /// The banner's ghost action (`.bb.g`).
     #[must_use]
     pub fn banner_ghost() -> Self {
@@ -635,4 +653,125 @@ pub fn label_at(
     let galley = paint::layout_line(ui.ctx(), style, text, color);
     let rect = Rect::from_min_size(pos, galley.rect.size());
     text_node_colored(ui, rect, galley, Align2::LEFT_TOP, color)
+}
+
+/// A focus-safe sense: click when enabled; a button that turns disabled
+/// while it has the focus stays focusable until the focus moves on (egui
+/// drops the focus of a widget that is no longer focusable); else hover.
+fn button_sense(ui: &Ui, id: egui::Id, enabled: bool) -> Sense {
+    if enabled {
+        Sense::click()
+    } else if ui.memory(|m| m.has_focus(id)) {
+        Sense::focusable_noninteractive()
+    } else {
+        Sense::hover()
+    }
+}
+
+/// Listen (Story 5.11, UX-DR33, `components.button-listen`): the secondary
+/// big button over `rect`: `well` fill, 1 pt `rim` border, `rounded.xl`,
+/// the Listen icon (22 pt) at 22 pt from the left, 12 pt gap, then
+/// "Listen" (`button-lg`) over "on this PC" (`button-lg-sub` at 85 %).
+/// Disabled (no song): `button-disabled` at 45 %, the icon without its
+/// glow, no click, not focusable. The tooltip names what it does, or why
+/// it is off. One `Role::Button` node "Listen" with the tooltip as its
+/// description, toggled on while the preview plays.
+pub fn listen_button(ui: &mut Ui, rect: Rect, enabled: bool, playing: bool) -> Response {
+    use crate::preview::{LISTEN_LABEL, LISTEN_SUB, LISTEN_TOOLTIP, LISTEN_TOOLTIP_OFF};
+    use theme::components::{big_button as bb, button_listen as bl};
+    let id = super::bottom_bar::listen_id();
+    let resp = ui.interact(rect, id, button_sense(ui, id, enabled));
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, enabled);
+        let mut painter = ui.painter().clone();
+        let (fill, border) = if enabled {
+            (bl::FILL, bl::BORDER_COLOR)
+        } else {
+            painter.set_opacity(bl::DISABLED_OPACITY);
+            (theme::PANEL_RAISED, theme::RULE_STRONG)
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let corner = theme::corner(bl::RADIUS);
+        painter.rect_filled(rect, corner, state.tint(fill));
+        painter.rect_stroke(
+            rect,
+            corner,
+            paint::stroke(bl::BORDER, state.tint(border), ppp),
+            StrokeKind::Inside,
+        );
+        let size = theme::components::listen_icon::SIZE;
+        let icon = Rect::from_min_size(
+            egui::pos2(rect.left() + bb::PADDING_X, rect.center().y - size / 2.0),
+            vec2(size, size),
+        );
+        paint::paint_listen_icon(&painter, icon, enabled, ppp);
+        let fg = if enabled { bl::FG } else { theme::TEXT_MUTED };
+        let sub_color = fg.gamma_multiply(bb::SUB_OPACITY);
+        let label = paint::layout_line(ui.ctx(), &theme::BUTTON_LG, LISTEN_LABEL, fg);
+        let sub = paint::layout_line(ui.ctx(), &theme::BUTTON_LG_SUB, LISTEN_SUB, sub_color);
+        let x = icon.right() + bb::ICON_GAP;
+        let label_h = label.rect.height();
+        let top = rect.center().y - (label_h + sub.rect.height()) / 2.0;
+        painter.galley(egui::pos2(x, top), label, fg);
+        painter.galley(egui::pos2(x, top + label_h), sub, sub_color);
+    }
+    paint::paint_focus_ring(ui, &resp, bl::RADIUS, false);
+    let tip = if enabled {
+        LISTEN_TOOLTIP
+    } else {
+        LISTEN_TOOLTIP_OFF
+    };
+    resp.widget_info(|| {
+        if playing {
+            WidgetInfo::selected(Role::Button, enabled, true, LISTEN_LABEL)
+        } else {
+            WidgetInfo::labeled(Role::Button, enabled, LISTEN_LABEL)
+        }
+    });
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_description(tip));
+    resp.on_hover_text(tip)
+}
+
+/// A header transport button (Story 5.11, `components.transport-button`):
+/// a 26 pt ink-outline circle at `rect` with the painted `symbol`. Enabled:
+/// the parchment state tints and focus ring. Disabled: 45 %, no click, not
+/// focusable. One `Role::Button` node named `name`.
+pub fn transport_button(
+    ui: &mut Ui,
+    rect: Rect,
+    symbol: Symbol,
+    name: &str,
+    enabled: bool,
+) -> Response {
+    use theme::components::note_view_header as hd;
+    let id = ui.scope_id().with(("transport", name));
+    let resp = ui.interact(rect, id, button_sense(ui, id, enabled));
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, enabled);
+        let mut painter = ui.painter().clone();
+        if !enabled {
+            painter.set_opacity(hd::DIM_OPACITY);
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        let r = rect.width() / 2.0;
+        if state != ButtonState::Idle {
+            painter.circle_filled(rect.center(), r, state.tint(Color32::TRANSPARENT));
+        }
+        painter.circle_stroke(
+            rect.center(),
+            r - 0.5,
+            paint::stroke(1.0, state.tint(theme::INK), ppp),
+        );
+        symbols::paint_symbol(
+            &painter,
+            Rect::from_center_size(rect.center(), vec2(10.0, 10.0)),
+            symbol,
+            theme::INK,
+            ppp,
+        );
+    }
+    paint::paint_focus_ring(ui, &resp, theme::rounded::FULL, true);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    resp
 }

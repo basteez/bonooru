@@ -203,8 +203,9 @@ fn g19_drawn_geometry() {
                 (block.center().y - b.center().y).abs() <= 1.0,
                 "{ctx}: block {block:?}"
             );
-            // Nothing drawn in the slots, no node there either.
-            for slot in [l.play_cursor, l.play_start, l.listen] {
+            // Nothing drawn in the Play slots, no node there either (Listen
+            // fills the third slot since Story 5.11).
+            for slot in [l.play_cursor, l.play_start] {
                 for f in &flat {
                     let r = f.shape.visual_bounding_rect();
                     if !r.is_positive()
@@ -469,6 +470,13 @@ fn g19_accesskit() {
         pad.push(ocb_app::ui::song_panel::OPEN);
         pad.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title));
         pad.extend([ocb_app::ui::note_view::ROLL, ocb_app::ui::note_view::STAFF]);
+        // Story 5.11: Listen and the header transport (disabled with no
+        // song, still Buttons).
+        pad.extend([
+            ocb_app::preview::LISTEN_LABEL,
+            ocb_app::preview::PLAY_PREVIEW,
+            ocb_app::preview::STOP_PREVIEW,
+        ]);
         assert_eq!(
             h.query_all_by_role(Role::Button)
                 .filter(|n| !pad.contains(&n.accesskit_node().label().unwrap_or_default().as_str()))

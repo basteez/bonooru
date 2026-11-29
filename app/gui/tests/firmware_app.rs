@@ -251,14 +251,18 @@ fn g18_modal_on_mismatch() {
     // Story 5.7: the song panel's Open… pill, then (Story 5.8) the card
     // header's Roll / Staff toggle, then the empty state's Open… and its
     // four example chips come first (reading order).
+    // Story 5.11: the header's Play preview / Stop preview after the
+    // toggle, and Listen before STOP (disabled with no song).
     let mut want = vec![
         "Open\u{2026}".to_owned(),
         "Roll".to_owned(),
         "Staff".to_owned(),
+        "Play preview".to_owned(),
+        "Stop preview".to_owned(),
         "Open\u{2026}".to_owned(),
     ];
     want.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title.to_owned()));
-    want.extend(["Stop".to_owned(), "OK".to_owned()]);
+    want.extend(["Listen".to_owned(), "Stop".to_owned(), "OK".to_owned()]);
     assert_eq!(buttons, want);
     let spec = firmware::required_update_dialog();
     assert_eq!(spec.secondary, None);

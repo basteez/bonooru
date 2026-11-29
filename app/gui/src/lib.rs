@@ -8,6 +8,7 @@ pub mod gamepad;
 pub mod gating;
 pub mod leds;
 pub mod loader;
+pub mod preview;
 pub mod smoke;
 pub mod song;
 pub mod stop;

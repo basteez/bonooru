@@ -1,6 +1,7 @@
 //! The note-view card's content (Story 5.7, UX-DR47, UX-DR48, UX-DR49):
-//! the header (Roll / Staff toggle, transport dimmed, the cursor time,
-//! "Preview · PC only"; Story 5.8), the empty state (drop zone, Open…, the
+//! the header (Roll / Staff toggle, the preview transport ▶ ■ and the
+//! time, "Preview · PC only"; Story 5.8; the transport plays the preview
+//! and an audio failure shows a line with Retry, Story 5.11), the empty state (drop zone, Open…, the
 //! example chips), the Roll (`ui::roll`, Story 5.8), the drop outline and
 //! the import failure banner. The card itself (parchment, brackets) is painted by
 //! `main_screen`.
@@ -34,6 +35,8 @@ pub struct NoteViewView<'a> {
     pub view: RollView,
     /// The shared cursor, song µs.
     pub cursor_us: u64,
+    /// The PC preview (Story 5.11).
+    pub preview: super::main_screen::PreviewView<'a>,
 }
 
 /// What the card reports for the frame.
@@ -47,6 +50,10 @@ pub struct NoteViewOutput {
     pub dismiss: bool,
     /// The Roll's view and cursor after this frame (`None` with no song).
     pub roll: Option<RollOutput>,
+    /// The header ▶, ■ and the audio failure's Retry (Story 5.11).
+    pub play: bool,
+    pub stop: bool,
+    pub retry: bool,
 }
 
 /// "Drop a .mid or score here".
@@ -68,6 +75,8 @@ pub mod heights {
     pub const PREVIEW: f32 = 17.0;
     /// The header's time (`body-strong`).
     pub const TIME: f32 = 19.0;
+    /// The audio failure line (`small-strong`, Story 5.11).
+    pub const ERROR: f32 = 18.0;
     /// The drop zone's title (`DROP_TITLE`).
     pub const DROP_TITLE: f32 = 24.0;
     /// The examples label (`label`).
@@ -154,13 +163,20 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
         .roll
         .map(|r| r.duration_us)
         .or(view.song.map(Song::duration_us));
-    header(ui, card, duration, view.cursor_us);
+    header(ui, card, duration, view, &mut out);
     match view.song {
         None => empty_state(ui, card, view.hovering, &mut out),
         Some(_) => {
             let body = Rect::from_min_max(pos2(card.left(), header_rect(card).bottom()), card.max);
             if let Some(r) = view.roll {
-                out.roll = Some(roll::show(ui, body, r, view.view, view.cursor_us));
+                out.roll = Some(roll::show_with_playhead(
+                    ui,
+                    body,
+                    r,
+                    view.view,
+                    view.cursor_us,
+                    view.preview.playhead_us,
+                ));
             }
             if view.hovering {
                 let ppp = ui.ctx().pixels_per_point();
@@ -181,7 +197,16 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
     out
 }
 
-fn header(ui: &mut Ui, card: Rect, duration_us: Option<u64>, cursor_us: u64) {
+fn header(
+    ui: &mut Ui,
+    card: Rect,
+    duration_us: Option<u64>,
+    view: &NoteViewView<'_>,
+    out: &mut NoteViewOutput,
+) {
+    use crate::preview::{AUDIO_ERROR, PLAY_PREVIEW, RETRY, STOP_PREVIEW};
+    use theme::components::header_error as he;
+    let pv_state = view.preview;
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let rect = header_rect(card);
@@ -197,31 +222,32 @@ fn header(ui: &mut Ui, card: Rect, duration_us: Option<u64>, cursor_us: u64) {
     );
     let mut x = rect.left() + hd::PADDING_X;
     x = toggle(ui, rect, x) + pv::GROUP_GAP;
-    // The transport: ▶ and ■ in 26 pt ink circles, dimmed (nothing plays
-    // before Story 5.11). Painted only: Story 5.11 makes them buttons.
-    let mut dim = ui.painter().clone();
-    dim.set_opacity(hd::DIM_OPACITY);
+    // The preview transport (Story 5.11): ▶ starts the preview from the
+    // cursor, ■ stops it; each is dimmed and unfocusable while it can't act.
     let d = hd::TRANSPORT_BUTTON;
-    for (i, sym) in [Symbol::Play, Symbol::Stop].into_iter().enumerate() {
+    let buttons = [
+        (
+            Symbol::Play,
+            PLAY_PREVIEW,
+            pv_state.allowed && pv_state.idle,
+        ),
+        (Symbol::Stop, STOP_PREVIEW, pv_state.playing),
+    ];
+    for (i, (sym, name, enabled)) in buttons.into_iter().enumerate() {
         if i > 0 {
             x += hd::TRANSPORT_GAP;
         }
         let c = Rect::from_min_size(pos2(x, rect.center().y - d / 2.0), vec2(d, d));
-        dim.circle_stroke(
-            c.center(),
-            d / 2.0 - 0.5,
-            paint::stroke(1.0, theme::INK, ppp),
-        );
-        symbols::paint_symbol(
-            &dim,
-            Rect::from_center_size(c.center(), vec2(10.0, 10.0)),
-            sym,
-            theme::INK,
-            ppp,
-        );
+        let clicked = widgets::transport_button(ui, c, sym, name, enabled).clicked() && enabled;
+        match sym {
+            Symbol::Play => out.play |= clicked,
+            _ => out.stop |= clicked,
+        }
         x += d;
     }
-    let text = time_text(duration_us, cursor_us);
+    // The time: the playhead while the preview plays, else the cursor.
+    let at = pv_state.playhead_us.unwrap_or(view.cursor_us);
+    let text = time_text(duration_us, at);
     let w = paint::digits_size(&ctx, &theme::BODY_STRONG, &text)
         .x
         .ceil();
@@ -238,7 +264,52 @@ fn header(ui: &mut Ui, card: Rect, duration_us: Option<u64>, cursor_us: u64) {
         theme::INK,
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-    // "Preview · PC only", right-aligned at 75 %.
+    // The audio failure (UX-DR34, D7): an ember bar, the message, Retry.
+    let mut used = trect.right();
+    if pv_state.error.is_some() {
+        let bar_x = trect.right() + he::GAP;
+        let g = paint::layout_line(&ctx, &theme::SMALL_STRONG, AUDIO_ERROR, he::FG);
+        let look = TextButtonLook::retry_pill();
+        let size = widgets::text_button_size(&ctx, &look, RETRY);
+        // In a narrow header (an hour-long song at the minimum window) the
+        // message gives way and Retry stays (review 2026-11-29); its tooltip
+        // then carries the message.
+        let room = rect.right() - hd::PADDING_X - bar_x - he::BAR_WIDTH - he::BAR_GAP;
+        let fits = g.rect.width().ceil() + he::RETRY_GAP + size.x <= room;
+        let gw = if fits { g.rect.width().ceil() } else { 0.0 };
+        let msg = Rect::from_min_size(
+            pos2(
+                bar_x + he::BAR_WIDTH + he::BAR_GAP,
+                rect.center().y - heights::ERROR / 2.0,
+            ),
+            vec2(gw, heights::ERROR),
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                pos2(bar_x, msg.top()),
+                pos2(bar_x + he::BAR_WIDTH, msg.bottom()),
+            ),
+            0,
+            he::BAR_COLOR,
+        );
+        let retry_x = if fits {
+            widgets::text_node_colored(ui, msg, g, Align2::LEFT_TOP, he::FG);
+            msg.right() + he::RETRY_GAP
+        } else {
+            msg.left()
+        };
+        let rr = Rect::from_min_size(pos2(retry_x, rect.center().y - size.y / 2.0), size);
+        let resp = widgets::text_button(ui, &look, RETRY, Some(rr));
+        let resp = if fits {
+            resp
+        } else {
+            resp.on_hover_text(AUDIO_ERROR)
+        };
+        out.retry = resp.clicked() && pv_state.idle;
+        used = rr.right();
+    }
+    // "Preview · PC only", right-aligned at 75 %; it gives way to the
+    // failure line when the header is too narrow for both.
     let color = pv::COLOR.gamma_multiply(pv::OPACITY);
     let galley = paint::layout_line(&ctx, &theme::PREVIEW_LABEL, PREVIEW, color);
     let pw = galley.rect.width().ceil();
@@ -249,7 +320,9 @@ fn header(ui: &mut Ui, card: Rect, duration_us: Option<u64>, cursor_us: u64) {
         ),
         vec2(pw, heights::PREVIEW),
     );
-    widgets::text_node_colored(ui, prect, galley, Align2::LEFT_TOP, color);
+    if prect.left() >= used + pv::GROUP_GAP {
+        widgets::text_node_colored(ui, prect, galley, Align2::LEFT_TOP, color);
+    }
 }
 
 /// The Roll / Staff toggle from `x`; returns its right edge. Roll is
