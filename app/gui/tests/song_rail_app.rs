@@ -29,6 +29,7 @@ use egui_kittest::kittest::Queryable as _;
 use ocb_app::app::{App, Mode};
 use ocb_app::preview::LISTEN_LABEL;
 use ocb_app::song::EXAMPLES;
+use ocb_app::ui::gallery;
 use ocb_app::ui::song_rail::{self, RailItem};
 use ocb_audio::fake::FakeControl;
 use ocb_services::log::{Logger, MemorySink};
@@ -348,9 +349,91 @@ fn g40_fresh_app_and_bad_file() {
     );
     r.click(song_rail::COLLAPSE);
     r.until_line("settings", "saved song_rail=true", 1);
+    // Review 2026-11-29 (D1 amended): the line that could not be parsed is
+    // kept commented out, so the next launch loads the file.
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
-        "song_rail = true\nwhat\n"
+        "song_rail = true\n# ignored: what\n"
+    );
+    drop(r);
+    let r = rig(d.settings(), 1100.0);
+    assert_eq!(r.lines("settings"), ["loaded song_rail=true"]);
+    assert!(r.rail_shown());
+    drop(r);
+    // A file that cannot be read at all (not UTF-8): moved aside to
+    // `settings.toml.bad` on the first save, a fresh file written.
+    std::fs::write(d.settings(), [b'#', 0xff, b'\n']).unwrap();
+    let mut r = rig(d.settings(), 1100.0);
+    assert_eq!(r.lines("settings"), ["ignored reason=\"not UTF-8\""]);
+    assert!(!r.rail_shown());
+    r.click(song_rail::COLLAPSE);
+    r.until_line("settings", "saved song_rail=true", 1);
+    assert_eq!(
+        r.lines("settings")[1..],
+        [
+            "moved to=settings.toml.bad reason=\"not UTF-8\"".to_owned(),
+            "saved song_rail=true".to_owned()
+        ]
+    );
+    assert_eq!(
+        std::fs::read(d.0.join("settings.toml.bad")).unwrap(),
+        [b'#', 0xff, b'\n']
+    );
+    drop(r);
+    let r = rig(d.settings(), 1100.0);
+    assert_eq!(r.lines("settings"), ["loaded song_rail=true"]);
+}
+
+/// Review 2026-11-29: saves still pending at quit: only the newest is kept
+/// and the exit writes it (a bounded wait), so the file holds the state the
+/// app showed last.
+#[test]
+fn g40_exit_writes_the_newest_state() {
+    let d = Dir::new("exit");
+    let mut r = rig(d.settings(), 1100.0);
+    r.click(song_rail::COLLAPSE);
+    r.click(song_rail::EXPAND);
+    r.click(song_rail::COLLAPSE);
+    r.click(song_rail::EXPAND);
+    assert!(!r.h.state().rail_collapsed());
+    assert!(r.h.state_mut().shut_down_settings(), "ended in time");
+    assert_eq!(
+        std::fs::read_to_string(d.settings()).unwrap(),
+        "song_rail = false\n"
+    );
+    assert!(r.h.state_mut().shut_down_settings(), "already ended");
+}
+
+/// AC 4: no focus request while a dialog is open: an icon activated with a
+/// dialog up expands the panel but leaves the focus alone, also after the
+/// dialog closes.
+#[test]
+fn g40_no_focus_request_under_a_dialog() {
+    let d = Dir::new("dialog");
+    std::fs::write(d.settings(), "song_rail = true\n").unwrap();
+    let mut r = rig(d.settings(), 1100.0);
+    r.load_example(0);
+    assert!(r.rail_shown());
+    // The dialog opens in the frame the icon is clicked (a later click
+    // never reaches the rail under the dialog).
+    r.h.state_mut()
+        .modals_mut()
+        .request(gallery::readiness_dialog());
+    r.click("Tempo");
+    assert!(r.h.state().modals().is_open());
+    assert!(!r.h.state().rail_collapsed(), "the expand still happens");
+    let bpm = r.h.get_by_role_and_label(Role::TextInput, "BPM");
+    assert!(!bpm.is_focused());
+    // Close the dialog: the focus request was dropped, not deferred.
+    r.h.key_press(Key::Escape);
+    r.steps();
+    assert!(!r.h.state().modals().is_open());
+    r.steps();
+    assert!(
+        !r.h.get_by_role_and_label(Role::TextInput, "BPM")
+            .is_focused(),
+        "{:?}",
+        r.focused()
     );
 }
 
@@ -434,6 +517,32 @@ fn g40_tab_order_through_the_rail() {
         [
             Some(song_rail::expand_id()),
             Some(song_rail::button_id(RailItem::Open)),
+            Some(song_rail::button_id(RailItem::Transpose)),
+            Some(song_rail::button_id(RailItem::Tempo)),
+        ],
+        "{seen:?}"
+    );
+    // A MIDI song: Track is on and a Tab stop between Open and Transpose.
+    r.open_midi(&d);
+    r.h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    r.steps();
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        r.h.key_press(Key::Tab);
+        r.h.step();
+        r.h.step();
+        seen.push(r.focused());
+    }
+    assert_eq!(
+        seen[3..8],
+        [
+            Some(song_rail::expand_id()),
+            Some(song_rail::button_id(RailItem::Open)),
+            Some(song_rail::button_id(RailItem::Track)),
             Some(song_rail::button_id(RailItem::Transpose)),
             Some(song_rail::button_id(RailItem::Tempo)),
         ],

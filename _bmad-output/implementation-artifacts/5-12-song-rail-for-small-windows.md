@@ -53,6 +53,7 @@ Source:
    - Read once at start (`App::new`), saved on every change on a background job thread (never on the UI thread), written atomically (a temp file in the same directory, then a rename).
    - A missing file means expanded. A file that can't be read or parsed is ignored (expanded) and logged, and is never overwritten until the owner changes the state. Other lines in the file are kept on a rewrite (Story 5.13 adds keys).
    - Log lines: `settings loaded song_rail=<b>` (or `settings ignored reason=<text>`), `settings saved song_rail=<b>`, `settings error reason=<text>`.
+   - **Amended in review (2026-11-29):** when the owner changes the state, a file that could not be *read* (over 64 KiB, not UTF-8, no permission) is first renamed aside to `settings.toml.bad` (replacing an older one) and a fresh file is written, with a `settings moved to=settings.toml.bad reason="<text>"` line before `settings saved`; if the rename fails nothing is written and `settings error reason="cannot move the unreadable file aside: …"` is logged. A file that could not be *parsed* keeps its lines, each unparseable one commented out (D1). The reasons in the log lines are quoted and escaped (`reason="<text>"`), as in the `profile` lines.
 6. **Tab order (UX-DR5).** The rail sits in the song region, so the order stays status → song → note view → gamepad → bottom bar: chevron, then Open, Track, Transpose, Tempo (disabled ones skipped). The expanded panel's order is unchanged apart from the collapse chevron, which comes **after** the tab text and **before** the file row's Open… pill. With a compact window the empty state gains one Tab stop (the chevron): update G.25's `TABS_TO_PANEL` and the Tab counts that depend on it on purpose, and say so.
 7. **Nothing else changes.** Play/Listen, the preview, the gamepad, Esc/STOP, the Roll (it just gets wider) and the import banner behave as before in both states.
 8. **Tests:**
@@ -72,9 +73,9 @@ Source:
   - **Format:** flat `key = value` lines, a strict subset of TOML (booleans and integers only; `#` comments; blank lines). Parsed and written by hand: no `toml`/`serde` outside the core's profile module, so `core/tests/profile.rs::c30_one_parser` stays as it is (the Story 5.1 deferred note — narrowing that scan — becomes unnecessary; record that in the story's completion notes). Story 5.13 adds keys with the same reader.
   - **Model:** `UiSettings { song_rail: bool }` (default false) plus the file's other lines, kept verbatim and in order on a rewrite (`SettingsFile { lines, values }`).
   - **API:** `settings::load_from(path) -> Loaded { settings, outcome: Loaded|Missing|Ignored(reason) }`, `settings::save_to(path, &file) -> Result<(), String>`, and `settings::load()` / a `Store` for the real path. A cap of 64 KiB (refuse bigger, like `profiles::read_candidate`).
-  - **Atomic write:** write `settings.toml.tmp` in the same directory, `sync_all`, rename over `settings.toml`; on any error remove the temp file and return the reason.
-  - **Threads:** read once in `App::new` (the precedent is `.profile(profiles::load())`, `app.rs:339`). Saves go through a small `Jobs<SaveRequest, Result<(), String>>` thread (`ocb_services::jobs::Jobs::spawn("bonooru-settings", …)`), drained in `App::logic`'s first pass (log line per result). G.13 forbids fs in `gui/src`, so all file code is in services.
-  - **Ignored files are not overwritten** until the owner changes the state (then the rewrite keeps the lines it could read; a line it could not parse is kept verbatim too).
+  - **Atomic write:** write `settings.toml.tmp` in the same directory, `sync_all`, rename over `settings.toml`; on any error remove the temp file and return the reason. **Amended in review (2026-11-29):** the temp file has a name of its own per process and save (`settings.toml.<pid>.<n>.tmp`, created with `create_new`), so two app instances never write into one temp file; only the path the call created is removed.
+  - **Threads:** read once in `App::new` (the precedent is `.profile(profiles::load())`, `app.rs:339`). Saves go through a small `Jobs<SaveRequest, Result<(), String>>` thread (`ocb_services::jobs::Jobs::spawn("bonooru-settings", …)`), drained in `App::logic`'s first pass (log line per result). G.13 forbids fs in `gui/src`, so all file code is in services. **Amended in review (2026-11-29):** the thread is a `settings::Saver` instead of a `Jobs` queue: one pending slot holding the newest file (each save carries the whole file, so an older pending one is replaced and a save is never refused for a full queue), a failed save retried after 100 ms and 500 ms on the thread, and the exit (`App::shut_down_settings`) still writes the pending file with a bounded wait (500 ms, like the audio exit).
+  - **Ignored files are not overwritten** until the owner changes the state (then the rewrite keeps the lines it could read; a line it could not parse is kept verbatim too). **Amended in review (2026-11-29):** a line that could not be parsed (and a later duplicate of any key) is written back commented out as `# ignored: <original line>`, so the rewritten file loads on the next launch (kept verbatim it failed to parse again, and the state never survived a relaunch); a leading UTF-8 BOM is dropped and CRLF read as LF (a rewrite writes LF). A file that could not be read at all is moved aside to `settings.toml.bad` on the first save (AC 5).
 - **D2 At 1280 pt and wider** the stored flag is kept but the full panel shows and there is no chevron (the rail exists only below 1280, UX-DR6). Narrowing again shows the rail if the flag is set. The app keeps one flag, not one per size.
 - **D3 Regions.** Keep `layout::regions(content)` (expanded; ~20 test files call it) and add `layout::regions_with(content, song_collapsed: bool)`; `regions` calls it with `false`. The collapse applies only when `is_compact(content)`. `main_screen::show_with` and `hint_rect` take the flag (through `SongView`).
 - **D4 The icons.** Four new `Symbol` variants in `ui/symbols.rs` — `Folder`, `Tracks`, `Transpose`, `Metronome` — with convex primitives only (G.11), names in words ("Open", "Track", "Transpose", "Tempo"), each in a 20 pt box:
@@ -175,6 +176,58 @@ No new dependency (hand-written `key = value`, `directories` and `crossbeam-chan
 - [x] Task 5: docs (test plan C.42/G.38/G.39/G.40/H.42, DESIGN spec, EXPERIENCE, README), red proofs, green, push, CI
 - [ ] Task 6: manual check with the owner (macOS), recorded as H.42
 
+### Review Findings (2026-11-29)
+
+Review of `4b25d4d..9a05f51` with `gds-code-review`, run without the owner. Three layers ran in parallel: Blind Hunter, Edge Case Hunter and Acceptance Auditor. After removing duplicates there are 0 high, 5 medium and 10 low findings: 3 decisions, 10 patches, 2 deferrals and 4 dismissals. The owner delegated the three decisions; the patch items are action items.
+
+**Checks that passed:** clippy; the `settings`, `song_rail_ui` and `song_rail_app` tests; G.13 (no `.send(`, `.recv()`, `.join()` or fs in `app/gui/src`), G.26 (key input only in `ui::keyboard`), G.11 (filled paths only through `paint::fill_convex`; the four new symbols convex, their ink inside the 20 pt box); no `unwrap`/indexing in library code; no `toml`/`serde` added; tests use temp dirs and never call `App::new(`.
+
+**Dismissed (4):**
+- **The focus request is lost if a dialog is open, not deferred.** AC 4 asks for no focus request while a dialog is open; dropping it is the specified behaviour.
+- **`Id::unique` ids collide if the panel or rail is drawn twice.** Only one main screen exists; the gallery draws neither.
+- **`focus_inside` misses a focused track-picker popup outside the panel rect.** The popup closes when the chevron is clicked, and the previous frame's `panel_focus_inside` covers the mouse path; no concrete failure.
+- **CRLF, the final newline and the `song_rail` line's trailing comment are normalised on a rewrite.** D1 replaces the `song_rail` line and keeps the other lines' content; only line ends change (a CRLF test was still added).
+
+- [x] [Review][Decision → owner (delegated): comment out unparseable lines, amend D1] **medium**: a rewritten "ignored" file stays ignored, so the rail state never survives a relaunch [services/src/settings.rs `with_song_rail`, `parse`, `load_from`]
+  - **Problem:** D1 kept a line that could not be parsed verbatim, so the rewritten file failed `parse` again on every launch (a bad line, `[ui]`, a quoted key, `1_000`, `1.5`, a string, a duplicate key, a BOM).
+- [x] [Review][Decision → owner (delegated): move it aside to `settings.toml.bad`, amend D1 and AC 5] **low**: a file ignored for a read error is replaced whole on the first toggle, with no warning [settings.rs `load_from`]
+- [x] [Review][Decision → owner (delegated): keep, dismissed] **low**: the AccessKit description is the tooltip verbatim (`%`, `·`, `−`), not "words only" — "words only" covers the node names; the descriptions are the tooltip text by design (AC 3)
+- [x] [Review][Patch] **medium**: a rail tooltip shown on focus suppresses every later hover tooltip in the main screen's layer (Listen, the compact gamepad) [gui/src/ui/widgets.rs `icon_button`]
+- [x] [Review][Patch] **medium**: a UTF-8 BOM makes the file permanently ignored [settings.rs `parse`]
+- [x] [Review][Patch] **medium**: saves still queued at exit are dropped, so the file can keep an older state than the app showed [app.rs `on_exit`, `Jobs::shut_down`]
+- [x] [Review][Patch] **low**: a save refused because the queue is full, or failed on the thread, is never retried [app.rs `set_rail`, `settings_drain`]
+- [x] [Review][Patch] **low**: two app instances share the fixed temp name `settings.toml.tmp` [settings.rs `save_to`]
+- [x] [Review][Patch] **low**: the Track tooltip can read "Track: " with nothing after it [gui/src/ui/song_rail.rs `state`]
+- [x] [Review][Patch] **low**: the disabled Tempo icon shows a darker patch where the needle crosses the body (opacity per shape) [widgets.rs `icon_button`]
+- [x] [Review][Patch] **low**: undeclared deviations: the quoted `reason="…"` log values; the README's "stable ids the rail focuses" claim [settings.rs, app/README.md]
+- [x] [Review][Patch] **medium**: weak or missing tests (these hid the first decision and the tooltip finding): no relaunch after a rewrite, no BOM / CRLF rewrite / duplicate-key rewrite, no shutdown with queued saves, no temp-file failure; the focus tooltips only for Open and Tempo at one size and ppp, "under the button" checked loosely, no hover-while-focused case; the 45 % state checked as "not muted"; no dialog-guard test; the Tab order never with an enabled Track
+- [x] [Review][Patch] **low**: the exit joins the settings thread with no time limit [app.rs `on_exit`]
+- [x] [Review][Patch] **low**: the README gallery line still says "the 12 symbols" (19 now) [app/README.md] (raised as a deferral; fixed, one word)
+- [x] [Review][Defer] **low**: the atomic write's durability and semantics: no fsync of the parent directory after the rename (after a crash on ext4/XFS the old or an empty file may come back), a symlinked `settings.toml` is replaced by a regular file, the new file gets umask permissions — the same as the `profiles` writes; a cross-module fix for both, not specific to this story
+
+#### Resolution (2026-11-29)
+
+**Fixed:**
+
+| Finding | Fix | Red proof |
+|---|---|---|
+| Rewritten ignored file stays ignored | `with_song_rail` comments out each line `check_line` rejects and a later duplicate of any key (`# ignored: <line>`); the result always parses. D1 amended. | R1, R2 |
+| Unreadable file replaced whole | `SettingsFile.unreadable` (set when the read failed); `save_to` re-reads and, if still unreadable, renames it to `settings.toml.bad` (replacing an older one) before writing; a failed rename writes nothing and returns `cannot move the unreadable file aside: …`. The app logs `settings moved to=settings.toml.bad reason="…"` before `saved`. D1 and AC 5 amended. | R5, R6, R7, R13 |
+| AccessKit descriptions with `%`, `·`, `−` | Kept (owner decision): descriptions, not names; the names are words. | — |
+| Focus tooltip hides hover tooltips | While focused, `Popup::from_response(..).kind(PopupKind::Tooltip)` (as `status_strip::show_tooltip`), which does not take the layer's tooltip slot; `Tooltip::for_widget` on hover otherwise. | R14b, R15, R16 |
+| BOM | `parse` drops a leading U+FEFF; CRLF was already read (`str::lines`), now tested through a rewrite. | R3, R4 |
+| Queued saves dropped at exit; no retry | `settings::Saver` replaces the `Jobs` queue: one slot with the newest file (never refused while the thread lives), retries after 100 ms and 500 ms (a newer file or the shutdown ends the wait), the pending file written at shutdown. | R9, R10, R11 |
+| Unbounded exit join | `Saver::shut_down(limit)` polls like the audio exit; `App::shut_down_settings` with `SETTINGS_EXIT_LIMIT` (500 ms) in `on_exit`. | R12 |
+| Shared temp name | `temp_path(path, seq)` = `settings.toml.<pid>.<seq>.tmp`, opened with `create_new` (a stale name skipped), only that path removed. | R8 |
+| Empty Track tooltip | `track_label()` empty or `None` → "Track: none". | R18 |
+| Disabled icon overlap | Disabled icons painted in one solid colour (the idle colour blended 45 % over `panel`), no painter opacity. | R17 |
+| Undeclared deviations, README | Recorded in the Completion Notes; README reworded (the controls request the focus themselves; the stable ids listed as they are), "19 symbols". | — |
+| Weak tests | `c42_rewrite_of_an_ignored_file_loads`, `c42_bom_and_crlf`, `c42_unreadable_file_is_moved_aside`, `c42_temp_file_cannot_be_created`, `c42_newest_save_wins_and_shutdown_writes_it`, `c42_failed_save_is_retried`, two writers in `c42_atomic_write`; `g39_tooltips_on_focus` for all four icons at both sizes and ppp 1 and 2 with the frame 3–5 pt under the button; `g39_focus_tooltip_leaves_hover_tooltips`; `g39_disabled_states` checks the exact opaque colour from literals; `g39_track_tooltip_never_empty`; `g40_fresh_app_and_bad_file` relaunches after each rewrite and covers the move aside; `g40_exit_writes_the_newest_state`; `g40_no_focus_request_under_a_dialog`; `g40_tab_order_through_the_rail` with the MIDI file (Track a stop). | R1–R20 |
+
+**Deferred:** no directory fsync after the rename, and a symlinked settings file replaced by a regular file (also umask permissions): the `profiles` writes behave the same; worth one fix for both modules (a durability helper), not this story's.
+
+**R19 stayed green:** removing both app guards (the `!dialog` check at the expand and the filter at the draw) still leaves the focus alone, because egui 0.37 itself refuses focus to a widget under a modal layer (`Memory::top_modal_layer`); a click under the open dialog never reaches the rail at all. The guards stay as a defence; `g40_no_focus_request_under_a_dialog` pins the behaviour (no focus under the dialog and none after it closes).
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -219,6 +272,33 @@ Red proofs (E4-A3): each mutation applied to the source, the named test run, the
 
 After the implementation: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` 762 passed on two runs, `cargo-deny check` ok (advisories, bans, licenses, sources), `--smoke-test` printed `OCB_SMOKE ok`.
 
+Review fixes (2026-11-29), red proofs (`red5_12r.py`, output `red5_12r.out`):
+
+| # | Mutation | Red test |
+|---|----------|----------|
+| R1 | an unparseable line kept verbatim on a rewrite | `c42_rewrite_of_an_ignored_file_loads`, `g40_fresh_app_and_bad_file` |
+| R2 | a later duplicate key kept on a rewrite | `c42_rewrite_of_an_ignored_file_loads` |
+| R3 | the BOM not stripped | `c42_bom_and_crlf` |
+| R4 | lines split on LF only (CR kept) | `c42_bom_and_crlf` |
+| R5 | an unreadable file not moved aside | `c42_unreadable_file_is_moved_aside`, `g40_fresh_app_and_bad_file` |
+| R6 | moved aside on every save (no re-read) | `c42_unreadable_file_is_moved_aside` |
+| R7 | written anyway when the move fails | `c42_unreadable_file_is_moved_aside` |
+| R8 | one fixed temp name | `c42_atomic_write` |
+| R9 | an older pending save kept instead of the newest | `c42_newest_save_wins_and_shutdown_writes_it` |
+| R10 | the pending save dropped at shutdown | `c42_newest_save_wins_and_shutdown_writes_it` |
+| R11 | no retry | `c42_failed_save_is_retried` |
+| R12 | the exit does not wait for the settings thread | `g40_exit_writes_the_newest_state` |
+| R13 | the `moved` line not logged | `g40_fresh_app_and_bad_file` |
+| R14b | the focus tooltip through `Tooltip::show` (the old code) | `g39_focus_tooltip_leaves_hover_tooltips` |
+| R15 | the tooltip on hover only | `g39_tooltips_on_focus` |
+| R16 | the focus tooltip drawn over the button (gap −30) | `g39_tooltips_on_focus` |
+| R17 | the disabled icon as stacked per-shape alpha | `g39_disabled_states` |
+| R18 | an empty Track tooltip | `g39_track_tooltip_never_empty` |
+| R19 | both dialog guards removed | stayed green (egui refuses focus under a modal; see the Resolution) |
+| R20 | Track off for a MIDI song | `g40_tab_order_through_the_rail` |
+
+After the review fixes: fmt, clippy clean, `cargo test --workspace` 772 passed on two runs, `cargo deny check` ok, smoke ok.
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -232,6 +312,9 @@ After the implementation: `cargo fmt --all --check`, `cargo clippy --workspace -
 - **Deviation (D6, focus requests):** the control is focused by the widget itself (`Response::request_focus` when `SongView.focus` names it, passed in the frame after the expand), not by the app rebuilding ids. The "Auto" stepper's id depends on the region's scope id, so the app could not build it reliably; requesting from the widget needs no id plumbing and lands in the same frame the widget is drawn. The stable ids (`open_pill_id`, `track_picker_id`, `collapse_id`, `expand_id`, `button_id`) are still there (tests, and the Open… pill and picker now keep their ids). No focus request while a dialog is open (the app drops it).
 - **Deviation (focus inside on a mouse collapse):** egui surrenders a focused widget's focus when the pointer clicks elsewhere, before the panel is drawn, so the panel's end-of-frame "focus inside" is false on a mouse click on the chevron. The app also remembers whether the focus was inside the panel at the end of the previous first pass (`panel_focus_inside`) and moves the focus to the expand chevron if either says so (red proof A3).
 - **Deviation (Tab counts, AC 6 / "What must keep working"):** the eframe kittest rigs at 1280 × 800 are full width (their content rect is the whole window; only the `build_ui_state` harness adds the 8 pt margin), so the chevron is not there and G.25's `TABS_TO_PANEL` stays 10, as do the other Tab counts; G.40 asserts that the eframe rig at 1280 shows no chevron. The test plan's note says a compact window gains one Tab stop (eleven), 1280 and wider stays ten.
+- **Deviation (log values, recorded in review):** the `settings ignored` and `settings error` lines quote and escape the reason (`reason="<text>"`, through `profiles::detail`), as the `profile` lines do, where AC 5 wrote `reason=<text>`; AC 5 amended.
+- **Deviation (D6, no Auto id helper, recorded in review):** the "Auto id helper" D6 asked for was not added: with the controls requesting the focus themselves (the deviation above), nothing outside the panel needs the Auto or BPM ids. The README no longer claims stable ids for them.
+- **Review 2026-11-29:** `settings::Saver` (newest-only slot, retries, bounded shutdown) replaces the `Jobs` queue (D1 amended); unparseable lines commented out and unreadable files moved aside on a rewrite (D1, AC 5 amended); unique temp names; the BOM; the focus tooltip as a plain tooltip popup; disabled icons in one solid colour; "Track: none".
 - **Deviation (D3, `hint_rect`):** `main_screen::hint_rect` does not take the flag: the rail never moves the gamepad region, so the hint does not depend on it (documented on the function).
 - A test-harness lesson: a kittest `step()` can run more than one frame, so the G.39 harness keeps the outputs (`expand`, `collapse`) until the test takes them, and records only the first pass's output (as the app reads it).
 - Task 5's push and CI are left to the owner (instruction for this run: no commit, no push). Task 6 (H.42, the manual check on the Mac) is not done: "not run yet (Story 5.12 Task 6)" in the test plan.
@@ -248,3 +331,4 @@ After the implementation: `cargo fmt --all --check`, `cargo clippy --workspace -
 
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–5: the settings file, the collapsed regions, the four symbols, the rail and the collapse chevron, the app wiring, C.42, G.38, G.39, G.40, docs); manual check H.42 pending (Task 6).
+- 2026-11-29: code review handled (5 medium and the low items fixed, 1 deferred, 4 dismissed with reasons; the three decisions taken by the owner: unparseable lines commented out, unreadable files moved aside to `settings.toml.bad`, AccessKit descriptions kept; D1 and AC 5 amended).

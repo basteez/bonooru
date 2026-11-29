@@ -61,6 +61,9 @@ pub const EXPAND: &str = "Expand song panel";
 pub const COLLAPSE: &str = "Collapse song panel";
 /// Why Track, Transpose and Tempo are off with no song.
 pub const NEEDS_SONG: &str = "Load a song first.";
+/// The Track tooltip's value when the song names no track (never "Track: "
+/// with nothing after it).
+pub const NO_TRACK: &str = "none";
 /// Why Track is off for a text score.
 pub const ONE_TRACK: &str = "A text score has one track.";
 
@@ -142,7 +145,12 @@ pub fn state(item: RailItem, view: &RailView<'_>) -> (bool, String) {
         RailItem::Track if song.rows.is_empty() => (false, ONE_TRACK.to_owned()),
         RailItem::Track => (
             true,
-            format!("Track: {}", song.track_label().unwrap_or_default()),
+            format!(
+                "Track: {}",
+                song.track_label()
+                    .filter(|l| !l.trim().is_empty())
+                    .unwrap_or_else(|| NO_TRACK.to_owned())
+            ),
         ),
         RailItem::Transpose => {
             let shift = s.transpose.unwrap_or(song.fit.auto_shift);

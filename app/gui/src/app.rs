@@ -8,11 +8,10 @@ use egui::{Context, ThemePreference};
 use ocb_audio::{AudioHandle, Backend, Event as AudioEvent, RodioBackend};
 use ocb_core::profile::{Profile, Resolved, Source};
 use ocb_core::protocol::Info;
-use ocb_services::jobs::Jobs;
 use ocb_services::log::{LogHandle, Logger};
 use ocb_services::port::SerialBackend;
 use ocb_services::profiles;
-use ocb_services::settings::{self, SaveResult, SettingsFile, Store};
+use ocb_services::settings::{self, Saver, SettingsFile, Store};
 use ocb_services::worker::{
     self, LinkSnapshot, TimedEvent, TryRecvError, TrySendError, WorkerCommand, WorkerHandle,
 };
@@ -52,6 +51,10 @@ pub const EVENTS_KEPT: usize = 64;
 pub const WORKER_EXIT_LIMIT: Duration = Duration::from_millis(500);
 /// How long `on_exit` waits for the audio thread (Story 5.11).
 pub const AUDIO_EXIT_LIMIT: Duration = Duration::from_millis(500);
+
+/// How long the exit waits for the settings thread to write the newest
+/// pending save (Story 5.12 review: a stuck filesystem never hangs quitting).
+pub const SETTINGS_EXIT_LIMIT: Duration = Duration::from_millis(500);
 /// The repaint interval while the preview plays (about 60 Hz, D4).
 pub const PREVIEW_FRAME: Duration = Duration::from_millis(16);
 
@@ -316,7 +319,7 @@ pub struct App {
     settings_file: SettingsFile,
     /// The settings save job (`None` in the test constructors unless a
     /// test gives a store, and if its thread could not start).
-    settings_saver: Option<Jobs<SettingsFile, SaveResult>>,
+    settings_saver: Option<Saver>,
     /// The control to focus in the next frame (Story 5.12 AC 4).
     focus_next: Option<RailItem>,
     /// The keyboard focus was inside the song panel at the end of the
@@ -473,7 +476,8 @@ impl App {
     }
 
     /// Collapses or expands the song panel and saves the state on the
-    /// settings job thread (never on the UI thread). Nothing for no change.
+    /// settings thread (never on the UI thread; a newer state replaces one
+    /// not saved yet). Nothing for no change.
     fn set_rail(&mut self, collapsed: bool) {
         if collapsed == self.rail_collapsed {
             return;
@@ -483,10 +487,10 @@ impl App {
         let queued = self
             .settings_saver
             .as_ref()
-            .is_some_and(|j| j.try_submit(self.settings_file.clone()));
+            .is_some_and(|j| j.submit(self.settings_file.clone()));
         if !queued {
             let reason = if self.settings_saver.is_some() {
-                "queue full"
+                "settings thread gone"
             } else {
                 "no settings job"
             };
@@ -494,16 +498,29 @@ impl App {
         }
     }
 
-    /// The settings job's results since the last frame (first pass of
+    /// The settings thread's results since the last frame (first pass of
     /// `logic`, so a hidden window still logs them).
     fn settings_drain(&mut self) {
-        while let Some(r) = self.settings_saver.as_ref().and_then(Jobs::try_take) {
-            let line = match r {
-                Ok(values) => settings::saved_line(values),
-                Err(reason) => settings::error_line(&reason),
-            };
-            self.log.log("settings", line);
+        while let Some(r) = self.settings_saver.as_ref().and_then(Saver::try_take) {
+            match r {
+                Ok(saved) => {
+                    if let Some(reason) = &saved.moved_aside {
+                        self.log.log("settings", settings::moved_line(reason));
+                    }
+                    self.log.log("settings", settings::saved_line(saved.values));
+                }
+                Err(reason) => self.log.log("settings", settings::error_line(&reason)),
+            }
         }
+    }
+
+    /// Ends the settings thread (the exit): the newest pending save is
+    /// written, waiting at most [`SETTINGS_EXIT_LIMIT`]. False when the
+    /// thread did not end in time.
+    pub fn shut_down_settings(&mut self) -> bool {
+        self.settings_saver
+            .take()
+            .is_none_or(|mut j| j.shut_down(SETTINGS_EXIT_LIMIT))
     }
 
     /// This app playing the preview through `backend` (tests: the fake;
@@ -1813,10 +1830,8 @@ impl eframe::App for App {
         if let Some(a) = self.audio.as_mut() {
             let _ = a.shut_down(AUDIO_EXIT_LIMIT);
         }
-        // A save in flight finishes (one small atomic write) before exit.
-        if let Some(j) = self.settings_saver.take() {
-            let _ = j.shut_down();
-        }
+        // The newest pending save is written, with a bounded wait.
+        let _ = self.shut_down_settings();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

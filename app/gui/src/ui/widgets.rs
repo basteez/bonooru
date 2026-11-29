@@ -826,6 +826,8 @@ pub struct IconButton<'a> {
 /// `components.song-rail`): the painted symbol centred, the dark state
 /// tints on a transparent fill (`rounded.md`), the focus ring on dark.
 /// Disabled: 45 %, no click, not focusable, the tooltip still on hover.
+/// The 45 % is one solid colour (the idle colour blended over the rail's
+/// `panel` fill), so overlapping parts of a symbol do not stack darker.
 /// The tooltip shows on hover (egui's delay) and while the button has the
 /// keyboard focus (no hover-only information). One `Role::Button` node.
 pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) -> Response {
@@ -834,10 +836,7 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) ->
     let focused = resp.has_focus();
     if ui.is_rect_visible(rect) {
         let state = ButtonState::of(&resp, b.enabled);
-        let mut painter = ui.painter().clone();
-        if !b.enabled {
-            painter.set_opacity(sr::DISABLED_OPACITY);
-        }
+        let painter = ui.painter();
         if state != ButtonState::Idle {
             painter.rect_filled(
                 rect,
@@ -845,13 +844,15 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) ->
                 state.tint(Color32::TRANSPARENT),
             );
         }
-        let color = if b.enabled && (state != ButtonState::Idle || focused) {
+        let color = if !b.enabled {
+            sr::FILL.lerp_to_gamma(b.idle, sr::DISABLED_OPACITY)
+        } else if state != ButtonState::Idle || focused {
             b.active
         } else {
             b.idle
         };
         let icon = Rect::from_center_size(rect.center(), vec2(b.icon, b.icon));
-        symbols::paint_symbol(&painter, icon, b.symbol, color, ui.ctx().pixels_per_point());
+        symbols::paint_symbol(painter, icon, b.symbol, color, ui.ctx().pixels_per_point());
     }
     paint::paint_focus_ring(ui, &resp, sr::RADIUS, false);
     let (name, enabled) = (b.name, b.enabled);
@@ -859,12 +860,26 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) ->
     if let Some(tip) = b.tooltip {
         ui.ctx()
             .accesskit_node_builder(resp.id, |n| n.set_description(tip));
-        let mut t = egui::Tooltip::for_widget(&resp);
-        let open = focused || egui::Tooltip::should_show_tooltip(&resp, true);
-        t.popup = t.popup.open(open).frame(theme::tooltip_frame());
-        let _ = t.show(|ui: &mut Ui| {
+        let contents = |ui: &mut Ui| {
             ui.label(theme::rich(&theme::BODY, tip).color(theme::TEXT));
-        });
+        };
+        if focused {
+            // A plain tooltip popup: unlike `Tooltip::show` it does not take
+            // the layer's one tooltip slot, so other widgets' hover
+            // tooltips still show while this button has the focus (review
+            // 2026-11-29; as `status_strip::show_tooltip`).
+            let _ = egui::Popup::from_response(&resp)
+                .kind(egui::PopupKind::Tooltip)
+                .gap(4.0)
+                .width(ui.spacing().tooltip_width)
+                .frame(theme::tooltip_frame())
+                .show(contents);
+        } else {
+            let mut t = egui::Tooltip::for_widget(&resp);
+            let open = egui::Tooltip::should_show_tooltip(&resp, true);
+            t.popup = t.popup.open(open).frame(theme::tooltip_frame());
+            let _ = t.show(contents);
+        }
     }
     resp
 }

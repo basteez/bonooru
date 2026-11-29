@@ -22,9 +22,11 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ocb_app::app::WorkerHealth;
+use ocb_app::gamepad::Control;
 use ocb_app::gating::Gate;
 use ocb_app::leds;
 use ocb_app::song::{self, EXAMPLES, Settings, Song};
+use ocb_app::ui::gamepad::{self, PadGeometry, TextHeights};
 use ocb_app::ui::layout::{is_compact, regions_with};
 use ocb_app::ui::main_screen::{self, MainOutput, SongView};
 use ocb_app::ui::roll::RollSong;
@@ -451,38 +453,120 @@ fn g39_tooltips_on_hover() {
     }
 }
 
+/// Every text on screen.
+fn screen_texts(h: &Harness<'_, Drawn>) -> Vec<String> {
+    common::texts(&common::shapes_flat(&h.output().shapes))
+        .into_iter()
+        .map(|(t, _, _)| t)
+        .collect()
+}
+
 /// AC 3 (no hover-only information): the tooltip shows while the button
-/// has the keyboard focus, with the pointer elsewhere.
+/// has the keyboard focus, with the pointer elsewhere: all four icons
+/// (a MIDI song, so Track is on), both compact sizes, ppp 1 and 2; the
+/// tooltip sits right under its button (4 pt gap), never over it.
 #[test]
 fn g39_tooltips_on_focus() {
     let m = midi();
+    let label = m.song.track_label().unwrap();
+    let bpm = song::bpm_for(m.song.base.tempo_bpm, 100);
+    let auto = song::transpose_text(m.song.fit.auto_shift);
+    for (w, hgt) in COMPACT {
+        for ppp in [1.0, 2.0] {
+            let mut h = screen(
+                w,
+                hgt,
+                ppp,
+                Setup {
+                    song: Some(m),
+                    collapsed: true,
+                    ..Setup::default()
+                },
+            );
+            h.input_mut()
+                .events
+                .push(Event::PointerMoved(pos2(600.0, 400.0)));
+            h.run();
+            assert!(tooltip(&h).is_none(), "no tooltip before");
+            for (name, want) in [
+                ("Open", "two.mid".to_owned()),
+                ("Track", format!("Track: {label}")),
+                ("Transpose", format!("Transpose: {auto} (auto)")),
+                ("Tempo", format!("Tempo: 100 % \u{b7} {bpm} BPM")),
+            ] {
+                h.get_by_role_and_label(Role::Button, name).focus();
+                h.run();
+                h.step();
+                let at = format!("{name} at {w} ppp {ppp}");
+                let (t, frame) = tooltip(&h).unwrap_or_else(|| panic!("{at}: no tooltip on focus"));
+                assert_eq!(t, want, "{at}");
+                let r = rect_of(&h, name);
+                assert!(
+                    frame.top() >= r.bottom() + 3.0 && frame.top() <= r.bottom() + 5.0,
+                    "{at}: {frame:?} under {r:?}"
+                );
+                assert!(
+                    frame.left() <= r.right() && frame.right() >= r.left(),
+                    "{at}: {frame:?} by {r:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Review 2026-11-29: a rail icon's focus tooltip does not hide the hover
+/// tooltips of other widgets (one tooltip per layer in egui): with Open
+/// focused, hovering Tempo (disabled), Listen and a compact gamepad button
+/// shows their tooltips too.
+#[test]
+fn g39_focus_tooltip_leaves_hover_tooltips() {
     let mut h = screen(
         1024.0,
         680.0,
         1.0,
         Setup {
-            song: Some(m),
             collapsed: true,
             ..Setup::default()
         },
     );
-    h.input_mut()
-        .events
-        .push(Event::PointerMoved(pos2(600.0, 400.0)));
+    no_delay(&h);
+    h.get_by_role_and_label(Role::Button, "Open").focus();
     h.run();
-    assert!(tooltip(&h).is_none(), "no tooltip before");
-    let bpm = song::bpm_for(m.song.base.tempo_bpm, 100);
-    for (name, want) in [
-        ("Open", "two.mid".to_owned()),
-        ("Tempo", format!("Tempo: 100 % \u{b7} {bpm} BPM")),
+    h.step();
+    assert!(screen_texts(&h).contains(&"No song loaded".to_owned()));
+    let region = regions_with(h.state().content, true).gamepad;
+    let lay = gamepad::compact_layout(region, TextHeights::measure(&h.ctx));
+    let a = PadGeometry::compact(lay.grid.min)
+        .control(Control::A)
+        .rect()
+        .center();
+    let gamepad = (a, Control::A.key_hint().to_owned());
+    for (p, want) in [
+        (
+            rect_of(&h, "Tempo").center(),
+            "Load a song first.".to_owned(),
+        ),
+        (
+            rect_of(&h, "Listen").center(),
+            "Load a song to enable Listen.".to_owned(),
+        ),
+        gamepad,
     ] {
-        h.get_by_role_and_label(Role::Button, name).focus();
-        h.run();
-        h.step();
-        let (t, frame) = tooltip(&h).unwrap_or_else(|| panic!("{name}: no tooltip on focus"));
-        assert_eq!(t, want);
-        let r = rect_of(&h, name);
-        assert!(frame.top() >= r.top() - 1.0, "{name}: {frame:?} by {r:?}");
+        h.input_mut().events.push(Event::PointerMoved(p));
+        let mut shown = false;
+        for _ in 0..12 {
+            h.step();
+            if screen_texts(&h).contains(&want) {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "{want:?} hidden by the focus tooltip");
+        assert!(
+            h.get_by_role_and_label(Role::Button, "Open").is_focused(),
+            "{want}"
+        );
+        assert!(screen_texts(&h).contains(&"No song loaded".to_owned()));
     }
 }
 
@@ -515,13 +599,32 @@ fn g39_disabled_states() {
             Some("Load a song first."),
             "{name}"
         );
-        // Drawn at 45 %: not the plain muted colour.
+        // Drawn at 45 % as one solid colour (text-muted c4a676 blended
+        // over panel 1c150f), so overlapping parts do not stack darker.
         let s = shapes_in(&h, node.rect());
-        assert!(
-            !s.iter().any(|x| common::uses(x, theme::TEXT_MUTED)),
-            "{name}"
-        );
         assert!(!s.is_empty(), "{name}: drawn");
+        let blend = |p: u8, t: u8| (f32::from(p) + (f32::from(t) - f32::from(p)) * 0.45).round();
+        let want = [blend(0x1c, 0xc4), blend(0x15, 0xa6), blend(0x0f, 0x76)];
+        for x in &s {
+            let fill = match x {
+                Shape::Path(p) => p.fill,
+                Shape::Rect(r) => r.fill,
+                Shape::Circle(c) => c.fill,
+                _ => egui::Color32::TRANSPARENT,
+            };
+            let colors: Vec<_> = [Some(fill), common::stroke_color(x)]
+                .into_iter()
+                .flatten()
+                .filter(|c| *c != egui::Color32::TRANSPARENT)
+                .collect();
+            assert!(!colors.is_empty(), "{name}: {x:?}");
+            for c in colors {
+                assert_eq!(c.a(), 255, "{name}: opaque, not stacked alpha");
+                for (got, want) in [c.r(), c.g(), c.b()].into_iter().zip(want) {
+                    assert!((f32::from(got) - want).abs() <= 1.0, "{name}: {c:?}");
+                }
+            }
+        }
     }
     let c = rect_of(&h, "Tempo").center();
     let (t, _) = hover(&mut h, c).expect("a disabled tooltip");
@@ -700,4 +803,24 @@ fn g39_focus_targets() {
     h.get_by_role_and_label(Role::Button, "Auto").focus();
     h.run();
     assert!(h.state().out.song_panel.focus_inside);
+}
+
+/// Review 2026-11-29: the Track tooltip never ends empty: a MIDI song with
+/// no chosen track says "Track: none".
+#[test]
+fn g39_track_tooltip_never_empty() {
+    let mut s = midi().song.clone();
+    let view = |s: &Song| {
+        song_rail::state(
+            RailItem::Track,
+            &song_rail::RailView {
+                song: Some(s),
+                ..song_rail::RailView::default()
+            },
+        )
+    };
+    let label = s.track_label().unwrap();
+    assert_eq!(view(&s), (true, format!("Track: {label}")));
+    s.track = None;
+    assert_eq!(view(&s), (true, "Track: none".to_owned()));
 }
