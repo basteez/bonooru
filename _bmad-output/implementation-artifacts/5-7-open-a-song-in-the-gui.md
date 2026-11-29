@@ -281,6 +281,7 @@ Red proofs (E4-A3), one mutation each, the named test failing, then restored (sc
 | R5 | sweep: an overlap with a later note missed | `c37_polyphony` |
 | J1 | re-run after the wake test's fix | `c37_jobs_run_in_order_and_wake` |
 | F1 | the `stop requested` line's text changed (`command=queuedx`): G.20 order-free assertions still catch it | `g20_esc_in_the_firmware_arrival_frame`, `g20_esc_with_dialog_open` (and two more G.20 tests) |
+| F2 | `gamepad::hat` maps right to left: the H.36 dry run's step 7, now counted from before the step, still fails | `g25_h36_dry_run` |
 
 Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by polling frames (20 s bound, `yield_now`, no sleep), `max_steps` 10 000; the three runs in a row were green.
 
@@ -310,4 +311,5 @@ Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by po
 - 2026-11-28: implemented (Tasks 1–7); manual check H.37 pending (Task 8).
 - 2026-11-28: code review handled (4 medium and 9 low fixed or dismissed with reasons; the macOS All files filter goes to the owner).
 - 2026-11-29: CI flake fixed: G.20 no longer assumes the app's `stop requested` line is written before the worker's (two threads, either order per the README; seen on ubuntu-24.04 for `640e056`); red proof F1.
+- 2026-11-29: CI flake fixed: the H.36 dry run's step 7 took its count after the hat states it had sent, which could still be on their way (seen on macos-latest for `b9f2be2`); one count from before the step; red proof F2.
 - 2026-11-29: H.37 PASS on macOS and in the Linux VM; owner decision: macOS keeps only the `.mid`/`.midi`/`.txt` filter. Status done.

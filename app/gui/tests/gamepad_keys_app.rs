@@ -1784,7 +1784,9 @@ fn g25_h36_dry_run() {
         vec![0x0004, 0x000c, 0x0004, 0x0000],
         "{l:?}"
     );
-    // Step 7: Enter; W + ArrowUp; ArrowLeft + D; Enter.
+    // Step 7: Enter; W + ArrowUp; ArrowLeft + D; Enter. One count from
+    // before the step: the hat states may still be on their way when the
+    // last Enter is tapped (CI flake 2026-11-29, Story 5.7).
     let n = r.direct().len();
     r.tap_key(Key::Enter);
     r.settle(n + 2);
@@ -1799,9 +1801,9 @@ fn g25_h36_dry_run() {
         r.key_up(second);
         r.frame(FRAME_US * 6);
     }
-    let n = r.direct().len();
+    r.settle(n + 8);
     r.tap_key(Key::Enter);
-    r.settle(n + 2);
+    r.settle(n + 10);
     let l = print(
         &r,
         &mut seen,
