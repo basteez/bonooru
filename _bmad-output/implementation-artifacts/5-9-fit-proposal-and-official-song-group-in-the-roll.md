@@ -4,7 +4,7 @@ baseline_commit: d6873f5
 
 # Story 5.9: Fit proposal and official-song group in the Roll
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -205,7 +205,7 @@ The G.32 harness tests are pure UI, with no threads. G.31 and G.29 keep their bo
 - [x] Task 5: the extended summary; the G.31b ghost case and the release measurement
 - [x] Task 6: OQ-14 per D1 (docs only, or the two buttons with their tests)
 - [x] Task 7: docs (test plan C.39/G.32/H.39, EXPERIENCE, DESIGN draft line, README), red proofs, green, push, CI
-- [ ] Task 8: manual check with the owner (macOS), recorded as H.39
+- [x] Task 8: manual check with the owner (macOS), recorded as H.39
 
 ### Review Findings (2026-11-29)
 
@@ -404,3 +404,4 @@ Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 - 2026-11-29: story created; OQ-14 resolved by the owner: Play accepts the proposal, no buttons.
 - 2026-11-29: implemented (Tasks 1–7); manual check H.39 pending (Task 8).
 - 2026-11-29: code review handled (4 medium fixed, low items fixed, kept as decisions or dismissed with reasons).
+- 2026-11-29: H.39 PASS on macOS. Status done.
