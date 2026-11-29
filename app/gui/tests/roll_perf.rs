@@ -117,16 +117,28 @@ fn g31b_counted_draws() {
     };
     h.run();
     let out = h.state().note_view.roll.unwrap();
-    let span = roll::span_us(700.0, 50.0);
+    // The lane area as the Roll laid it out (review 2026-11-29).
+    let content = h.ctx.content_rect().shrink(8.0);
+    let card = ocb_app::ui::layout::regions(content).note_card;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(
+            card.left(),
+            ocb_app::ui::note_view::header_rect(card).bottom(),
+        ),
+        card.max,
+    );
+    let lanes = roll::layout(body, 19).lanes;
+    let t0 = out.view.start_us;
+    let t1 = t0 + roll::span_us(lanes.width(), out.view.px_per_s);
     let drawn = out.drawn;
     assert!(drawn > 0 && drawn < NOTES / 4, "{drawn}");
-    let overlapping =
+    let visible =
         s.1.bars
             .bars
             .iter()
-            .filter(|b| b.end_us >= out.view.start_us && b.start_us <= out.view.start_us + 2 * span)
+            .filter(|b| b.end_us >= t0 && b.start_us <= t1)
             .count();
-    assert!(drawn <= overlapping, "{drawn} > {overlapping}");
+    assert_eq!(drawn, visible, "drawn = the bars overlapping the window");
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {

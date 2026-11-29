@@ -75,15 +75,12 @@ pub mod heights {
 }
 
 /// The header's time: "<cursor> / <duration>" ("0:00 / 0:00" with no
-/// song; Story 5.8: the cursor is the shared cursor).
+/// song). Story 5.8: the cursor is the shared cursor, the duration the
+/// Roll's (the timeline's end or the last note's, whichever is later).
 #[must_use]
-pub fn time_text(song: Option<&Song>, cursor_us: u64) -> String {
-    match song {
-        Some(s) => format!(
-            "{} / {}",
-            song::clock(cursor_us.min(s.duration_us())),
-            song::clock(s.duration_us())
-        ),
+pub fn time_text(duration_us: Option<u64>, cursor_us: u64) -> String {
+    match duration_us {
+        Some(d) => format!("{} / {}", song::clock(cursor_us.min(d)), song::clock(d)),
         None => "0:00 / 0:00".to_owned(),
     }
 }
@@ -153,7 +150,11 @@ pub fn banner_rect(card: Rect, text_h: f32) -> Rect {
 /// Draws the card's content over `card`.
 pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput {
     let mut out = NoteViewOutput::default();
-    header(ui, card, view.song, view.cursor_us);
+    let duration = view
+        .roll
+        .map(|r| r.duration_us)
+        .or(view.song.map(Song::duration_us));
+    header(ui, card, duration, view.cursor_us);
     match view.song {
         None => empty_state(ui, card, view.hovering, &mut out),
         Some(_) => {
@@ -180,7 +181,7 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
     out
 }
 
-fn header(ui: &mut Ui, card: Rect, song: Option<&Song>, cursor_us: u64) {
+fn header(ui: &mut Ui, card: Rect, duration_us: Option<u64>, cursor_us: u64) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let rect = header_rect(card);
@@ -220,7 +221,7 @@ fn header(ui: &mut Ui, card: Rect, song: Option<&Song>, cursor_us: u64) {
         );
         x += d;
     }
-    let text = time_text(song, cursor_us);
+    let text = time_text(duration_us, cursor_us);
     let w = paint::digits_size(&ctx, &theme::BODY_STRONG, &text)
         .x
         .ceil();

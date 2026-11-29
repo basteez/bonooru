@@ -45,6 +45,9 @@ fn c38_lane_height() {
         assert_eq!(roll::lane_height(area, 19, 21.0, 18.0), want, "{area}");
     }
     assert_eq!(roll::lane_count(profile().range), 19);
+    // Never panics on odd bounds or a NaN area (review 2026-11-29).
+    assert_eq!(roll::lane_height(f32::NAN, 19, 21.0, 18.0), 18.0);
+    assert_eq!(roll::lane_height(1000.0, 19, 18.0, 21.0), 21.0);
 }
 
 /// AC 5: the scroll stays within the overflow; none when the lanes fit.
@@ -182,6 +185,19 @@ fn c38_beat_ticks() {
         roll::beat_ticks(&late, 0, 2_000_000, 50.0),
         vec![0, 1_000_000, 2_000_000]
     );
+    // A tempo ramp (a mark every 100 ms, 5 pt at 50 pt/s): no tick closer
+    // than 6 pt to the one before (review 2026-11-29).
+    let ramp: Vec<TempoMark> = (0..40)
+        .map(|i| TempoMark {
+            at_us: i * 100_000,
+            bpm: 100 + i as u32,
+        })
+        .collect();
+    let ticks = roll::beat_ticks(&ramp, 0, 4_000_000, 50.0);
+    assert!(ticks.len() > 5);
+    for w in ticks.windows(2) {
+        assert!((w[1] - w[0]) as f64 / 1e6 * 50.0 >= 6.0, "{w:?}");
+    }
     // A zero tempo draws nothing and does not loop.
     assert!(roll::beat_ticks(&[TempoMark { at_us: 0, bpm: 0 }], 0, 9, 50.0).is_empty());
 }
@@ -342,6 +358,22 @@ fn c38_bars_of_an_example() {
         b.longest_us,
         b.bars.iter().map(|x| x.end_us - x.start_us).max().unwrap()
     );
+}
+
+/// AC 3, 4 (review 2026-11-29): the Roll's length is the later of the
+/// timeline's end and the last bar's, so notes the compile drops stay
+/// reachable.
+#[test]
+fn c38_roll_length() {
+    let p = profile();
+    let mut s = song::example(&EXAMPLES[0], &p);
+    let full = roll::RollSong::new(&s, &p);
+    assert!(full.duration_us >= s.duration_us());
+    let last = full.bars.bars.iter().map(|b| b.end_us).max().unwrap();
+    s.compiled.timeline.events.clear();
+    assert_eq!(s.duration_us(), 0);
+    let cut = roll::RollSong::new(&s, &p);
+    assert_eq!(cut.duration_us, last);
 }
 
 /// AC 7: the Canvas name.

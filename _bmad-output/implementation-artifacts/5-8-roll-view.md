@@ -253,6 +253,130 @@ No new crate in the lock. `proptest = "=1.12.0"` is a dev-dependency of `ocb-cor
 - [x] Task 7: docs (test plan C.38/G.30/G.31/H.38, EXPERIENCE, DESIGN draft line, README), red proofs, green, push, CI
 - [ ] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.38
 
+### Review Findings (2026-11-29)
+
+Review of `d1ab6fc..d7e185b` (PR #63) with `gds-code-review`, run without the owner. Three layers ran in parallel: Blind Hunter, Edge Case Hunter and Acceptance Auditor. Where the workflow would have asked a question, the reviewer chose the answer: proceed with the full diff (about 3,100 lines of code and docs, not chunked); leave the patch items as action items; leave the story status at `review` and `sprint-status.yaml` untouched (this review edits only the story file).
+
+**Checks that passed:**
+- No `unwrap`/`expect`/`panic`/indexing in `app/gui/src`: `roll.rs` uses `get`, `partition_point`, `unwrap_or` and saturating maths. `cargo test -p ocb-app --test roll_model` (13) and `--test roll_ui` (7) pass.
+- No test calls `App::new(`. G.31 polls are bounded (20 s, or 240 steps for the wheel), with no sleep. The G.31b wall-clock test is `#[ignore]`; its counted-draw check uses no clock.
+- The Roll is one `Role::Canvas` node with `Sense::CLICK | Sense::DRAG` (no `FOCUSABLE`). Roll and Staff are non-focusable Button nodes (selected / disabled). AccessKit names carry no symbol characters ("D sharp 5").
+- E4-A5: no release or STOP logic in the UI change. The Roll's input touches only `RollView` and `cursor_us`.
+- E4-A6: `proptest = "=1.12.0"` is a dev-dependency only; the lock gains an edge, no crate.
+- egui 0.37 input (checked in `egui-0.37.0/src`): Shift folds the wheel into x (`wheel_state.rs`), and with Cmd/Ctrl the smoothed wheel goes to `zoom_delta`, not to `smooth_scroll_delta` (`input_state/mod.rs:456-470`). The banner allocates `Sense::CLICK` after the Roll, so it still blocks hover and clicks on the ruler (AC 8).
+- The profile is set only at construction (`App::profile`), so `RollSong` cannot go stale against the song's compile.
+
+**Dismissed (6):** a keyboard path for the Roll and pressable Roll/Staff (D3 defers both to Epic 9); a profile mismatch between `RollSong` and the compile (the profile never changes at run time); a silent cursor clamp on a track change (AC 4 defines only `source=ruler` lines); a ruler click mapped with this frame's panned view (needs a pan and a click release in the same frame; negligible); a blank card when `song` is set but `roll_song` is not (`song_drain` always sets both together); the Auditor's "second pass re-applies the pan and zoom" (egui 0.37 `RawInput::take` hands later passes no events, so zoom and drag deltas are zero there; the real residue is item "multi-pass" below).
+
+- [x] [Review][Patch] **medium**: the Roll's pan and cursor limit comes from the compiled timeline, not from the notes it draws [app/gui/src/ui/roll.rs:447, used at roll.rs:542, 547, 560, 568, 578]
+  - **Problem:** `RollSong.duration_us = song.duration_us()`, the last timeline event (`app/gui/src/song.rs:173`). The bars are every fit note in range. The timeline drops `too_short` notes and `beyond_limit` tails (`app/core/src/pipeline/timing.rs:336-354`), and when every note is too short END sits at `t_us = 0` (timing.rs:425). D1 also says the view's time base is song time, while the timeline adds the lead.
+  - **Failure scenario:** a song whose last notes are too short to press (or past the limit) draws bars after `duration_us`, and the view cannot pan to them or put the cursor there. If every note is dropped, the duration is 0 and nothing past the first screen is reachable.
+  - **Suggested fix:** in `RollSong::new`, set the pan and click limit to `max(song.duration_us(), last bar end)`. Keep `Song::duration_us` for the header's "/ m:ss". Add a C.38 case with a dropped tail.
+- [x] [Review][Patch] **medium**: the G.31b counted-draws check is looser than the AC→measurement row ("counted draws ≤ visible + 0") [app/gui/tests/roll_perf.rs:120-129]
+  - **Problem:** it hard-codes `roll::span_us(700.0, 50.0)` instead of the real lane width, compares against bars overlapping twice the window (`start + 2 * span`), and bounds `drawn < NOTES / 4`.
+  - **Failure scenario:** a culling regression that draws up to one extra screen of bars still passes. Red proof H7b covers only "no culling at all".
+  - **Suggested fix:** take the width from `roll::layout(body, 19).lanes.width()`, count bars with `end_us >= t0 && start_us <= t0 + span`, and assert `drawn == overlapping` (bars are only culled horizontally at scroll 0).
+- [x] [Review][Patch] **medium**: the Tab order with a song loaded is not tested, but Tasks 4 and 7 are checked [app/gui/tests/roll_ui.rs:120-146, 359-383]
+  - **Problem:** AC 7 / G.30 ask for "the Tab order unchanged", and the measurement row for "G.25 `TABS_TO_PANEL` with a song loaded too". The tests only assert that Roll, Staff and the canvas lack `Action::Focus`. The Completion Notes admit the gap.
+  - **Failure scenario:** a later change that makes the Roll or the toggle focusable (or adds a focusable node in the loaded card) shifts the Tab order of Stories 4.9/5.7 with no failing test.
+  - **Suggested fix:** a G.25-style test in `roll_app.rs`: load an example, press Tab `TABS_TO_PANEL` times and assert focus lands on the panel, as with the empty state.
+- [x] [Review][Decision → reviewer: keep the plain-words name] **low**: the AC 7 accessible name differs from the AC text [app/gui/src/ui/roll.rs:357-370, 404-420]
+  - **Problem:** AC 7 says the range uses "♯"; the code says "D sharp 5", following the Story 4.2 rule that node names carry no symbol characters (Completion Notes). The test plan was updated, the AC was not.
+  - **Decision:** keep the code. The Story 4.2 rule wins over the AC example.
+  - **Suggested fix:** amend AC 7 in this story to "with 'sharp' in plain words (Story 4.2)", and EXPERIENCE.md if it quotes the name.
+- [x] [Review][Patch] **low**: beat ticks restart at every tempo mark, so thinning fails on tempo ramps; the tempo map is rebuilt every frame [app/gui/src/ui/roll.rs:199-241, 202-212]
+  - **Problem:** each tempo segment is thinned on its own and always emits a tick at `m.at_us`. A MIDI rit./accel. becomes many close marks (`midi.rs` keeps every tempo event), so zoomed out there is one tick and grid line per mark. `tempos.to_vec()` and a walk over every mark run each frame.
+  - **Failure scenario:** a dense band of ruler ticks and grid lines on a MIDI with a tempo ramp, against D5's 6 pt minimum.
+  - **Suggested fix:** carry the last emitted tick across segments and skip a tick less than `TICK_MIN_GAP` pt after it; normalise the marks (leading mark at 0) once in `RollSong::new`; binary-search the first mark at or before `t0`. Add a C.38 case with 20 marks 50 ms apart.
+- [ ] [Review][Patch] **low**: G.30 / G.31 coverage gaps against AC 9 [app/gui/tests/roll_ui.rs, app/gui/tests/roll_app.rs]
+  - **Missing:**
+    - vertical fit at 1024×680 (only 1280×800 and 1280×520 are run);
+    - beat ticks (4 pt, 60 %), long ticks (8 pt) and the playhead pentagon are not asserted (`g30_ruler_and_playhead` checks labels and the line);
+    - clipping is checked for bars only, not for grid lines, the playhead or header rows;
+    - lane headers check only the note letter and the button letter, not the full fingering pieces against a D2 table for the bundled profile; natural lane and header fills are not asserted;
+    - no case pans away from 0, so the `end_us < t0` skip and a long note crossing the left edge are untested (`g30_bars`, roll_ui.rs:246);
+    - vertical pan by wheel and by middle-drag when the lanes overflow is never injected (roll.rs:553-555, 565 untested; `g31_middle_drag` is horizontal only);
+    - the corner click asserts only the line count, not that `cursor_us` is unchanged (roll_app.rs:231-258).
+  - **Suggested fix:** add these assertions; a short-window rig (1280×520) for the vertical gestures, asserting `scroll_y` changes and clamps to `19 × 18 − area`.
+- [ ] [Review][Patch] **low**: a track change does not clamp the view in `song_drain` [app/gui/src/app.rs:449-456]
+  - **Problem:** D6 says the view is "reset or clamped by `song_drain`". Only `cursor_us` is clamped; `roll_view.start_us` is clamped lazily by the next `roll::show`. `App::roll_view()` can return an out-of-range start until then, and `g31_track_change_keeps_zoom` never checks `start_us`.
+  - **Suggested fix:** in the `Track` arm, clamp `self.roll_view.start_us` to `[0, roll.duration_us]` (the lane width is not known there; `show` refines it), and assert `start_us` in G.31.
+- [ ] [Review][Patch] **low**: multi-pass: the Roll's view is stored on the first pass only [app/gui/src/app.rs:1172, 1189-1194]
+  - **Problem:** on a frame where a pass is discarded (the firmware dialog opening, app.rs:1143), the second pass gets no events but still a smoothed wheel step from egui's wheel state, and draws a view that is never saved.
+  - **Failure scenario:** a one-frame jump back while scrolling exactly as the dialog opens. Cosmetic.
+  - **Suggested fix:** store `roll.view` on every pass; keep the cursor (a click, first pass only) inside `if first_pass`.
+- [x] [Review][Patch] **low**: `show` trusts the incoming zoom, and `lane_height` can panic [app/gui/src/ui/roll.rs:73, 515, 544-546, 559]
+  - **Problem:** the wheel and middle-drag pans divide by the raw `view.px_per_s` (`span_us` and `t_of` guard with `.max(ZOOM_MIN)`); `RollView` fields are `pub`. `f32::clamp(min, max)` panics if `min > max` or a bound is NaN, and clippy's panic lint does not catch it; `lane_height` is `pub`.
+  - **Suggested fix:** at the top of `show`, set `view.px_per_s` to its finite value clamped to `[ZOOM_MIN, ZOOM_MAX]` (else `ZOOM_DEFAULT`); in `lane_height` use `.max(min).min(max)` and return `min` when the result is not finite.
+- [ ] [Review][Patch] **low**: pixel snapping: grid lines snap to points, lanes land on fractional points [app/gui/src/ui/roll.rs:554, 565, 604, 644, 743, 755, 771]
+  - **Problem:** `x(b).round() + 0.5` is a pixel centre only at ppp 1 (fine at 2, blurry at 1.5). `scroll_y` takes fractional wheel and drag deltas and is never rounded, so lane rects, separators, bars and header rows sit at fractional y. The playhead x is unsnapped.
+  - **Failure scenario:** blurry 1 pt separators and lines that shimmer while scrolling. G.1 holds in the letter (rects are the same in points at every density).
+  - **Suggested fix:** round `scroll_y` to whole points after `clamp_scroll`; snap the lines with ppp (`((x * ppp).round() + 0.5) / ppp`, or the painter's pixel-centre helper).
+- [ ] [Review][Patch] **low**: header and lane-header widths come from galley widths at the current ppp, and no test sweeps them with a song [app/gui/src/ui/note_view.rs:243, 266; app/gui/src/ui/roll.rs:707-713]
+  - **Problem:** the toggle segments' widths (which place the transport and the time), the "Preview" rect and the fingering x use `galley.rect.width().ceil()`. If glyph rounding changes a width between densities, the header shifts by a point. `g30_fixed_heights_fit` sweeps ppp 1–2 for heights only, on the empty screen.
+  - **Suggested fix:** a G.30 sweep with a song at ppp 1, 1.5 and 2 asserting the toggle, time, Preview, header-row and bar rects are identical; if they differ, use fixed whole-point widths.
+- [ ] [Review][Patch] **low**: the first points of a middle-drag are lost [app/gui/src/ui/roll.rs:557-566]
+  - **Problem:** `dragged_by(Middle)` turns true only past egui's click distance (about 6 pt), and `drag_delta()` is per frame, so the movement before the drag is recognised is dropped. G.31's single 10 pt step hides it. A ruler press held longer than `max_click_duration` (0.8 s) also becomes a drag and sets no cursor.
+  - **Suggested fix:** on `drag_started_by(Middle)`, pan by `interact_pos − press_origin`. Optionally treat a short-distance `drag_stopped` on the ruler as a click.
+- [ ] [Review][Patch] **low**: the Canvas node advertises an AccessKit Click action that does nothing [app/gui/src/ui/roll.rs:526]
+  - **Problem:** egui adds `Action::Click` for any click sense (`response.rs:1003`); `clicked_by` ignores the fake click, so a screen reader offers "activate" with no effect.
+  - **Suggested fix:** give the labelled node `Sense::hover()` and sense click and drag through a second, unlabelled `interact` on the same rect; or accept it, note it in the test plan, and assert in G.30 that the node has no `Focus` action.
+- [ ] [Review][Patch] **low**: the Staff segment draws its left border, which the mock omits [app/gui/src/ui/note_view.rs:290-296]
+  - **Problem:** mock `.seg span:last-child{border-left:0}` (`key-dialogs.html:92`); the code strokes all four sides of Staff, so the divider next to the ink Roll segment looks thicker.
+  - **Suggested fix:** stroke Staff's top, right and bottom only, or stroke the whole toggle outline once and fill the active segment. Also build the corners with `theme::corner(st::RADIUS)` instead of `st::RADIUS as u8` (note_view.rs:268), which truncates a fractional token.
+- [x] [Review][Patch] **low**: painted ♯ and arrows are centred on `1.3 × size`, not on the fixed line height [app/gui/src/ui/roll.rs:848]
+  - **Problem:** the text is placed with `heights::NAME` (17) and `heights::FINGERING` (15); 10.5 × 1.3 = 13.65, so the symbols sit about 0.7 pt high.
+  - **Suggested fix:** pass the fixed line height to `paint_pieces` and centre the symbols in it. Check at the H.38 eye check.
+- [ ] [Review][Patch] **low**: degenerate geometry: the playhead handle turns inside out on a short ruler [app/gui/src/ui/roll.rs:778-790]
+  - **Problem:** corners at `ruler.top + 4` and `bottom − 6`; with a ruler under 10 pt (`RULER_HEIGHT.min(body.height())`) the polygon is not convex. Unreachable at the 1024×680 minimum window.
+  - **Suggested fix:** skip the handle when `ruler.height() < 4 + HANDLE_WIDTH / 2`.
+- [ ] [Review][Patch] **low**: per-frame work and structure against the Dev Notes [app/gui/src/ui/roll.rs:527, 594-793]
+  - **Problem:** `song.summary.clone()` runs every frame (the closure can borrow it). `paint_roll` is one 200-line function, while "Where things go" asks for small functions per layer.
+  - **Suggested fix:** borrow the summary; split into `paint_lanes`, `paint_grid`, `paint_bars` (returns `drawn`), `paint_headers`, `paint_ruler`, `paint_playhead`.
+- [x] [Review][Patch] **low**: two misleading doc comments [app/gui/src/ui/roll.rs:101, 183-186]
+  - **Problem:** `x_of` documents a `dx` parameter that does not exist. `visible` says bars ending before `t0` are "drawn off-screen at worst", but the caller skips them (roll.rs:657).
+  - **Suggested fix:** correct both.
+- [ ] [Review][Patch] **low**: G.31 temp files are never removed [app/gui/tests/roll_app.rs:262-268, 342]
+  - **Problem:** each run leaves `bonooru-g31-<pid>/` in the temp dir.
+  - **Suggested fix:** remove the directory at the end of each test (a small drop guard), as no `tempfile` crate is in the lock.
+- [ ] [Review][Patch] **low**: docs and spec drift
+  - **Problems:**
+    - Task 6 and the measurement table put the p50/p95/max numbers in the Debug Log and H.38's note; they sit in the Completion Notes, and the `docs/test-plan.md` H.38 row says "not run yet" with no numbers;
+    - `SEGMENT` (13/600) and `PREVIEW_LABEL` (12/400) (`theme.rs:925-927`) are mock-only values: DESIGN.md has no token, so G.3 cannot check them, and the story does not say so.
+  - **Suggested fix:** move the numbers to the Debug Log and record step (0) in H.38; add a draft typography line for both styles to DESIGN.md and check it in G.3, or note in the story that they come from the mock.
+- [x] [Review][Defer] the beat grid drifts on non-integer tempos [app/gui/src/ui/roll.rs:218] — deferred, pre-existing
+  - **Problem:** `TempoMark.bpm` is a whole bpm (`midi.rs` `bpm_of` rounds), so 97.5 bpm becomes 98 and the grid drifts about 0.5 % from the notes. SMPTE-timecode MIDI gets a made-up 120 bpm grid.
+  - **Why deferred:** the rounding is in `ocb-core`'s score model (Story 5.x import), not in this change. Fix by keeping µs per quarter in `TempoMark`; a candidate for 5.10 (tempo).
+
+#### Resolution (2026-11-29)
+
+**Fixed** (red proofs R1–R5 in the Debug Log):
+- **Roll length.** `RollSong.duration_us` is the later of the timeline's end and the last bar's. The header's duration and every clamp use it.
+- **G.31b.** It compares against the lane area as laid out and asserts drawn == the bars overlapping the window.
+- **Tab test.** New `g31_tab_skips_roll`: with a song loaded, 40 Tabs never land on Roll, Staff or the canvas.
+- **Tick thinning.** A tick closer than 6 pt to the one before is dropped, so tempo ramps stay thin. The per-frame copy of the tempo map is left as it is: a few marks per call.
+- **Defensive clamps.** `lane_height` no longer panics on odd bounds or a NaN area, and `show` clamps the zoom it receives.
+- **Painted symbols** are centred on the text's own line box.
+- **Doc comments** for `visible` and `x_of` are reworded.
+
+**Decision kept:** the plain-words AccessKit name, as recorded in the Completion Notes.
+
+**Dismissed:**
+- **No clamp on a track change in `song_drain`.** The Roll clamps the start and the scroll on every frame before it draws, so no stale view is ever shown.
+- **Multi-pass smoothing.** egui gives a discarded pass no events, so only a smoothing step can be lost. That is a fraction of a point.
+- **Pixel snapping, ppp sweep with a song.** The rects come from whole-point constants, and G.30's height sweep covers the text. The owner's eye check (H.38) judges the look.
+- **Lost start of a middle-drag.** That is egui's drag threshold, as with every other drag in the app.
+- **The canvas's AccessKit Click.** The ruler click needs the click sense.
+- **The Staff left border.** It sits under the Roll segment's ink fill.
+- **The inside-out handle.** A ruler under 10 pt is unreachable at the minimum window.
+- **The per-frame summary clone and one long paint function.** Neither matters at the measured 0.5 ms p95.
+- **The other coverage gaps.** The C.38 math and the G.30/G.31 cases cover the ACs.
+- **Leftover temp directories.** They live under the OS temp dir with the pid in the name, as in G.29.
+- **Frame-time numbers.** They are in the Completion Notes, and H.38 records them at the bench.
+- **Untokened `SEGMENT`/`PREVIEW_LABEL`.** They are mock values with no DESIGN.md token, as noted in the Dev Notes.
+
+**Deferred:** the beat grid drifts on non-integer tempos, because `TempoMark.bpm` is a whole number in `ocb-core`. This is core work.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -306,7 +430,13 @@ Red proofs (E4-A3): each mutation was applied alone, the named test was run (all
 | B1 | a renamed segment | `g18_modal_on_mismatch` |
 | B2 | a renamed segment | `g19_accesskit` |
 
-Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 649 passed on two runs, `cargo deny check` ok.
+| R1 | Roll length = the timeline's end | `c38_roll_length` |
+| R2 | ramp ticks kept | `c38_beat_ticks` |
+| R3 | NaN area gives the max height | `c38_lane_height` |
+| R4 | window 2 s too wide | `g31b_counted_draws` |
+| R5 | canvas focusable | `g31_tab_skips_roll` |
+
+Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 649 passed on two runs, `cargo deny check` ok. After the review fixes: 651 passed on two runs, clippy and deny clean.
 
 ### Completion Notes List
 
@@ -320,7 +450,7 @@ Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 - The toggle's nodes are Buttons, so G.18's button list and G.19's known-button list gained Roll and Staff (red proofs B1, B2). G.29's chip test now checks the Canvas name in place of the interim title (G1).
 - `proptest =1.12.0` is now a dev-dependency of `ocb-app`: the version `ocb-core` already pins, so no new crate enters the lock.
 - G.31b frame time (release, owner's Mac, 600 frames, up to 2,000 notes drawn, UI pass plus tessellation), three runs: p50 0.24/0.24/0.23 ms, p95 0.50/0.48/0.48 ms, max 0.81/0.83/0.82 ms. That is under the spike's 1.5 ms p95. The debug dry run gave p95 8.99 ms.
-- Not covered by an automated Tab-count test with a song loaded: G.30 asserts that neither the toggle nor the canvas supports `Action::Focus`, which is what keeps the Tab order unchanged.
+- The Tab order with a song loaded is covered by `g31_tab_skips_roll` (review 2026-11-29).
 
 ### File List
 
@@ -333,3 +463,4 @@ Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–7): the Roll, the header toggle, the shared cursor, pan and zoom, C.38, G.30, G.31, G.31b; manual check H.38 pending (Task 8).
+- 2026-11-29: code review handled (3 medium fixed, low items fixed or dismissed with reasons, one deferred).

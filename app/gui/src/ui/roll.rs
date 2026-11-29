@@ -70,7 +70,9 @@ pub fn lane_count(range: Range) -> usize {
 #[must_use]
 pub fn lane_height(area_h: f32, lanes: usize, max: f32, min: f32) -> f32 {
     let n = lanes.max(1) as f32;
-    (area_h / n).floor().clamp(min, max)
+    let (lo, hi) = (min.min(max), max.max(min));
+    let h = (area_h / n).floor();
+    if h.is_nan() { lo } else { h.max(lo).min(hi) }
 }
 
 /// The vertical scroll clamped to the lanes' overflow (AC 5).
@@ -98,7 +100,7 @@ pub fn clamp_start(start_us: f64, duration_us: u64, span_us: u64) -> u64 {
     to_us(start_us).min(max)
 }
 
-/// x of `t_us`, `dx` points right of the lane area's left edge.
+/// The x of `t_us`, in points from the lane area's left edge.
 #[must_use]
 pub fn x_of(t_us: u64, view: &RollView) -> f32 {
     let dt = t_us as f64 - view.start_us as f64;
@@ -180,10 +182,10 @@ pub fn bars(song: &Song, range: Range) -> Bars {
     Bars { bars, longest_us }
 }
 
-/// The bars that overlap `[t0, t1]` (AC 6): two binary searches on start,
-/// the left one widened by the longest note, then the few in that window
-/// that end before `t0` are skipped by the caller's clip (they are drawn
-/// off-screen at worst). Returns the index range into `bars.bars`.
+/// The candidate bars for `[t0, t1]` (AC 6): two binary searches on start,
+/// the left one widened by the longest note, so every bar that overlaps
+/// the window is inside the returned index range; the few in it that end
+/// before `t0` are skipped by the caller.
 #[must_use]
 pub fn visible(bars: &Bars, t0: u64, t1: u64) -> Span<usize> {
     let lo_start = t0.saturating_sub(bars.longest_us);
@@ -194,7 +196,9 @@ pub fn visible(bars: &Bars, t0: u64, t1: u64) -> Span<usize> {
 
 /// The beat ticks in `[t0, t1]` (AC 2, D5): one per quarter note of the
 /// tempo map, every 2nd, 4th, … beat when beats are closer than
-/// [`TICK_MIN_GAP`] points. A tempo change restarts the grid at its mark.
+/// [`TICK_MIN_GAP`] points. A tempo change restarts the grid at its mark;
+/// a tick closer than [`TICK_MIN_GAP`] to the one before it is dropped, so
+/// a MIDI tempo ramp (many marks) does not draw a band (review 2026-11-29).
 #[must_use]
 pub fn beat_ticks(tempos: &[TempoMark], t0: u64, t1: u64, px_per_s: f32) -> Vec<u64> {
     let mut out = Vec::new();
@@ -230,7 +234,12 @@ pub fn beat_ticks(tempos: &[TempoMark], t0: u64, t1: u64, px_per_s: f32) -> Vec<
         let n0 = (from - m.at_us).div_ceil(step);
         let mut t = m.at_us.saturating_add(n0.saturating_mul(step));
         while t <= t1 && t < end {
-            out.push(t);
+            let gap = out.last().map_or(f64::INFINITY, |&l: &u64| {
+                (t - l) as f64 / US_PER_S * f64::from(px_per_s)
+            });
+            if gap >= f64::from(TICK_MIN_GAP) {
+                out.push(t);
+            }
             t = match t.checked_add(step) {
                 Some(v) => v,
                 None => break,
@@ -438,13 +447,17 @@ impl RollSong {
     pub fn new(song: &Song, profile: &Profile) -> Self {
         let bars = bars(song, profile.range);
         let summary = summary(&bars);
+        let bars_end = bars.bars.iter().map(|b| b.end_us).max().unwrap_or(0);
         Self {
             fingerings: lane_fingerings(&song.compiled, profile),
             summary,
             bars,
             range: profile.range,
             tempos: song.score.tempos.clone(),
-            duration_us: song.duration_us(),
+            // The longer of the timeline and the last bar: notes the
+            // compile drops (too short, past the limit) stay reachable
+            // (review 2026-11-29).
+            duration_us: song.duration_us().max(bars_end),
         }
     }
 }
@@ -522,6 +535,10 @@ pub fn show(
     let n = lane_count(song.range);
     let lay = layout(body, n);
     let mut view = view;
+    if !view.px_per_s.is_finite() {
+        view.px_per_s = ZOOM_DEFAULT;
+    }
+    view.px_per_s = view.px_per_s.clamp(ZOOM_MIN, ZOOM_MAX);
     // Not focusable (D3): the click and drag senses only.
     let resp = ui.allocate_rect(body, Sense::CLICK | Sense::DRAG);
     let summary = song.summary.clone();
@@ -845,7 +862,9 @@ fn paint_pieces(
                     Piece::Down => Symbol::ArrowDown,
                     _ => Symbol::ArrowUp,
                 };
-                let top = pos.y + (style.size * 1.3 - s.y) / 2.0;
+                // Centred on the text's own line box, as the galleys sit.
+                let line = paint::layout_line(&ctx, style, "0", color).rect.height();
+                let top = pos.y + (line - s.y) / 2.0;
                 symbols::paint_symbol(
                     painter,
                     Rect::from_min_size(pos2(x + 0.5, top), s),

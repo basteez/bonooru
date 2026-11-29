@@ -20,7 +20,7 @@ use egui::{
     Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, pos2, vec2,
 };
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ocb_app::app::{App, Mode};
 use ocb_app::song::EXAMPLES;
 use ocb_app::ui::layout::regions;
@@ -374,4 +374,32 @@ fn g31_track_change_keeps_zoom() {
         "the cursor ({before}) must lie past the short row ({dur})"
     );
     assert_eq!(r.h.state().cursor_us(), dur);
+}
+
+/// AC 7, D3 (review 2026-11-29): with a song loaded, Tab never lands on the
+/// Roll / Staff toggle or the Roll's canvas.
+#[test]
+fn g31_tab_skips_roll() {
+    let mut r = rig();
+    r.load_example(1);
+    let summary =
+        r.h.get_by_role(egui::accesskit::Role::Canvas)
+            .accesskit_node()
+            .label()
+            .unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        r.h.key_press(egui::Key::Tab);
+        r.h.step();
+        if let Some(n) = r.h.query_by(|n| n.is_focused()) {
+            seen.push(n.accesskit_node().label().unwrap_or_default());
+        }
+    }
+    assert!(!seen.is_empty(), "Tab focused nothing");
+    for l in &seen {
+        assert!(
+            l != note_view::ROLL && l != note_view::STAFF && *l != summary,
+            "Tab reached {l:?}; seen {seen:?}"
+        );
+    }
 }
