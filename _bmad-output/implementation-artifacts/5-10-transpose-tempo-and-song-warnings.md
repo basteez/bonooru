@@ -118,11 +118,11 @@ Source:
 ### Decisions
 
 - **D1 Where the work happens.** `Song` gains `settings: Settings { transpose: Option<i8>, tempo_pct: u16 }` (default `None`, 100) and `Song::with_settings(&self, settings, profile) -> Song`. That function rebuilds from the stored unscaled `score`: it scales the times (D3), runs mono, then fit with `manual = settings.transpose`, then compile. `with_track` keeps the song's settings. The pure parts (scaling, texts, BPM math, edits) live in `ocb_app::song` and are covered by C.40. Nothing new goes into `ocb-core`: the scaling is plain integer math on `Score`. If a helper is cleaner in core, it must keep the purity gate (C.4).
-- **D2 Recompiles go through the loader.** A new `Job::Settings { song, settings }` uses the same thread and the same stale check as `Job::Track` (it carries `song_generation`, and a stale result is logged `stale=1` and dropped). Compiling a long MIDI file can take milliseconds, and keeping it off the UI thread keeps results in order with track changes. The UI applies the new settings to its own copy for display (the chip and the buttons) only when the result arrives. This avoids flicker between pending states, at the cost of one frame of lag.
+- **D2 Recompiles go through the loader.** A new `Job::Settings { song, settings }` uses the same thread and the same stale check as `Job::Track` (it carries `song_generation`, and a stale result is logged `stale=1` and dropped). Compiling a long MIDI file can take milliseconds, and keeping it off the UI thread keeps results in order with track changes. **Amended in review (2026-11-29):** the controls (value, chip, buttons, %, BPM) show the settings asked for (`App.target_settings`) at once, so quick clicks build on each other. The results (fit summary, too-short state, Roll) come from the last compile and follow when it arrives, a few ms later. A Settings job is built on the MIDI row last asked for (`App.target_track`).
 - **D3 Tempo scaling.** Every note's `start_us` and `duration_us` becomes `round(t × 100 / pct)`, computed in `u128` and saturating. Every `TempoMark.at_us` scales the same way, and each mark's bpm becomes `round(bpm × pct / 100)`, at least 1. `Score::tempo_bpm` scales the same way. The BPM field's base is the unscaled `tempo_bpm`. The roll's beat grid then follows the scaled map automatically.
 - **D4 Reset placement.** UX-DR17 lists Reset, but the mock has no Reset. It goes right after **+** as a stepper-button that reads "Reset" and is disabled at 100 %. The BPM group stays right-aligned. This is recorded as a draft in DESIGN.md.
 - **D5 What "active" means.** Only Auto has an active state: it is on while the transpose is automatic. ±N apply once and never latch (DESIGN.md: "the active one is amber with glow"; the mock shows Auto on).
-- **D6 The BPM field.** It is a single-line `TextEdit` holding digits only, with at most 3 characters. The draft text lives in `App` while the field has focus. Enter or losing focus commits it. Esc is STOP everywhere (Story 4.7) and is not used to cancel. An invalid draft reverts on commit. A commit that maps to the current % is not an edit and writes no line.
+- **D6 The BPM field.** It is a single-line `TextEdit` holding digits only, with at most 4 characters (3 before the review). The draft text lives in `App` while the field has focus. Enter or losing focus commits it, once, and only when it differs from the BPM shown (review). Esc is STOP everywhere (Story 4.7) and is not used to cancel; it does not commit. An empty, 0 or invalid draft reverts on commit. A commit that maps to the current % is not an edit and writes no line.
 - **D7 The re-pressed count** is `report.repressed` deduplicated (a note can be re-pressed more than once). The too-short count is `report.too_short.len()`.
 
 ### Where things go
@@ -225,6 +225,116 @@ No new dependency.
 - [x] Task 6: docs (test plan C.40/G.33/G.34/H.40, EXPERIENCE, DESIGN draft line, README), red proofs, green, push, CI
 - [ ] Task 7: manual check with the owner (macOS), recorded as H.40
 
+### Review Findings (2026-11-29)
+
+Review of `0c4bb23..f8427b9` (PR #65) with `gds-code-review`, run without the owner. Three layers ran in parallel: Blind Hunter, Edge Case Hunter and Acceptance Auditor. Their lists overlap a lot. After removing duplicates there are 17 patch items, 2 decisions and 8 dismissals. Where the workflow would have asked a question, the reviewer chose the answer:
+- proceed with the full diff (not chunked);
+- resolve the two decision items as written below;
+- leave the patch items as action items;
+- leave the story status at `review`, and leave `sprint-status.yaml` and `deferred-work.md` untouched (there are no defer items).
+
+**Checks that passed:**
+- **Tokens and copy:** the theme values, the U+2212 minus, the Reset placement, the BPM clamps and revert, and the AccessKit names (U+2212 passes `symbols::has_glyph`).
+- **Song lifecycle:** the stale line, the reset on Opened, C.40, the test-plan rows; Task 7 is still unchecked.
+- **Library code rules:** no `unwrap`/`expect`/`panic`/indexing, fixed line heights, no raw filled paths, no blocking calls in `app/gui/src`.
+- **Test rules:** the tests are bounded, and none calls `App::new(`.
+- **E4-A5:** Esc stays STOP from the field. Typing cannot press pad keys, because pad keys need the gamepad panel's focus.
+
+**Dismissed (8):**
+- **A panicking Settings job shows the "can't be read" banner, and the target keeps the failed value.** A Track job behaves the same since 5.7. The job recompiles a song that already compiled, with settings inside their ranges, so only a bug can reach this, and no test can provoke it.
+- **The controls have no height limit.** At the minimum window (1024×680) the song panel is 548 pt high. The tallest content is about 494 pt, counting a MIDI picker, a three-line summary, a two-line warning, and both red lines with the footer hint.
+- **The BPM draft is dropped on a frame where the panel is not drawn.** The field cannot keep the focus without the panel, so the draft reverts. That is the documented rule for an entry that is not committed.
+- **`with_settings` copies only title, rows, track and import.** Every other `Song` field is rebuilt from `base` by `build_with`.
+- **Chip padding, baseline, the 12 pt and 6 pt gaps, and the too-short line's position are not asserted.** H.40 step 1 checks them by eye against the mock. G.33 covers the label gaps, the value, the buttons and the summary.
+- **No Tab-order test with a song.** The code draws the picker and then the controls in reading order. G.25 and G.26 stay green.
+- **G.34 does not check the chip and value after Auto.** G.34 checks the song's settings and shift, and G.33 checks the chip.
+- **Leading zeros are rewritten while typing** ("07" shows "7"). The field shows a number, and its value is the same.
+
+- [x] [Review][Patch] **high**: an edit made during a track change brings back the old row [app/gui/src/app.rs:450-466, loader.rs]
+  - **Problem:** `apply_edit` clones the loaded song (the old row) into `Job::Settings`, and `with_settings` keeps `song.track`. Both jobs carry `song_generation`, so the Track result lands and the Settings result then replaces it with the old row. `g34_track_keeps_settings` waits before `choose_track`, so no test catches it. This breaks AC 5 and D2.
+  - **Suggested fix:** keep `target_track` beside `target_settings` and build the Settings job from it.
+- [x] [Review][Patch] **medium**: focusing the BPM field and leaving it changes the tempo [song_panel.rs]
+  - **Problem:** the bpm ↔ % round trip is not exact. Base 90 at 55 % shows 50, and the commit gives 56 %. Base 30 at 105 % shows 32 → 107 %. Tabbing through the field triggers it.
+  - **Suggested fix:** commit only when the draft differs from the value shown.
+- [x] [Review][Patch] **medium**: the commit can run twice [song_panel.rs]
+  - **Problem:** egui's `lost_focus()` is true on two frames in a row (`memory/mod.rs:872`). On the second frame the commit can overwrite a stepper click.
+  - **Suggested fix:** commit once.
+- [x] [Review][Patch] **medium**: Esc in the field is STOP and also commits the draft [song_panel.rs]
+  - **Problem:** egui clears the focus on Esc (`memory/mod.rs:598`), so the half-typed draft is committed.
+  - **Suggested fix:** no commit when Esc was pressed in the frame. The Esc test should type a digit first.
+- [x] [Review][Patch] **medium**: a full loader queue makes the panel and the song diverge [app.rs:450-466]
+  - **Problem:** `target_settings` is updated and the edit is logged before the submit. A dropped job then leaves the panel and the song apart for good, and the same edit again is a no-op.
+  - **Suggested fix:** update and log only when the submit succeeds.
+- [x] [Review][Patch] **medium**: the edit logged is the raw request [app.rs:452-455]
+  - **Problem:** the logged edit keeps the caller's `from` and the unclamped `to`.
+  - **Suggested fix:** log and record the normalised edit: `from` = the current target, `to` = the value after the clamp.
+- [x] [Review][Patch] **medium**: a tempo change keeps the cursor at the same µs [app.rs:492-498]
+  - **Problem:** the cursor and `roll_view.start_us` are only clamped, so after the change they point at a different spot in the music.
+  - **Suggested fix:** rescale both by old % / new %, then clamp.
+- [x] [Review][Patch] **medium**: notes past the 2^31 µs limit are never shown [song_panel.rs, song.rs]
+  - **Problem:** slowing a song longer than about 17.9 min to 50 % passes `T_US_LIMIT`. The compile puts the tail in `report.beyond_limit`, and the GUI never shows it.
+  - **Suggested fix:** a dedicated line, and `beyond=` in the settings line.
+- [x] [Review][Patch] **medium**: tests promised by AC 7 and the AC → measurement table are missing [song_edit_app.rs, song_panel_ui.rs]
+  - **Missing:**
+    - G.34 never checks that the Roll's summary changes with the transpose;
+    - G.33 does not check that the counts are bold;
+    - −12, −1, +12 and − are never clicked in the app;
+    - the pad-press check only sends `Event::Text`, while pad keys come from Key events.
+  - **Edge Case Hunter's missing tests:** track then settings; focus and leave with a base under 100 BPM; Esc with a typed draft; a full queue; the cursor rescale.
+- [x] [Review][Patch] **low**: the five transpose buttons are not equal [song_panel.rs:320-339]
+  - **Problem:** the width is floored and Auto takes the remainder, so Auto can be up to about 4 pt wider. The test checks only `i < 4`. AC 1 asks for equal buttons.
+- [x] [Review][Patch] **low**: a BPM over 999 is cut to three digits [song_panel.rs]
+  - **Problem:** `from_text` takes 3 digits and `char_limit(3)`. Base 700 at 150 % shows 1050; leaving the field applies 105, which is 50 %.
+- [x] [Review][Patch] **low**: a typed 0 is taken as 50 % [song_panel.rs]
+  - **Suggested fix:** treat 0 as invalid, so it reverts.
+- [x] [Review][Patch] **low**: a BPM commit overwrites a stepper click in the same frame [song_panel.rs]
+  - **Problem:** there is one `out.edit` slot, and the field is drawn after the steppers.
+- [x] [Review][Patch] **low**: the focus is lost on a stepper that becomes disabled [widgets.rs]
+  - **Problem:** +1 pressed from the keyboard at +23 disables itself.
+- [x] [Review][Patch] **low**: the fit summary's node covers one line though the text can wrap [song_panel.rs]
+  - **Problem:** it wraps per piece, so a count can be separated from its noun.
+- [x] [Review][Patch] **low**: start and duration are scaled separately [song.rs]
+  - **Problem:** notes that touch can end up 1 µs apart or overlapping.
+- [x] [Review][Patch] **low**: housekeeping [app/README.md:11; song_edit_app.rs]
+  - **Problem:** the README lines for `ui::song_panel` and `loader` were not updated (AC 9), and G.34's temp files stay on disk.
+- [x] [Review][Decision → reviewer: amend D2] **medium**: the panel mixes the settings asked for with the previous compile's results [app.rs:1225, song_panel.rs:293-296]
+  - **Problem:** the value, chip, Auto, limits, % and BPM show the target, while the summary, too-short state and Roll come from the last compile. D2 says the UI applies the settings when the result arrives.
+  - **Decision:** keep the code and amend D2. The controls react at once, which matters when several clicks come in quick succession, and the results follow a few ms later. The Completion Notes already called it deliberate.
+- [x] [Review][Decision → reviewer: keep] **low**: "1 note too short" (singular) is not in the spec or the DESIGN draft
+  - **Decision:** keep it. C.40 already tests singular and plural for every text, and the new "1 note past the time limit" follows the same rule.
+
+#### Resolution (2026-11-29)
+
+**Fixed:**
+
+| Finding | Fix | Red proof |
+|---|---|---|
+| Edit during a track change | `App.target_track` holds the row last asked for. A track change sets it only when its job was queued. `Job::Settings` carries it, and on another row the loader rebuilds with `with_track` and the new settings. | R1, R2 |
+| BPM focus and leave | `song_panel::bpm_commit`: a commit happens only when the entry differs from the BPM shown. | R8, R8b |
+| Commit twice | A commit needs a draft from the frame before. The app clears the draft once the field has lost the focus. | R9 |
+| Esc commits | No commit on a frame with a fresh Esc (`keyboard::fresh_esc`, G.26: key input stays in `ui::keyboard`). | R10, R10b |
+| Full queue | `submit` returns whether the job was queued. `apply_edit` logs and moves the target only then, so there is nothing to roll back. | R3 |
+| Raw edit logged | `SongEdit::normalize(current)` returns the edit as applied (or none), and `apply_edit` logs that one. | R4, R4b |
+| Cursor on a tempo change | `song::rescale_us` moves the cursor and the Roll's start by old % / new % before the clamp. | R6 |
+| Notes past the limit | `beyond=` ends the `song settings` line. A `status-error` line "N notes past the time limit" sits under the too-short line. | R7, R7b |
+| Missing tests | Added: G.34 clicks +12, −12, −1 and −, and the Canvas name changes; G.33 compares the counts' variation coordinates (`wght` 700) with the words' (400); the pad letters are sent as Key events with physical keys; G.34 covers track then settings, focus and leave at 55 % of 90 BPM, Esc with a typed draft, 200 edits in one frame, and 50 % doubling the cursor. | R14, R18, plus the rows above |
+| Unequal buttons | The width is not floored. All five are equal, and G.33 checks all five. | R13 |
+| Three digits | `BPM_DIGITS = 4` (draft and `char_limit`). | R12 |
+| Typed 0 | Invalid, so it reverts. | R11 |
+| Commit over a click | A stepper click in the same frame wins: the commit fills `out.edit` only when it is empty. | — (one frame; read in the code) |
+| Focus on a disabled stepper | While a disabled stepper holds the focus, it stays focusable (`Sense::focusable_noninteractive`). The focus and its ring stay until the focus moves. | R17 |
+| Summary wrap | The summary wraps before a count, so a count and its noun move together. The node is as high as every line. | R15, R16 |
+| Touching notes | Each note's end is scaled, and the duration is end − start. | R5 |
+| Housekeeping | README lines for `song`, `loader` and `ui::song_panel`. G.34's temp files sit in a directory per test, removed on drop. | — |
+
+**Decisions kept as the reviewer chose:**
+- **D2 amended:** the controls show the setting asked for at once. The results (summary, too-short state, Roll) follow when the compile arrives. EXPERIENCE.md says the same.
+- **Singular copy** kept.
+
+**Notes:**
+- **Focus on a disabled stepper:** the Edge Case Hunter expected the focus to stay invisible on the button. In the app, egui actually drops it, because the widget is no longer focusable (the dead-man's switch in `Focus::end_pass`). Either way the fix keeps the focus where the user left it.
+- **The pad-letter check:** it now sends real Key events with physical keys. Without a link, though, the gamepad gate is off, so G.34 alone cannot see a pad press. The guard that matters is still G.25's rule that pad keys need the gamepad panel's focus, which this story does not change.
+
 ## Dev Agent Record
 
 ### Agent Model Used
@@ -265,6 +375,35 @@ Red proofs (E4-A3): each mutation was applied alone and the named test was run; 
 
 Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 685 passed on two runs, `cargo deny check` ok.
 
+Review fixes: each mutation was applied alone and the named test run; all were red (`rc=101`), and the source was then restored (`red511.py` in the session scratchpad). In the first pass R7 and R14 stayed green. C.40 then got a score past the limit, and G.33 compared variation coordinates, because the weight is not part of `FontId`. The reruns were red.
+
+| # | Mutation | Red test |
+|---|----------|----------|
+| R1 | the loader ignores the target row | `g34_track_then_settings` |
+| R2 | the Settings job is built on the loaded row | `g34_track_then_settings` |
+| R3 | target and log before the submit | `g34_full_queue_drops_the_edit` |
+| R4 | `normalize` keeps the caller's `from` | `c40_normalize` |
+| R4b | the raw edit is logged | `g34_tempo_and_reset` |
+| R5 | the duration is scaled on its own | `c40_scale_keeps_touching_notes` |
+| R6 | the cursor is not rescaled | `g34_tempo_rescales_the_cursor` |
+| R7 | no `beyond=` (rerun after the test was strengthened) | `c40_beyond` |
+| R7b | no past-the-limit line | `g33_beyond_line` |
+| R8 | a commit of the BPM shown | `c40_bpm_commit` |
+| R8b | the same, in the app | `g34_focus_and_leave_changes_nothing` |
+| R9 | a commit on both lost-focus frames | `c40_bpm_commit` |
+| R10 | Esc commits | `c40_bpm_commit` |
+| R10b | the same, in the app | `g34_esc_drops_the_draft` |
+| R11 | 0 accepted | `c40_bpm_commit` |
+| R12 | three digits | `c40_bpm_commit` |
+| R13 | Auto 3 pt wider | `g33_layout_and_nodes` |
+| R14 | counts not bold (rerun after the test was strengthened) | `g33_layout_and_nodes` |
+| R15 | wrap per piece | `g33_summary_wraps_by_count` |
+| R16 | the summary node one line high | `g33_summary_wraps_by_count` |
+| R17 | a disabled stepper drops the focus | `g34_disabled_stepper_keeps_its_ring` |
+| R18 | the Roll is not rebuilt on a settings result | `g34_every_stepper_and_the_roll` |
+
+After the review fixes: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 699 passed, `cargo deny check` ok.
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -286,3 +425,4 @@ Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–6); manual check H.40 pending (Task 7).
+- 2026-11-29: code review handled (1 high and 8 medium fixed, the low items fixed or dismissed with reasons, D2 amended).

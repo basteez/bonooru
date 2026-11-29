@@ -233,6 +233,13 @@ impl Song {
         self.compiled.report.too_short.len()
     }
 
+    /// Notes not played because the timeline would pass 2^31 µs (a slowed
+    /// long song; review 2026-11-29).
+    #[must_use]
+    pub fn beyond_count(&self) -> usize {
+        self.compiled.report.beyond_limit.len()
+    }
+
     /// The BPM field's value: the base tempo scaled by the tempo %.
     #[must_use]
     pub fn bpm(&self) -> u32 {
@@ -244,14 +251,15 @@ impl Song {
     pub fn settings_line(&self) -> String {
         let r = &self.fit.report;
         format!(
-            "settings transpose={} shift={} tempo={} in_range={} folded={} dropped={} too_short={}",
+            "settings transpose={} shift={} tempo={} in_range={} folded={} dropped={} too_short={} beyond={}",
             shift_log(self.settings.transpose),
             self.fit.shift,
             self.settings.tempo_pct,
             r.in_range,
             r.folded,
             r.dropped,
-            self.too_short_count()
+            self.too_short_count(),
+            self.beyond_count()
         )
     }
 
@@ -525,6 +533,29 @@ impl SongEdit {
         }
     }
 
+    /// This edit as it applies to `current`: `from` is the current value
+    /// and `to` the value after the clamp, with the settings it leads to;
+    /// `None` when it changes nothing (review 2026-11-29: what is logged
+    /// and recorded is the edit that happened).
+    #[must_use]
+    pub fn normalize(self, current: Settings) -> Option<(Self, Settings)> {
+        let next = self.apply(current);
+        if next == current {
+            return None;
+        }
+        let edit = match self {
+            Self::Transpose { .. } => Self::Transpose {
+                from: current.transpose,
+                to: next.transpose,
+            },
+            Self::Tempo { .. } => Self::Tempo {
+                from: current.tempo_pct,
+                to: next.tempo_pct,
+            },
+        };
+        Some((edit, next))
+    }
+
     /// `song edit …` (without the kind tag).
     #[must_use]
     pub fn line(self) -> String {
@@ -564,8 +595,12 @@ pub fn scale_score(score: &Score, pct: u16) -> Score {
     }
     let mut out = score.clone();
     for n in &mut out.notes {
-        n.start_us = scale_us(n.start_us, pct);
-        n.duration_us = scale_us(n.duration_us, pct);
+        // The end is scaled, not the duration, so notes that touch still
+        // touch (review 2026-11-29).
+        let start = scale_us(n.start_us, pct);
+        let end = scale_us(n.start_us.saturating_add(n.duration_us), pct);
+        n.start_us = start;
+        n.duration_us = end.saturating_sub(start);
     }
     for m in &mut out.tempos {
         m.at_us = scale_us(m.at_us, pct);
@@ -573,6 +608,16 @@ pub fn scale_score(score: &Score, pct: u16) -> Score {
     }
     out.tempo_bpm = bpm_for(score.tempo_bpm, pct);
     out
+}
+
+/// A time of the song at `old` % as the same musical point at `new` %:
+/// `t × old / new`, rounded, saturating (the cursor and the Roll's start
+/// on a tempo change, review 2026-11-29).
+#[must_use]
+pub fn rescale_us(t: u64, old: u16, new: u16) -> u64 {
+    let new = u128::from(new.max(1));
+    let v = (u128::from(t) * u128::from(old) + new / 2) / new;
+    u64::try_from(v).unwrap_or(u64::MAX)
 }
 
 /// `base × pct / 100`, rounded, at least 1 (the BPM field, D3).
@@ -653,5 +698,16 @@ pub fn too_short_text(n: usize) -> String {
         "1 note too short".to_owned()
     } else {
         format!("{n} notes too short")
+    }
+}
+
+/// "N notes past the time limit": notes the timeline cannot reach (2^31
+/// µs, AD-15), shown under the tempo row (review 2026-11-29).
+#[must_use]
+pub fn beyond_text(n: usize) -> String {
+    if n == 1 {
+        "1 note past the time limit".to_owned()
+    } else {
+        format!("{n} notes past the time limit")
     }
 }

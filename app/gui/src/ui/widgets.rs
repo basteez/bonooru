@@ -486,12 +486,20 @@ pub fn stepper_button(
     enabled: bool,
 ) -> Response {
     use theme::components::{stepper_button as sb, stepper_button_active as sa};
+    // A button that turns disabled while it has the focus (+1 pressed from
+    // the keyboard at +23) stays focusable until the focus moves on, so
+    // the focus does not vanish (review 2026-11-29: egui drops the focus
+    // of a widget that is no longer focusable).
+    let id = ui.scope_id().with(("stepper", name));
     let sense = if enabled {
         Sense::click()
+    } else if ui.memory(|m| m.has_focus(id)) {
+        Sense::focusable_noninteractive()
     } else {
         Sense::hover()
     };
-    let resp = ui.allocate_rect(rect, sense);
+    let resp = ui.allocate_rect(rect, Sense::hover());
+    let resp = ui.interact(resp.rect, id, sense);
     if ui.is_rect_visible(rect) {
         let state = ButtonState::of(&resp, enabled);
         let mut painter = ui.painter().clone();
@@ -524,9 +532,7 @@ pub fn stepper_button(
         let pos = rect.center() - galley.rect.size() / 2.0 - galley.rect.min.to_vec2();
         painter.galley(pos.round(), galley, fg);
     }
-    if enabled {
-        paint::paint_focus_ring(ui, &resp, sb::RADIUS, false);
-    }
+    paint::paint_focus_ring(ui, &resp, sb::RADIUS, false);
     resp.widget_info(|| {
         if active {
             WidgetInfo::selected(Role::Button, enabled, true, name)

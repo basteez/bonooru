@@ -481,3 +481,137 @@ fn c40_track_keeps_settings() {
     assert_eq!(t.fit.shift, -1);
     assert_eq!(t.track, Some(other));
 }
+
+/// Review 2026-11-29: notes that touch still touch after the scaling (the
+/// end is scaled, not the duration).
+#[test]
+fn c40_scale_keeps_touching_notes() {
+    let notes: Vec<Note> = (0..40_u64)
+        .map(|i| Note {
+            pitch: 72,
+            start_us: i * 1_000_001 + 1,
+            duration_us: 1_000_001,
+        })
+        .collect();
+    let score = ocb_core::score::Score {
+        title: None,
+        tempo_bpm: 120,
+        tempos: vec![ocb_core::score::TempoMark { at_us: 0, bpm: 120 }],
+        transpose: 0,
+        notes,
+    };
+    for pct in [50, 55, 95, 105, 135, 150] {
+        let s = song::scale_score(&score, pct);
+        for w in s.notes.windows(2) {
+            assert_eq!(w[0].start_us + w[0].duration_us, w[1].start_us, "pct {pct}");
+        }
+    }
+}
+
+/// Review 2026-11-29: a time at the old tempo as the same musical point at
+/// the new one.
+#[test]
+fn c40_rescale_us() {
+    assert_eq!(song::rescale_us(3_000_000, 100, 50), 6_000_000);
+    assert_eq!(song::rescale_us(3_000_000, 100, 150), 2_000_000);
+    assert_eq!(song::rescale_us(1_000_000, 150, 100), 1_500_000);
+    assert_eq!(song::rescale_us(1, 100, 150), 1);
+    assert_eq!(song::rescale_us(7, 100, 100), 7);
+}
+
+/// Review 2026-11-29: the edit that is logged and recorded is the one that
+/// happened: `from` the current settings, `to` clamped; none for no change.
+#[test]
+fn c40_normalize() {
+    let cur = Settings {
+        transpose: Some(3),
+        tempo_pct: 120,
+    };
+    let (e, next) = SongEdit::Tempo { from: 7, to: 200 }.normalize(cur).unwrap();
+    assert_eq!(e, SongEdit::Tempo { from: 120, to: 150 });
+    assert_eq!(next.tempo_pct, 150);
+    assert_eq!(next.transpose, Some(3));
+    let (e, next) = SongEdit::Transpose {
+        from: None,
+        to: Some(-99),
+    }
+    .normalize(cur)
+    .unwrap();
+    assert_eq!(
+        e,
+        SongEdit::Transpose {
+            from: Some(3),
+            to: Some(-24)
+        }
+    );
+    assert_eq!(next.transpose, Some(-24));
+    assert!(
+        SongEdit::Tempo { from: 1, to: 120 }
+            .normalize(cur)
+            .is_none()
+    );
+    assert!(
+        SongEdit::Transpose {
+            from: None,
+            to: Some(3)
+        }
+        .normalize(cur)
+        .is_none()
+    );
+}
+
+/// Review 2026-11-29: the beyond-the-limit text and its count in the
+/// `song settings` line.
+#[test]
+fn c40_beyond() {
+    assert_eq!(song::beyond_text(1), "1 note past the time limit");
+    assert_eq!(song::beyond_text(4), "4 notes past the time limit");
+    let s = song::example(&EXAMPLES[0], &profile());
+    assert_eq!(s.beyond_count(), 0);
+    assert!(s.settings_line().ends_with(" too_short=0 beyond=0"));
+    // 19 one-minute rests and two notes: past 2^31 µs at 50 %.
+    let text = format!("tempo 60\n{}B5:1000 D6:1000\n", "r:60000 ".repeat(19));
+    let long = song::from_bytes("long.txt", text.as_bytes(), &profile()).unwrap();
+    assert_eq!(long.beyond_count(), 0);
+    let slow = long.with_settings(
+        Settings {
+            transpose: None,
+            tempo_pct: 50,
+        },
+        &profile(),
+    );
+    let n = slow.beyond_count();
+    assert!(n > 0);
+    assert!(slow.settings_line().ends_with(&format!(" beyond={n}")));
+}
+
+/// Review 2026-11-29: the BPM field's commit rules (D6).
+#[test]
+fn c40_bpm_commit() {
+    use ocb_app::ui::song_panel::{BpmDraft, bpm_commit};
+    let d = |t: &str| BpmDraft::from_text(t);
+    // Focus and leave: the draft is the BPM shown, even where the
+    // round trip is not exact (base 90 at 55 % shows 50 → 56 %).
+    assert_eq!(song::bpm_for(90, 55), 50);
+    assert_eq!(song::pct_for(90, 50), 56);
+    assert_eq!(bpm_commit(true, true, false, d("50"), 90, 55), None);
+    assert_eq!(bpm_commit(true, true, false, d("32"), 30, 105), None);
+    // A typed value commits once: not on the second lost-focus frame.
+    let want = Some(SongEdit::Tempo { from: 100, to: 90 });
+    assert_eq!(bpm_commit(true, true, false, d("108"), 120, 100), want);
+    assert_eq!(bpm_commit(true, false, false, d("108"), 120, 100), None);
+    assert_eq!(bpm_commit(false, true, false, d("108"), 120, 100), None);
+    // Esc is STOP, not a commit.
+    assert_eq!(bpm_commit(true, true, true, d("108"), 120, 100), None);
+    // Empty and 0 are invalid: they revert.
+    assert_eq!(bpm_commit(true, true, false, d(""), 120, 100), None);
+    assert_eq!(bpm_commit(true, true, false, d("0"), 120, 100), None);
+    // Four digits are kept (a base of 700 at 150 % shows 1050).
+    assert_eq!(d("1050").value, Some(1050));
+    assert_eq!(d("12345").value, Some(1234));
+    assert_eq!(
+        bpm_commit(true, true, false, d("1050"), 700, 100),
+        Some(SongEdit::Tempo { from: 100, to: 150 })
+    );
+    assert_eq!(bpm_commit(true, true, false, d("1050"), 700, 150), None);
+}

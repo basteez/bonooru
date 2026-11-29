@@ -120,9 +120,8 @@ fn g33_layout_and_nodes() {
         if i > 0 && i < 5 {
             assert!(near(r.left(), rects[i - 1].right() + 4.0), "{}", names[i]);
         }
-        if i < 4 {
-            assert!(near(r.width(), rects[0].width()));
-        }
+        // All five, Auto too (review 2026-11-29).
+        assert!(near(r.width(), rects[0].width()), "{}", names[i]);
     }
     assert!(near(rects[4].right(), panel.right() - 14.0));
     assert_eq!(
@@ -142,6 +141,33 @@ fn g33_layout_and_nodes() {
             .iter()
             .any(|(t, r, _)| *t == n && s.contains(r.center()))
     );
+    // The counts bold, the words not (review 2026-11-29).
+    let font_of = |want: &str| {
+        flat.iter()
+            .find_map(|f| match &f.shape {
+                Shape::Text(t)
+                    if t.galley.text() == want
+                        && s.contains(t.pos + t.galley.rect.center().to_vec2()) =>
+                {
+                    let f = &t.galley.job.sections[0].format;
+                    Some((f.font_id.clone(), f.coords.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no summary piece {want:?}"))
+    };
+    // The weight is a variation coordinate, not part of the font id.
+    let style_of = |s: &theme::TypeStyle| {
+        let g = paint::layout_line(&h.ctx, s, "0", egui::Color32::BLACK);
+        let f = &g.job.sections[0].format;
+        (f.font_id.clone(), f.coords.clone())
+    };
+    let r = &l.song.fit.report;
+    for count in [r.in_range, r.folded, r.dropped] {
+        assert_eq!(font_of(&count.to_string()), style_of(&theme::SMALL_BOLD));
+    }
+    assert_eq!(font_of(" folded \u{b7} "), style_of(&theme::SMALL));
+    assert_ne!(style_of(&theme::SMALL), style_of(&theme::SMALL_BOLD));
     // TEMPO: −, value, +, Reset (disabled at 100 %), the BPM field.
     let _ = h.get_by_role_and_label(Role::Label, "TEMPO");
     let minus = button(&h, DECREASE_TEMPO);
@@ -305,4 +331,76 @@ fn g33_fixed_heights_fit() {
             assert!(got <= max, "ppp {ppp}: {what} {got} > {max}");
         }
     }
+}
+
+/// Review 2026-11-29: a summary that wraps keeps each count with its noun,
+/// and its node covers every line.
+#[test]
+fn g33_summary_wraps_by_count() {
+    let l = text_song("tempo 60\nB5:9000 D6:9000 A5:9000\n");
+    let pieces = song::fit_summary(&l.song.fit, &l.song.compiled.report);
+    assert!(
+        pieces.len() > 6,
+        "the test score must re-press: {:?}",
+        song::plain(&pieces)
+    );
+    let h = screen(l, Settings::default(), 1.0);
+    let node = h
+        .get_by_role_and_label(Role::Label, &song::plain(&pieces))
+        .rect();
+    let flat = common::shapes_flat(&h.output().shapes);
+    // The last piece with this text (a count can repeat an earlier one).
+    let at = |want: &str| {
+        flat.iter()
+            .rev()
+            .find_map(|f| match &f.shape {
+                Shape::Text(t) if t.galley.text() == want && t.pos.y >= node.top() - 0.5 => {
+                    Some(t.pos)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no piece {want:?}"))
+    };
+    let count = at(&pieces[6 + 1].0);
+    let noun = at(&pieces[6 + 2].0);
+    assert!(count.y > node.top() + 1.0, "the re-pressed count wraps");
+    assert!(near(count.y, noun.y), "count and noun on one line");
+    assert!(near(count.x, node.left()), "the line starts with the count");
+    assert!(
+        near(node.height(), 2.0 * song_panel::heights::SMALL),
+        "{node:?}"
+    );
+}
+
+/// Review 2026-11-29: notes past the time limit (a slowed long song) get
+/// their own line.
+#[test]
+fn g33_beyond_line() {
+    // 19 one-minute rests, then two notes: 19 min at 100 %, past 2^31 µs
+    // (35.8 min) at 50 %.
+    let l = text_song(&format!(
+        "tempo 60\n{}B5:1000 D6:1000\n",
+        "r:60000 ".repeat(19)
+    ));
+    let p = profiles::bundled_only().profile;
+    let slow = leak(l.song.with_settings(
+        Settings {
+            transpose: None,
+            tempo_pct: 50,
+        },
+        &p,
+    ));
+    let n = slow.song.beyond_count();
+    assert!(n > 0, "the test score must pass the limit at 50 %");
+    let h = screen(
+        slow,
+        Settings {
+            transpose: None,
+            tempo_pct: 50,
+        },
+        1.0,
+    );
+    let _ = h.get_by_role_and_label(Role::Label, &song::beyond_text(n));
+    let at100 = screen(l, Settings::default(), 1.0);
+    assert!(at100.query_by_label_contains("time limit").is_none());
 }

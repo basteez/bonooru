@@ -40,17 +40,22 @@ pub struct SongPanelOutput {
 }
 
 /// The BPM field's text while it is edited (Story 5.10 D6): digits only,
-/// at most 3, empty allowed.
+/// at most 4 (a base of 667 BPM and up reaches 1,000 at 150 %; review
+/// 2026-11-29), empty allowed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BpmDraft {
     pub value: Option<u16>,
 }
 
 impl BpmDraft {
-    /// The draft from the field's text (digits kept, at most 3).
+    /// The draft from the field's text (digits kept, at most 4).
     #[must_use]
     pub fn from_text(text: &str) -> Self {
-        let digits: String = text.chars().filter(char::is_ascii_digit).take(3).collect();
+        let digits: String = text
+            .chars()
+            .filter(char::is_ascii_digit)
+            .take(BPM_DIGITS)
+            .collect();
         Self {
             value: digits.parse().ok(),
         }
@@ -62,6 +67,9 @@ impl BpmDraft {
         self.value.map_or_else(String::new, |v| v.to_string())
     }
 }
+
+/// The BPM field's longest entry.
+pub const BPM_DIGITS: usize = 4;
 
 /// The footer hint (D8, `DESIGN.md:710` draft).
 #[must_use]
@@ -316,8 +324,10 @@ fn controls(
         widgets::text_node_colored(ui, tr, cg, Align2::LEFT_TOP, ca::FG);
     }
     y += heights::VALUE_LG + sb::ROW_GAP;
+    // Five equal buttons across the width (AC 1; not floored, so Auto is
+    // as wide as the others).
     let n = STEPS.len() as f32 + 1.0;
-    let w = ((inner.width() - sb::GAP * (n - 1.0)) / n).floor();
+    let w = (inner.width() - sb::GAP * (n - 1.0)) / n;
     for (i, (text, delta)) in STEPS.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x + i as f32 * (w + sb::GAP), y), vec2(w, sb::HEIGHT));
         let to = i16::from(shift) + i16::from(*delta);
@@ -333,10 +343,7 @@ fn controls(
     }
     let ar = Rect::from_min_size(
         pos2(x + STEPS.len() as f32 * (w + sb::GAP), y),
-        vec2(
-            inner.right() - (x + STEPS.len() as f32 * (w + sb::GAP)),
-            sb::HEIGHT,
-        ),
+        vec2(w, sb::HEIGHT),
     );
     let auto_on = settings.transpose.is_none();
     if widgets::stepper_button(ui, ar, AUTO, AUTO, auto_on, true).clicked() && !auto_on {
@@ -346,31 +353,52 @@ fn controls(
         });
     }
     y += sb::HEIGHT + sc::SUMMARY_GAP;
-    // The fit summary, its counts bold; wraps at a piece.
+    // The fit summary, its counts bold. It wraps before a count, so a
+    // count stays with its noun, and its node covers every line (review
+    // 2026-11-29).
     let pieces = song::fit_summary(&song.fit, &song.compiled.report);
+    let galleys: Vec<_> = pieces
+        .iter()
+        .map(|(text, bold)| {
+            let (style, color) = if *bold {
+                (&theme::SMALL_BOLD, sc::SUMMARY_BOLD)
+            } else {
+                (&theme::SMALL, sc::SUMMARY_FG)
+            };
+            (paint::layout_line(&ctx, style, text, color), color, *bold)
+        })
+        .collect();
+    let mut placed = Vec::with_capacity(galleys.len());
+    let (mut px, mut line) = (x, 0.0_f32);
+    for (i, (g, color, bold)) in galleys.iter().enumerate() {
+        if *bold {
+            // A count and the pieces up to the next count move together.
+            let chunk_w: f32 = galleys
+                .iter()
+                .skip(i)
+                .enumerate()
+                .take_while(|(k, p)| *k == 0 || !p.2)
+                .map(|(_, p)| p.0.rect.width())
+                .sum();
+            if px + chunk_w > inner.right() && px > x {
+                px = x;
+                line += heights::SMALL;
+            }
+        }
+        placed.push((pos2(px, y + line), g.clone(), *color));
+        px += g.rect.width();
+    }
+    let summary_h = line + heights::SMALL;
     let summary_resp = ui.allocate_rect(
-        Rect::from_min_size(pos2(x, y), vec2(inner.width(), heights::SMALL)),
+        Rect::from_min_size(pos2(x, y), vec2(inner.width(), summary_h)),
         egui::Sense::hover(),
     );
     let plain = song::plain(&pieces);
     summary_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &plain));
-    let mut px = x;
-    for (text, bold) in &pieces {
-        let (style, color) = if *bold {
-            (&theme::SMALL_BOLD, sc::SUMMARY_BOLD)
-        } else {
-            (&theme::SMALL, sc::SUMMARY_FG)
-        };
-        let g = paint::layout_line(&ctx, style, text, color);
-        let gw = g.rect.width();
-        if px + gw > inner.right() && px > x {
-            px = x;
-            y += heights::SMALL;
-        }
-        ui.painter().galley(pos2(px, y), g, color);
-        px += gw;
+    for (pos, g, color) in placed {
+        ui.painter().galley(pos, g, color);
     }
-    y += heights::SMALL;
+    y += summary_h;
     // The official-song warning.
     if view.songs > 0 {
         y += fw::GAP;
@@ -515,7 +543,7 @@ fn controls(
                     .frame(egui::Frame::NONE)
                     .font(theme::BPM_VALUE.font_id())
                     .text_color(bf::FG)
-                    .char_limit(3)
+                    .char_limit(BPM_DIGITS)
                     .margin(vec2(0.0, 0.0)),
             )
         })
@@ -527,15 +555,21 @@ fn controls(
         info
     });
     let draft = BpmDraft::from_text(&text);
+    // Esc clears the focus too, but it is STOP, never a commit (E4-A5).
+    let esc = super::keyboard::fresh_esc(&ctx);
     if resp.has_focus() {
         out.bpm_draft = Some(draft);
-    } else if resp.lost_focus()
-        && let Some(bpm) = draft.value.map(u32::from)
+    } else if let Some(edit) = bpm_commit(
+        resp.lost_focus(),
+        view.bpm_draft.is_some(),
+        esc,
+        draft,
+        song.base.tempo_bpm,
+        pct,
+    ) && out.edit.is_none()
     {
-        let to = song::pct_for(song.base.tempo_bpm, bpm);
-        if to != pct {
-            out.edit = Some(SongEdit::Tempo { from: pct, to });
-        }
+        // A stepper click in the same frame wins over the commit.
+        out.edit = Some(edit);
     }
     y += sb::SQUARE;
     if too_short > 0 {
@@ -548,5 +582,44 @@ fn controls(
         );
         let r = Rect::from_min_size(pos2(x, y), vec2(g.rect.width().ceil(), heights::SMALL));
         widgets::text_node_colored(ui, r, g, Align2::LEFT_TOP, sc::TOO_SHORT);
+        y += heights::SMALL;
     }
+    // Notes the timeline cannot reach (a slowed long song).
+    let beyond = song.beyond_count();
+    if beyond > 0 {
+        y += sc::TOO_SHORT_GAP;
+        let g = paint::layout_line(
+            &ctx,
+            &theme::SMALL,
+            &song::beyond_text(beyond),
+            sc::TOO_SHORT,
+        );
+        let r = Rect::from_min_size(pos2(x, y), vec2(g.rect.width().ceil(), heights::SMALL));
+        widgets::text_node_colored(ui, r, g, Align2::LEFT_TOP, sc::TOO_SHORT);
+    }
+}
+
+/// The BPM field's commit (D6, review 2026-11-29): once, on the frame the
+/// field loses the focus with a draft from the frame before (egui reports
+/// the loss on two frames), never on Esc, and only for a valid entry (not
+/// empty, not 0) that differs from the BPM shown, so focusing and leaving
+/// the field changes nothing.
+#[must_use]
+pub fn bpm_commit(
+    lost_focus: bool,
+    had_draft: bool,
+    esc: bool,
+    draft: BpmDraft,
+    base: u32,
+    pct: u16,
+) -> Option<SongEdit> {
+    if !lost_focus || !had_draft || esc {
+        return None;
+    }
+    let bpm = u32::from(draft.value.filter(|v| *v > 0)?);
+    if bpm == song::bpm_for(base, pct) {
+        return None;
+    }
+    let to = song::pct_for(base, bpm);
+    (to != pct).then_some(SongEdit::Tempo { from: pct, to })
 }

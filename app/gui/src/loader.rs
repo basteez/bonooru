@@ -26,10 +26,13 @@ pub enum Job {
     Example(usize),
     /// Recompile `song` on MIDI row `row`.
     Track { song: Box<Song>, row: usize },
-    /// Recompile `song` with new transpose and tempo (Story 5.10).
+    /// Recompile `song` with new transpose and tempo (Story 5.10), on MIDI
+    /// row `track` when a track change asked for another row meanwhile
+    /// (review 2026-11-29: the edit must not bring the old row back).
     Settings {
         song: Box<Song>,
         settings: song::Settings,
+        track: Option<usize>,
     },
 }
 
@@ -121,10 +124,30 @@ fn run_job(req: Request) -> Outcome {
                 error: LoadError::NotSong,
             },
         },
-        Job::Settings { song, settings } => Outcome::Settings {
-            song: Box::new(song.with_settings(settings, profile)),
-            generation,
-        },
+        Job::Settings {
+            song,
+            settings,
+            track,
+        } => {
+            let rebuilt = match track {
+                Some(row) if song.track != Some(row) => {
+                    let mut s = (*song).clone();
+                    s.settings = settings;
+                    s.with_track(row, profile)
+                }
+                _ => Some(song.with_settings(settings, profile)),
+            };
+            match rebuilt {
+                Some(s) => Outcome::Settings {
+                    song: Box::new(s),
+                    generation,
+                },
+                None => Outcome::Failed {
+                    file: song.file.clone(),
+                    error: LoadError::NotSong,
+                },
+            }
+        }
         Job::Track { song, row } => match song.with_track(row, profile) {
             Some(s) => Outcome::Track {
                 song: Box::new(s),
