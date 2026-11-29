@@ -161,7 +161,12 @@ pub struct Song {
     pub rows: Vec<Row>,
     /// The chosen MIDI row.
     pub track: Option<usize>,
+    /// The score as played: `base` with the tempo scaling applied.
     pub score: Score,
+    /// The score as imported, before the tempo scaling (Story 5.10 D1).
+    pub base: Score,
+    /// Transpose and tempo (Story 5.10).
+    pub settings: Settings,
     pub fit: Fit,
     pub compiled: Compiled,
     midi: Option<Arc<MidiImport>>,
@@ -196,11 +201,58 @@ impl Song {
     pub fn with_track(&self, i: usize, profile: &Profile) -> Option<Song> {
         let import = self.midi.as_ref()?;
         let score = import.score(i)?;
-        let mut song = build(self.file.clone(), self.kind, score, profile);
+        // A track change keeps the transpose and the tempo (Story 5.10).
+        let mut song = build_with(self.file.clone(), self.kind, score, self.settings, profile);
         song.rows = self.rows.clone();
         song.track = Some(i);
         song.midi = Some(Arc::clone(import));
         Some(song)
+    }
+
+    /// This song recompiled with `settings` (Story 5.10): rows, track and
+    /// import kept.
+    #[must_use]
+    pub fn with_settings(&self, settings: Settings, profile: &Profile) -> Song {
+        let mut song = build_with(
+            self.file.clone(),
+            self.kind,
+            self.base.clone(),
+            settings,
+            profile,
+        );
+        song.title = self.title.clone();
+        song.rows = self.rows.clone();
+        song.track = self.track;
+        song.midi = self.midi.clone();
+        song
+    }
+
+    /// "N notes too short" (Play gating reads it in Epic 6).
+    #[must_use]
+    pub fn too_short_count(&self) -> usize {
+        self.compiled.report.too_short.len()
+    }
+
+    /// The BPM field's value: the base tempo scaled by the tempo %.
+    #[must_use]
+    pub fn bpm(&self) -> u32 {
+        bpm_for(self.base.tempo_bpm, self.settings.tempo_pct)
+    }
+
+    /// `song settings …` (without the kind tag).
+    #[must_use]
+    pub fn settings_line(&self) -> String {
+        let r = &self.fit.report;
+        format!(
+            "settings transpose={} shift={} tempo={} in_range={} folded={} dropped={} too_short={}",
+            shift_log(self.settings.transpose),
+            self.fit.shift,
+            self.settings.tempo_pct,
+            r.in_range,
+            r.folded,
+            r.dropped,
+            self.too_short_count()
+        )
     }
 
     /// `song opened …` (without the kind tag).
@@ -249,12 +301,25 @@ fn clean(s: &str) -> String {
 }
 
 fn build(file: String, kind: SongKind, score: Score, profile: &Profile) -> Song {
+    build_with(file, kind, score, Settings::default(), profile)
+}
+
+/// Builds from the unscaled `base` with `settings`: the tempo scaling,
+/// mono, the fit with the manual shift, the compile (Story 5.10 D1).
+fn build_with(
+    file: String,
+    kind: SongKind,
+    base: Score,
+    settings: Settings,
+    profile: &Profile,
+) -> Song {
+    let score = scale_score(&base, settings.tempo_pct);
     let line = pipeline::mono(&score.notes);
     let fit = pipeline::fit(
         &line,
         &FitInput {
             score_transpose: score.transpose,
-            manual: None,
+            manual: settings.transpose,
         },
         profile,
     );
@@ -262,10 +327,12 @@ fn build(file: String, kind: SongKind, score: Score, profile: &Profile) -> Song 
     Song {
         file,
         kind,
-        title: score.title.clone(),
+        title: base.title.clone(),
         rows: Vec::new(),
         track: None,
         score,
+        base,
+        settings,
         fit,
         compiled,
         midi: None,
@@ -393,4 +460,198 @@ pub fn example(e: &Example, profile: &Profile) -> Song {
 pub fn clock(us: u64) -> String {
     let s = us / 1_000_000;
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The tempo range and step, % (UX-DR17).
+pub const TEMPO_MIN: u16 = 50;
+pub const TEMPO_MAX: u16 = 150;
+pub const TEMPO_STEP: u16 = 5;
+pub const TEMPO_DEFAULT: u16 = 100;
+
+/// Transpose and tempo (Story 5.10): `transpose: None` is Auto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub transpose: Option<i8>,
+    pub tempo_pct: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            transpose: None,
+            tempo_pct: TEMPO_DEFAULT,
+        }
+    }
+}
+
+/// One change of the song's settings (Story 5.10 AC 4): what Epic 9's undo
+/// history records and inverts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongEdit {
+    /// `None` = Auto.
+    Transpose {
+        from: Option<i8>,
+        to: Option<i8>,
+    },
+    Tempo {
+        from: u16,
+        to: u16,
+    },
+}
+
+impl SongEdit {
+    /// The edit that undoes this one.
+    #[must_use]
+    pub fn inverse(self) -> Self {
+        match self {
+            Self::Transpose { from, to } => Self::Transpose { from: to, to: from },
+            Self::Tempo { from, to } => Self::Tempo { from: to, to: from },
+        }
+    }
+
+    /// `settings` with this edit applied (the tempo clamped to 50–150 %,
+    /// the shift to ±24).
+    #[must_use]
+    pub fn apply(self, settings: Settings) -> Settings {
+        match self {
+            Self::Transpose { to, .. } => Settings {
+                transpose: to.map(|t| t.clamp(-pipeline::SHIFT_MAX, pipeline::SHIFT_MAX)),
+                ..settings
+            },
+            Self::Tempo { to, .. } => Settings {
+                tempo_pct: to.clamp(TEMPO_MIN, TEMPO_MAX),
+                ..settings
+            },
+        }
+    }
+
+    /// `song edit …` (without the kind tag).
+    #[must_use]
+    pub fn line(self) -> String {
+        match self {
+            Self::Transpose { from, to } => format!(
+                "edit transpose from={} to={}",
+                shift_log(from),
+                shift_log(to)
+            ),
+            Self::Tempo { from, to } => format!("edit tempo from={from} to={to}"),
+        }
+    }
+}
+
+/// A shift for the log: "auto", "+3", "-5", "0".
+fn shift_log(t: Option<i8>) -> String {
+    match t {
+        None => "auto".to_owned(),
+        Some(v) if v > 0 => format!("+{v}"),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// `t × 100 / pct`, rounded, saturating (Story 5.10 D3).
+fn scale_us(t: u64, pct: u16) -> u64 {
+    let pct = u128::from(pct.max(1));
+    let v = (u128::from(t) * 100 + pct / 2) / pct;
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+/// `score` played at `pct` % (D3): every time × 100 / pct, every bpm ×
+/// pct / 100 (at least 1). 100 % is the score itself.
+#[must_use]
+pub fn scale_score(score: &Score, pct: u16) -> Score {
+    if pct == TEMPO_DEFAULT {
+        return score.clone();
+    }
+    let mut out = score.clone();
+    for n in &mut out.notes {
+        n.start_us = scale_us(n.start_us, pct);
+        n.duration_us = scale_us(n.duration_us, pct);
+    }
+    for m in &mut out.tempos {
+        m.at_us = scale_us(m.at_us, pct);
+        m.bpm = bpm_for(m.bpm, pct);
+    }
+    out.tempo_bpm = bpm_for(score.tempo_bpm, pct);
+    out
+}
+
+/// `base × pct / 100`, rounded, at least 1 (the BPM field, D3).
+#[must_use]
+pub fn bpm_for(base: u32, pct: u16) -> u32 {
+    let v = (u64::from(base) * u64::from(pct) + 50) / 100;
+    u32::try_from(v).unwrap_or(u32::MAX).max(1)
+}
+
+/// The tempo % for a typed BPM: `round(bpm × 100 / base)` clamped to
+/// 50–150 (100 with no base).
+#[must_use]
+pub fn pct_for(base: u32, bpm: u32) -> u16 {
+    if base == 0 {
+        return TEMPO_DEFAULT;
+    }
+    let v = (u64::from(bpm) * 100 + u64::from(base) / 2) / u64::from(base);
+    u16::try_from(v.clamp(u64::from(TEMPO_MIN), u64::from(TEMPO_MAX))).unwrap_or(TEMPO_DEFAULT)
+}
+
+/// The transpose value: "−5 st" (U+2212), "0 st", "+3 st" (UX-DR16).
+#[must_use]
+pub fn transpose_text(shift: i8) -> String {
+    match shift {
+        0 => "0 st".to_owned(),
+        s if s < 0 => format!("\u{2212}{} st", -i16::from(s)),
+        s => format!("+{s} st"),
+    }
+}
+
+/// The fit summary as pieces, each with whether it is bold (the counts):
+/// "N in range · N folded · N dropped", plus " · N long notes re-pressed"
+/// when the compile re-pressed any (distinct notes, D7).
+#[must_use]
+pub fn fit_summary(fit: &Fit, report: &pipeline::CompileReport) -> Vec<(String, bool)> {
+    let r = &fit.report;
+    let mut v = vec![
+        (r.in_range.to_string(), true),
+        (" in range \u{b7} ".to_owned(), false),
+        (r.folded.to_string(), true),
+        (" folded \u{b7} ".to_owned(), false),
+        (r.dropped.to_string(), true),
+        (" dropped".to_owned(), false),
+    ];
+    let mut re = report.repressed.clone();
+    re.sort_unstable();
+    re.dedup();
+    if !re.is_empty() {
+        let noun = if re.len() == 1 {
+            " long note re-pressed"
+        } else {
+            " long notes re-pressed"
+        };
+        v.push((" \u{b7} ".to_owned(), false));
+        v.push((re.len().to_string(), true));
+        v.push((noun.to_owned(), false));
+    }
+    v
+}
+
+/// Pieces as plain text.
+#[must_use]
+pub fn plain(pieces: &[(String, bool)]) -> String {
+    pieces.iter().map(|p| p.0.as_str()).collect()
+}
+
+/// The official-song warning (UX-DR18).
+#[must_use]
+pub fn warning_text(n: usize) -> String {
+    let noun = if n == 1 { "sequence" } else { "sequences" };
+    format!("{n} official-song {noun}: could end free play")
+}
+
+/// "N notes too short" (UX-DR17).
+#[must_use]
+pub fn too_short_text(n: usize) -> String {
+    if n == 1 {
+        "1 note too short".to_owned()
+    } else {
+        format!("{n} notes too short")
+    }
 }

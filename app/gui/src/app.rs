@@ -23,6 +23,7 @@ use crate::loader::{
 };
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
+use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
 use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
@@ -255,6 +256,11 @@ pub struct App {
     /// The shared cursor, song µs (Story 5.8 AC 4): preview and Play from
     /// cursor read it.
     cursor_us: u64,
+    /// The transpose and tempo last asked for (Story 5.10); the loaded
+    /// song carries the last ones compiled.
+    target_settings: Settings,
+    /// The BPM field's text while it is being edited (D6).
+    bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
     /// The file dialog in flight.
     dialog: Dialog,
     /// Opens the file dialog: the native one in `App::new`, none in the
@@ -353,6 +359,8 @@ impl App {
             roll_song: None,
             roll_view: RollView::default(),
             cursor_us: 0,
+            target_settings: Settings::default(),
+            bpm_draft: None,
             dialog: Dialog::default(),
             picker: Box::new(NoPicker),
             ctx: cc.egui_ctx.clone(),
@@ -393,7 +401,7 @@ impl App {
     /// Queues a loader job with the profile in use (never waits). A full
     /// queue drops the job with a `song busy` line.
     fn submit(&mut self, job: Job) {
-        let generation = if matches!(job, Job::Track { .. }) {
+        let generation = if matches!(job, Job::Track { .. } | Job::Settings { .. }) {
             self.song_generation
         } else {
             self.generation = self.generation.wrapping_add(1);
@@ -424,9 +432,42 @@ impl App {
         if let Some(s) = self.song.as_ref()
             && s.track != Some(row)
         {
-            let song = Box::new(s.clone());
-            self.submit(Job::Track { song, row });
+            // The row is built with the settings last asked for (Story
+            // 5.10: a track change keeps them).
+            let mut song = s.clone();
+            song.settings = self.target_settings;
+            self.submit(Job::Track {
+                song: Box::new(song),
+                row,
+            });
         }
+    }
+
+    /// Applies one settings edit (Story 5.10 AC 4): the only path that
+    /// changes transpose or tempo, so Epic 9's undo can record and invert
+    /// it. Writes `song edit …` and recompiles on the loader thread; an
+    /// edit that changes nothing is not one.
+    pub fn apply_edit(&mut self, edit: SongEdit) {
+        let Some(s) = self.song.as_ref() else {
+            return;
+        };
+        let next = edit.apply(self.target_settings);
+        if next == self.target_settings {
+            return;
+        }
+        self.log.log("song", edit.line());
+        self.target_settings = next;
+        let song = Box::new(s.clone());
+        self.submit(Job::Settings {
+            song,
+            settings: next,
+        });
+    }
+
+    /// The settings last asked for (shown by the panel; Story 5.10).
+    #[must_use]
+    pub fn target_settings(&self) -> Settings {
+        self.target_settings
     }
 
     /// The loader's results and the dialog's answer since the last frame
@@ -441,9 +482,23 @@ impl App {
                     self.song = Some(*song);
                     self.song_generation = generation;
                     self.banner = None;
-                    // A new song: the view and the cursor start over.
+                    // A new song: the view, the cursor and the settings
+                    // start over (Story 5.10: Auto, 100 %).
                     self.roll_view = RollView::default();
                     self.cursor_us = 0;
+                    self.target_settings = Settings::default();
+                    self.bpm_draft = None;
+                }
+                Outcome::Settings { song, generation } if generation == self.song_generation => {
+                    self.log.log("song", song.settings_line());
+                    let roll = RollSong::new(&song, &self.profile.profile);
+                    self.cursor_us = self.cursor_us.min(roll.duration_us);
+                    self.roll_song = Some(roll);
+                    self.song = Some(*song);
+                }
+                Outcome::Settings { song, .. } => {
+                    self.log
+                        .log("song", format!("{} stale=1", song.settings_line()));
                 }
                 Outcome::Track { song, generation } if generation == self.song_generation => {
                     self.log.log("song", song.track_line());
@@ -1167,6 +1222,8 @@ impl eframe::App for App {
                     roll: self.roll_song.as_ref(),
                     view: self.roll_view,
                     cursor_us: self.cursor_us,
+                    settings: self.target_settings,
+                    bpm_draft: self.bpm_draft,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -1182,6 +1239,10 @@ impl eframe::App for App {
                     }
                     if let Some(row) = out.song_panel.track {
                         self.choose_track(row);
+                    }
+                    self.bpm_draft = out.song_panel.bpm_draft;
+                    if let Some(edit) = out.song_panel.edit {
+                        self.apply_edit(edit);
                     }
                     if out.note_view.dismiss {
                         self.banner = None;

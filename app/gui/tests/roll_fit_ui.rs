@@ -288,7 +288,12 @@ fn g32_group() {
     // D6 in absolute points: 5 left and right, 7 up and down.
     assert!(near(want.left(), union.left() - 5.0) && near(want.right(), union.right() + 5.0));
     assert!(near(want.top(), union.top() - 7.0) && near(want.bottom(), union.bottom() + 7.0));
-    let wash = filled(&h, theme::EMBER_WASH);
+    // Inside the Roll (the song panel's warning row is ember-wash too,
+    // Story 5.10).
+    let wash: Vec<Rect> = filled(&h, theme::EMBER_WASH)
+        .into_iter()
+        .filter(|r| lay.lanes.contains(r.center()))
+        .collect();
     assert_eq!(wash.len(), 1);
     assert!(
         common::rect_eq(wash[0], want, 0.6),

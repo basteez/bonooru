@@ -274,3 +274,210 @@ fn c37_text_and_lines() {
         u64::from(s.compiled.timeline.events.last().unwrap().t_us)
     );
 }
+
+// --- C.40 (Story 5.10): settings, tempo scaling, texts, edits. ---
+
+use ocb_app::song::{Settings, SongEdit, TEMPO_MAX, TEMPO_MIN};
+
+/// D3: the scaling of notes and the tempo map; 100 % is the identity.
+#[test]
+fn c40_scale_score() {
+    let score = ocb_core::score::Score {
+        title: None,
+        tempo_bpm: 120,
+        tempos: vec![
+            ocb_core::score::TempoMark { at_us: 0, bpm: 120 },
+            ocb_core::score::TempoMark {
+                at_us: 1_000_000,
+                bpm: 90,
+            },
+        ],
+        transpose: 0,
+        notes: vec![
+            Note {
+                pitch: 72,
+                start_us: 0,
+                duration_us: 500_000,
+            },
+            Note {
+                pitch: 74,
+                start_us: 1_000_001,
+                duration_us: 333_333,
+            },
+        ],
+    };
+    assert_eq!(song::scale_score(&score, 100), score);
+    let fast = song::scale_score(&score, 150);
+    assert_eq!(fast.notes[0].duration_us, 333_333);
+    assert_eq!(fast.notes[1].start_us, 666_667);
+    assert_eq!(fast.notes[1].duration_us, 222_222);
+    assert_eq!(fast.tempos[1].at_us, 666_667);
+    assert_eq!(
+        (fast.tempos[0].bpm, fast.tempos[1].bpm, fast.tempo_bpm),
+        (180, 135, 180)
+    );
+    let slow = song::scale_score(&score, 50);
+    assert_eq!(slow.notes[1].start_us, 2_000_002);
+    assert_eq!(slow.tempos[1].bpm, 45);
+    assert_eq!(slow.notes[0].pitch, 72, "pitches untouched");
+}
+
+/// AC 2: the BPM field ↔ % and the clamps.
+#[test]
+fn c40_bpm_math() {
+    assert_eq!(song::bpm_for(120, 100), 120);
+    assert_eq!(song::bpm_for(120, 105), 126);
+    assert_eq!(song::bpm_for(100, 55), 55);
+    assert_eq!(song::bpm_for(1, 50), 1, "at least 1");
+    assert_eq!(song::pct_for(120, 126), 105);
+    assert_eq!(song::pct_for(120, 600), TEMPO_MAX);
+    assert_eq!(song::pct_for(120, 1), TEMPO_MIN);
+    assert_eq!(song::pct_for(0, 90), 100);
+    assert_eq!(song::pct_for(100, 87), 87);
+}
+
+/// UX-DR16/17/18 texts.
+#[test]
+fn c40_texts() {
+    assert_eq!(song::transpose_text(-5), "\u{2212}5 st");
+    assert_eq!(song::transpose_text(0), "0 st");
+    assert_eq!(song::transpose_text(3), "+3 st");
+    assert_eq!(song::transpose_text(-24), "\u{2212}24 st");
+    assert!(!ocb_app::ui::symbols::has_glyph("\u{2212}12"));
+    assert_eq!(
+        song::warning_text(1),
+        "1 official-song sequence: could end free play"
+    );
+    assert_eq!(
+        song::warning_text(2),
+        "2 official-song sequences: could end free play"
+    );
+    assert_eq!(song::too_short_text(1), "1 note too short");
+    assert_eq!(song::too_short_text(3), "3 notes too short");
+    let p = profile();
+    let s = song::example(&EXAMPLES[0], &p);
+    let pieces = song::fit_summary(&s.fit, &s.compiled.report);
+    let n = s.fit.notes.len();
+    assert_eq!(
+        song::plain(&pieces),
+        format!("{n} in range \u{b7} 0 folded \u{b7} 0 dropped")
+    );
+    assert!(pieces[0].1 && !pieces[1].1 && pieces[2].1 && pieces[4].1);
+    // Re-pressed notes appear only when there are some (distinct).
+    let mut report = s.compiled.report.clone();
+    report.repressed = vec![3, 3, 7];
+    assert!(
+        song::plain(&song::fit_summary(&s.fit, &report))
+            .ends_with(" \u{b7} 2 long notes re-pressed")
+    );
+    report.repressed = vec![3];
+    assert!(
+        song::plain(&song::fit_summary(&s.fit, &report))
+            .ends_with(" \u{b7} 1 long note re-pressed")
+    );
+}
+
+/// AC 4: edits invert and apply with clamps; their log lines.
+#[test]
+fn c40_edits() {
+    let e = SongEdit::Transpose {
+        from: None,
+        to: Some(-3),
+    };
+    assert_eq!(
+        e.inverse(),
+        SongEdit::Transpose {
+            from: Some(-3),
+            to: None
+        }
+    );
+    assert_eq!(e.inverse().inverse(), e);
+    let s = e.apply(Settings::default());
+    assert_eq!(s.transpose, Some(-3));
+    assert_eq!(s.tempo_pct, 100);
+    let t = SongEdit::Tempo { from: 100, to: 200 }.apply(s);
+    assert_eq!(t.tempo_pct, TEMPO_MAX);
+    assert_eq!(
+        SongEdit::Transpose {
+            from: Some(0),
+            to: Some(99)
+        }
+        .apply(s)
+        .transpose,
+        Some(24)
+    );
+    assert_eq!(e.line(), "edit transpose from=auto to=-3");
+    assert_eq!(
+        SongEdit::Transpose {
+            from: Some(2),
+            to: Some(0)
+        }
+        .line(),
+        "edit transpose from=+2 to=0"
+    );
+    assert_eq!(
+        SongEdit::Tempo { from: 100, to: 105 }.line(),
+        "edit tempo from=100 to=105"
+    );
+}
+
+/// D1: `with_settings` equals a fresh build with the manual shift and the
+/// scaled tempo; Auto restores the automatic shift; the settings line.
+#[test]
+fn c40_with_settings() {
+    let p = profile();
+    let s = song::example(&EXAMPLES[1], &p);
+    assert_eq!(s.settings, Settings::default());
+    let auto = s.fit.auto_shift;
+    let m = s.with_settings(
+        Settings {
+            transpose: Some(auto - 2),
+            tempo_pct: 120,
+        },
+        &p,
+    );
+    assert_eq!(m.fit.shift, auto - 2);
+    assert!(m.fit.manual);
+    assert_eq!(m.fit.auto_shift, auto);
+    assert_eq!(m.settings.tempo_pct, 120);
+    assert_eq!(m.base, s.base, "the unscaled score is kept");
+    let first = s.score.notes.iter().find(|n| n.duration_us > 0).unwrap();
+    let scaled = m.score.notes.iter().find(|n| n.duration_us > 0).unwrap();
+    assert_eq!(scaled.duration_us, (first.duration_us * 100 + 60) / 120);
+    assert!(m.duration_us() < s.duration_us());
+    assert_eq!(m.bpm(), song::bpm_for(s.base.tempo_bpm, 120));
+    let back = m.with_settings(Settings::default(), &p);
+    assert_eq!(back.fit, s.fit);
+    assert_eq!(back.compiled, s.compiled);
+    assert_eq!(back.title, s.title);
+    assert!(m.settings_line().starts_with(&format!(
+        "settings transpose={} shift={} tempo=120 in_range=",
+        if auto - 2 > 0 {
+            format!("+{}", auto - 2)
+        } else {
+            (auto - 2).to_string()
+        },
+        auto - 2
+    )));
+}
+
+/// AC 5: a track change keeps the settings.
+#[test]
+fn c40_track_keeps_settings() {
+    let p = profile();
+    let bytes = smf(&[
+        melody("A", 0, &[72, 74, 76, 77]),
+        melody("B", 1, &[79, 81, 83, 84]),
+    ]);
+    let s = song::from_bytes("two.mid", &bytes, &p).unwrap();
+    let set = Settings {
+        transpose: Some(-1),
+        tempo_pct: 80,
+    };
+    let m = s.with_settings(set, &p);
+    let other = usize::from(m.track == Some(0));
+    let t = m.with_track(other, &p).unwrap();
+    assert_eq!(t.settings, set);
+    assert_eq!(t.fit.shift, -1);
+    assert_eq!(t.track, Some(other));
+}

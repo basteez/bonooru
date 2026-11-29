@@ -26,6 +26,11 @@ pub enum Job {
     Example(usize),
     /// Recompile `song` on MIDI row `row`.
     Track { song: Box<Song>, row: usize },
+    /// Recompile `song` with new transpose and tempo (Story 5.10).
+    Settings {
+        song: Box<Song>,
+        settings: song::Settings,
+    },
 }
 
 /// A job and the profile to compile it with.
@@ -46,6 +51,8 @@ pub enum Outcome {
     Opened { song: Box<Song>, generation: u64 },
     /// A track change recompiled (for the song of `generation`).
     Track { song: Box<Song>, generation: u64 },
+    /// A settings change recompiled (for the song of `generation`).
+    Settings { song: Box<Song>, generation: u64 },
     /// A file could not be opened (its name only).
     Failed { file: String, error: LoadError },
 }
@@ -73,7 +80,7 @@ pub fn run(req: Request) -> Outcome {
         Job::Example(i) => EXAMPLES
             .get(*i)
             .map_or_else(|| format!("example {i}"), |e| e.file.to_owned()),
-        Job::Track { song, .. } => song.file.clone(),
+        Job::Track { song, .. } | Job::Settings { song, .. } => song.file.clone(),
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(req))).unwrap_or(
         Outcome::Failed {
@@ -113,6 +120,10 @@ fn run_job(req: Request) -> Outcome {
                 file: format!("example {i}"),
                 error: LoadError::NotSong,
             },
+        },
+        Job::Settings { song, settings } => Outcome::Settings {
+            song: Box::new(song.with_settings(settings, profile)),
+            generation,
         },
         Job::Track { song, row } => match song.with_track(row, profile) {
             Some(s) => Outcome::Track {

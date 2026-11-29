@@ -473,6 +473,70 @@ pub fn text_button(
     resp
 }
 
+/// `components.stepper-button` (Story 5.10, UX-DR16/17): a `well` button
+/// with a 13 pt label over `rect`; `active` draws it amber with its glow
+/// (`stepper-button-active`); a disabled one is drawn at 45 %, takes no
+/// click and is not focusable. One `Role::Button` node named `name`.
+pub fn stepper_button(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    name: &str,
+    active: bool,
+    enabled: bool,
+) -> Response {
+    use theme::components::{stepper_button as sb, stepper_button_active as sa};
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.allocate_rect(rect, sense);
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, enabled);
+        let mut painter = ui.painter().clone();
+        if !enabled {
+            painter.set_opacity(sb::DISABLED_OPACITY);
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        let corner = theme::corner(sb::RADIUS);
+        let (fill, fg) = if active {
+            paint::paint_glow(
+                &painter,
+                rect,
+                sb::RADIUS,
+                theme::glow::STEPPER_ACTIVE,
+                sa::GLOW,
+            );
+            (sa::FILL, sa::FG)
+        } else {
+            (sb::FILL, sb::FG)
+        };
+        painter.rect_filled(rect, corner, state.tint(fill));
+        let border = if active { sa::FILL } else { sb::BORDER_COLOR };
+        painter.rect_stroke(
+            rect,
+            corner,
+            paint::stroke(sb::BORDER, state.tint(border), ppp),
+            StrokeKind::Inside,
+        );
+        let galley = paint::layout_line(ui.ctx(), &theme::STEP_LABEL, label, fg);
+        let pos = rect.center() - galley.rect.size() / 2.0 - galley.rect.min.to_vec2();
+        painter.galley(pos.round(), galley, fg);
+    }
+    if enabled {
+        paint::paint_focus_ring(ui, &resp, sb::RADIUS, false);
+    }
+    resp.widget_info(|| {
+        if active {
+            WidgetInfo::selected(Role::Button, enabled, true, name)
+        } else {
+            WidgetInfo::labeled(Role::Button, enabled, name)
+        }
+    });
+    resp
+}
+
 /// `components.track-picker` (Story 5.7, UX-DR15): a 34 pt `well` box with
 /// the chosen row's label and a painted amber caret; a click opens the
 /// list of `rows` under it. One `Role::ComboBox` node named "Track" with

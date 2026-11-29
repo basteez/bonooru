@@ -9,7 +9,7 @@ use super::paint;
 use super::symbols::{self, Symbol};
 use super::theme::{self, components::panel_tab, components::song_panel as sp};
 use super::widgets::{self, TextButtonLook};
-use crate::song::Song;
+use crate::song::{self, Settings, Song, SongEdit};
 
 /// What the panel shows.
 #[derive(Clone, Copy, Debug)]
@@ -18,6 +18,12 @@ pub struct SongPanelView<'a> {
     /// The mapping profile is a user copy (D8: "Custom"), else the bundled
     /// default ("Default").
     pub custom_profile: bool,
+    /// The transpose and tempo last asked for (Story 5.10).
+    pub settings: Settings,
+    /// The official-song groups the Roll draws (Story 5.10 AC 3).
+    pub songs: usize,
+    /// The BPM field's text while it is edited (D6).
+    pub bpm_draft: Option<BpmDraft>,
 }
 
 /// What the panel reports for the frame.
@@ -27,6 +33,34 @@ pub struct SongPanelOutput {
     pub open: bool,
     /// A track-picker row was chosen.
     pub track: Option<usize>,
+    /// A transpose or tempo control asked for this edit (Story 5.10).
+    pub edit: Option<SongEdit>,
+    /// The BPM field's text while it has the focus, else `None`.
+    pub bpm_draft: Option<BpmDraft>,
+}
+
+/// The BPM field's text while it is edited (Story 5.10 D6): digits only,
+/// at most 3, empty allowed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BpmDraft {
+    pub value: Option<u16>,
+}
+
+impl BpmDraft {
+    /// The draft from the field's text (digits kept, at most 3).
+    #[must_use]
+    pub fn from_text(text: &str) -> Self {
+        let digits: String = text.chars().filter(char::is_ascii_digit).take(3).collect();
+        Self {
+            value: digits.parse().ok(),
+        }
+    }
+
+    /// The text the field shows.
+    #[must_use]
+    pub fn text(self) -> String {
+        self.value.map_or_else(String::new, |v| v.to_string())
+    }
 }
 
 /// The footer hint (D8, `DESIGN.md:710` draft).
@@ -56,7 +90,35 @@ pub mod heights {
     pub const LABEL: f32 = 16.0;
     /// The footer hint.
     pub const HINT: f32 = 17.0;
+    /// The transpose value (`value-lg` 24 pt / 700).
+    pub const VALUE_LG: f32 = 34.0;
+    /// The tempo value (`value-md` 17 pt / 700).
+    pub const VALUE_MD: f32 = 24.0;
+    /// The auto chip's text (11.5 pt / 700).
+    pub const CHIP: f32 = 16.0;
+    /// One line of `small` (12.5 pt): the summary, the warning, the BPM
+    /// caption, too-short.
+    pub const SMALL: f32 = 18.0;
+    /// The BPM field's text (14 pt / 700).
+    pub const BPM: f32 = 20.0;
 }
+
+/// The transpose buttons: label (also the node name), shift delta; the
+/// fifth is Auto (UX-DR16).
+pub const STEPS: [(&str, i8); 4] = [
+    ("\u{2212}12", -12),
+    ("\u{2212}1", -1),
+    ("+1", 1),
+    ("+12", 12),
+];
+pub const AUTO: &str = "Auto";
+pub const TRANSPOSE: &str = "Transpose";
+pub const TEMPO: &str = "Tempo";
+pub const DECREASE_TEMPO: &str = "Decrease tempo";
+pub const INCREASE_TEMPO: &str = "Increase tempo";
+pub const RESET_TEMPO: &str = "Reset tempo";
+pub const RESET: &str = "Reset";
+pub const BPM: &str = "BPM";
 
 /// Draws the panel over `rect` (the song region).
 pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutput {
@@ -162,13 +224,21 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
         let rows: Vec<String> = song.rows.iter().map(crate::song::Row::label).collect();
         let picker_rect =
             Rect::from_min_max(pos2(inner.left(), y), pos2(inner.right(), inner.bottom()));
-        ui.scope_builder(
-            UiBuilder::new().max_rect(picker_rect).id_salt("track"),
-            |ui| {
-                let (_, chosen) = widgets::track_picker(ui, inner.width(), &rows, song.track);
-                out.track = chosen;
-            },
-        );
+        let bottom = ui
+            .scope_builder(
+                UiBuilder::new().max_rect(picker_rect).id_salt("track"),
+                |ui| {
+                    let (resp, chosen) =
+                        widgets::track_picker(ui, inner.width(), &rows, song.track);
+                    out.track = chosen;
+                    resp.rect.bottom()
+                },
+            )
+            .inner;
+        y = bottom;
+    }
+    if let Some(song) = view.song {
+        controls(ui, inner, y, song, view, &mut out);
     }
 
     // The footer hint, 12 pt above the panel's bottom, 14 pt in.
@@ -184,4 +254,299 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
     );
     widgets::text_node_colored(ui, hrect, galley, Align2::LEFT_TOP, color);
     out
+}
+
+/// A label ("TRANSPOSE", "TEMPO") at `y` after the 12 pt gap; returns the
+/// y under it and its 4 pt gap.
+fn label(ui: &mut Ui, x: f32, y: f32, text: &str) -> f32 {
+    let y = y + sp::LABEL_GAP_TOP;
+    let galley = paint::layout_line(
+        ui.ctx(),
+        &theme::LABEL,
+        &text.to_uppercase(),
+        theme::TEXT_MUTED,
+    );
+    let r = Rect::from_min_size(pos2(x, y), vec2(galley.rect.width().ceil(), heights::LABEL));
+    widgets::text_node_colored(ui, r, galley, Align2::LEFT_TOP, theme::TEXT_MUTED);
+    y + heights::LABEL + sp::LABEL_GAP_BOTTOM
+}
+
+/// The Story 5.10 blocks under the track picker (or the file row): the
+/// transpose stepper with its auto chip and buttons, the fit summary, the
+/// official-song warning, the tempo control with Reset and the BPM field,
+/// and the too-short line.
+fn controls(
+    ui: &mut Ui,
+    inner: Rect,
+    y: f32,
+    song: &Song,
+    view: &SongPanelView<'_>,
+    out: &mut SongPanelOutput,
+) {
+    use super::theme::components::{
+        bpm_field as bf, chip_auto as ca, fit_warning as fw, song_controls as sc,
+        stepper_button as sb,
+    };
+    use ocb_core::pipeline::SHIFT_MAX;
+    let ctx = ui.ctx().clone();
+    let x = inner.left();
+    let settings = view.settings;
+    // TRANSPOSE.
+    let mut y = label(ui, x, y, TRANSPOSE);
+    let shift = settings.transpose.unwrap_or(song.fit.auto_shift);
+    let value = song::transpose_text(shift);
+    let vg = paint::layout_line(&ctx, &theme::VALUE_LG, &value, theme::TEXT);
+    let vr = Rect::from_min_size(pos2(x, y), vec2(vg.rect.width().ceil(), heights::VALUE_LG));
+    widgets::text_node_colored(ui, vr, vg, Align2::LEFT_TOP, theme::TEXT);
+    if shift == song.fit.auto_shift {
+        let cg = paint::layout_line(&ctx, &theme::CHIP, "auto", ca::FG);
+        let cw = cg.rect.width().ceil() + 2.0 * ca::PADDING_X;
+        let ch = heights::CHIP + 2.0 * ca::PADDING_Y;
+        // On the value's baseline: the chip's bottom near the value's.
+        let cr = Rect::from_min_size(
+            pos2(vr.right() + ca::GAP, (vr.bottom() - ch - 5.0).round()),
+            vec2(cw, ch),
+        );
+        ui.painter()
+            .rect_filled(cr, theme::corner(ca::RADIUS), ca::FILL);
+        let tr = Rect::from_min_size(
+            pos2(cr.left() + ca::PADDING_X, cr.top() + ca::PADDING_Y),
+            vec2(cg.rect.width().ceil(), heights::CHIP),
+        );
+        widgets::text_node_colored(ui, tr, cg, Align2::LEFT_TOP, ca::FG);
+    }
+    y += heights::VALUE_LG + sb::ROW_GAP;
+    let n = STEPS.len() as f32 + 1.0;
+    let w = ((inner.width() - sb::GAP * (n - 1.0)) / n).floor();
+    for (i, (text, delta)) in STEPS.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(x + i as f32 * (w + sb::GAP), y), vec2(w, sb::HEIGHT));
+        let to = i16::from(shift) + i16::from(*delta);
+        let ok = (-i16::from(SHIFT_MAX)..=i16::from(SHIFT_MAX)).contains(&to);
+        if widgets::stepper_button(ui, r, text, text, false, ok).clicked()
+            && let Ok(to) = i8::try_from(to)
+        {
+            out.edit = Some(SongEdit::Transpose {
+                from: settings.transpose,
+                to: Some(to),
+            });
+        }
+    }
+    let ar = Rect::from_min_size(
+        pos2(x + STEPS.len() as f32 * (w + sb::GAP), y),
+        vec2(
+            inner.right() - (x + STEPS.len() as f32 * (w + sb::GAP)),
+            sb::HEIGHT,
+        ),
+    );
+    let auto_on = settings.transpose.is_none();
+    if widgets::stepper_button(ui, ar, AUTO, AUTO, auto_on, true).clicked() && !auto_on {
+        out.edit = Some(SongEdit::Transpose {
+            from: settings.transpose,
+            to: None,
+        });
+    }
+    y += sb::HEIGHT + sc::SUMMARY_GAP;
+    // The fit summary, its counts bold; wraps at a piece.
+    let pieces = song::fit_summary(&song.fit, &song.compiled.report);
+    let summary_resp = ui.allocate_rect(
+        Rect::from_min_size(pos2(x, y), vec2(inner.width(), heights::SMALL)),
+        egui::Sense::hover(),
+    );
+    let plain = song::plain(&pieces);
+    summary_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &plain));
+    let mut px = x;
+    for (text, bold) in &pieces {
+        let (style, color) = if *bold {
+            (&theme::SMALL_BOLD, sc::SUMMARY_BOLD)
+        } else {
+            (&theme::SMALL, sc::SUMMARY_FG)
+        };
+        let g = paint::layout_line(&ctx, style, text, color);
+        let gw = g.rect.width();
+        if px + gw > inner.right() && px > x {
+            px = x;
+            y += heights::SMALL;
+        }
+        ui.painter().galley(pos2(px, y), g, color);
+        px += gw;
+    }
+    y += heights::SMALL;
+    // The official-song warning.
+    if view.songs > 0 {
+        y += fw::GAP;
+        let text = song::warning_text(view.songs);
+        let wrap = inner.width() - fw::BORDER_LEFT - 2.0 * fw::PADDING_X;
+        let g = paint::layout(
+            &ctx,
+            &theme::SMALL_STRONG,
+            &text,
+            fw::FG,
+            wrap,
+            egui::Align::Min,
+        );
+        let rows = g.rows.len().max(1) as f32;
+        let r = Rect::from_min_size(
+            pos2(x, y),
+            vec2(inner.width(), rows * heights::SMALL + 2.0 * fw::PADDING_Y),
+        );
+        ui.painter().rect_filled(r, 0, fw::FILL);
+        ui.painter().rect_filled(
+            Rect::from_min_size(r.min, vec2(fw::BORDER_LEFT, r.height())),
+            0,
+            fw::BORDER_COLOR,
+        );
+        let tr = Rect::from_min_size(
+            pos2(
+                r.left() + fw::BORDER_LEFT + fw::PADDING_X,
+                r.top() + fw::PADDING_Y,
+            ),
+            vec2(wrap, rows * heights::SMALL),
+        );
+        widgets::text_node_colored(ui, tr, g, Align2::LEFT_TOP, fw::FG);
+        y = r.bottom();
+    }
+    // TEMPO.
+    let mut y = label(ui, x, y, TEMPO);
+    let pct = settings.tempo_pct;
+    let too_short = song.too_short_count();
+    let row_mid = y + sb::SQUARE / 2.0;
+    let minus = Rect::from_min_size(pos2(x, y), vec2(sb::SQUARE, sb::SQUARE));
+    if widgets::stepper_button(
+        ui,
+        minus,
+        "\u{2212}",
+        DECREASE_TEMPO,
+        false,
+        pct > song::TEMPO_MIN,
+    )
+    .clicked()
+    {
+        out.edit = Some(SongEdit::Tempo {
+            from: pct,
+            to: pct.saturating_sub(song::TEMPO_STEP).max(song::TEMPO_MIN),
+        });
+    }
+    let value = format!("{pct} %");
+    let vcolor = if too_short > 0 {
+        sc::TOO_SHORT
+    } else {
+        theme::TEXT
+    };
+    let vg = paint::layout_line(&ctx, &theme::VALUE_MD, &value, vcolor);
+    let vw = vg.rect.width().ceil().max(sc::VALUE_MIN_WIDTH);
+    let vr = Rect::from_min_size(
+        pos2(
+            minus.right() + sb::TEMPO_GAP,
+            row_mid - heights::VALUE_MD / 2.0,
+        ),
+        vec2(vw, heights::VALUE_MD),
+    );
+    widgets::text_node_colored(ui, vr, vg, Align2::CENTER_TOP, vcolor);
+    let plus = Rect::from_min_size(
+        pos2(vr.right() + sb::TEMPO_GAP, y),
+        vec2(sb::SQUARE, sb::SQUARE),
+    );
+    if widgets::stepper_button(ui, plus, "+", INCREASE_TEMPO, false, pct < song::TEMPO_MAX)
+        .clicked()
+    {
+        out.edit = Some(SongEdit::Tempo {
+            from: pct,
+            to: (pct + song::TEMPO_STEP).min(song::TEMPO_MAX),
+        });
+    }
+    let rg_w = paint::layout_line(&ctx, &theme::STEP_LABEL, RESET, theme::TEXT)
+        .rect
+        .width()
+        .ceil();
+    let reset = Rect::from_min_size(
+        pos2(plus.right() + sb::TEMPO_GAP, y),
+        vec2(rg_w + 2.0 * sb::PADDING_X, sb::SQUARE),
+    );
+    if widgets::stepper_button(
+        ui,
+        reset,
+        RESET,
+        RESET_TEMPO,
+        false,
+        pct != song::TEMPO_DEFAULT,
+    )
+    .clicked()
+    {
+        out.edit = Some(SongEdit::Tempo {
+            from: pct,
+            to: song::TEMPO_DEFAULT,
+        });
+    }
+    // The BPM field, right-aligned with its caption.
+    let field_h = heights::BPM + 2.0 * bf::PADDING_Y;
+    let field = Rect::from_min_size(
+        pos2(inner.right() - bf::WIDTH, row_mid - field_h / 2.0),
+        vec2(bf::WIDTH, field_h),
+    );
+    let cap = paint::layout_line(&ctx, &theme::SMALL, BPM, bf::CAPTION);
+    let cap_r = Rect::from_min_size(
+        pos2(
+            field.left() - bf::GAP - cap.rect.width().ceil(),
+            row_mid - heights::SMALL / 2.0,
+        ),
+        vec2(cap.rect.width().ceil(), heights::SMALL),
+    );
+    ui.painter().galley(cap_r.min, cap, bf::CAPTION);
+    let ppp = ctx.pixels_per_point();
+    ui.painter()
+        .rect_filled(field, theme::corner(bf::RADIUS), bf::FILL);
+    ui.painter().rect_stroke(
+        field,
+        theme::corner(bf::RADIUS),
+        paint::stroke(bf::BORDER, bf::BORDER_COLOR, ppp),
+        egui::StrokeKind::Inside,
+    );
+    let current = song::bpm_for(song.base.tempo_bpm, pct).to_string();
+    let mut text = view
+        .bpm_draft
+        .map_or_else(|| current.clone(), BpmDraft::text);
+    let edit_rect = field.shrink2(vec2(bf::PADDING_X, bf::PADDING_Y));
+    let resp = ui
+        .scope_builder(UiBuilder::new().max_rect(edit_rect).id_salt("bpm"), |ui| {
+            ui.add_sized(
+                edit_rect.size(),
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt("bpm-field")
+                    .frame(egui::Frame::NONE)
+                    .font(theme::BPM_VALUE.font_id())
+                    .text_color(bf::FG)
+                    .char_limit(3)
+                    .margin(vec2(0.0, 0.0)),
+            )
+        })
+        .inner;
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(true, &current, &text, "");
+        info.label = Some(BPM.to_owned());
+        info.hint_text = None;
+        info
+    });
+    let draft = BpmDraft::from_text(&text);
+    if resp.has_focus() {
+        out.bpm_draft = Some(draft);
+    } else if resp.lost_focus()
+        && let Some(bpm) = draft.value.map(u32::from)
+    {
+        let to = song::pct_for(song.base.tempo_bpm, bpm);
+        if to != pct {
+            out.edit = Some(SongEdit::Tempo { from: pct, to });
+        }
+    }
+    y += sb::SQUARE;
+    if too_short > 0 {
+        y += sc::TOO_SHORT_GAP;
+        let g = paint::layout_line(
+            &ctx,
+            &theme::SMALL,
+            &song::too_short_text(too_short),
+            sc::TOO_SHORT,
+        );
+        let r = Rect::from_min_size(pos2(x, y), vec2(g.rect.width().ceil(), heights::SMALL));
+        widgets::text_node_colored(ui, r, g, Align2::LEFT_TOP, sc::TOO_SHORT);
+    }
 }
