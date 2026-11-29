@@ -4,9 +4,9 @@
 //! gamepad panel (the compact grid below 1280 pt, Story 4.9), with the
 //! gate's inline hint under the legend while the gamepad is blocked (Story
 //! 4.6, 4.8); the bottom
-//! bar shows STOP and the safety note, its Play/Listen slots reserved and
-//! empty (Story 4.7); the song panel and the note view show the loaded
-//! song or the empty state (Story 5.7).
+//! bar shows Listen (Story 5.11), STOP and the safety note, its Play slots
+//! reserved and empty (Story 4.7); the song panel and the note view show
+//! the loaded song or the empty state (Story 5.7).
 
 use egui::{Rect, Stroke, Ui, UiBuilder, pos2};
 
@@ -46,6 +46,21 @@ pub struct SongView<'a> {
     /// 5.10).
     pub settings: crate::song::Settings,
     pub bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
+    /// The PC preview (Story 5.11).
+    pub preview: PreviewView<'a>,
+}
+
+/// What the preview controls show (Story 5.11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewView<'a> {
+    /// A preview can start (a song is loaded).
+    pub allowed: bool,
+    /// Starting or playing: ■ and Listen stop it.
+    pub active: bool,
+    /// The playhead while it plays (the audio clock).
+    pub playhead_us: Option<u64>,
+    /// The audio failure for the header line.
+    pub error: Option<&'a str>,
 }
 
 /// [`show`] with the song panel and the note view's content (Story 5.7).
@@ -92,6 +107,7 @@ pub fn show_with(
                         roll: song.roll,
                         view: song.view,
                         cursor_us: song.cursor_us,
+                        preview: song.preview,
                     },
                 );
             }
@@ -106,7 +122,16 @@ pub fn show_with(
                 out.pad = gamepad::show(ui, rect, &view);
             }
             if id == RegionId::Bottom {
-                out.stop_clicked = bottom_bar::show(ui, rect).stop_clicked;
+                let bar = bottom_bar::show(
+                    ui,
+                    rect,
+                    &bottom_bar::BarView {
+                        listen_enabled: song.preview.allowed,
+                        listen_playing: song.preview.active,
+                    },
+                );
+                out.stop_clicked = bar.stop_clicked;
+                out.listen_clicked = bar.listen_clicked;
             }
         });
     }
@@ -118,6 +143,8 @@ pub fn show_with(
 pub struct MainOutput {
     /// STOP was activated (click, Enter with focus, AccessKit click).
     pub stop_clicked: bool,
+    /// Listen was activated (Story 5.11).
+    pub listen_clicked: bool,
     /// What the pointer did on the gamepad.
     pub pad: PadInput,
     /// The song panel's Open… and track choice (Story 5.7).

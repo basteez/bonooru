@@ -325,7 +325,8 @@ fn ui_hits(src: &str) -> Vec<String> {
 }
 
 /// Test isolation in `app/gui/tests`: no real worker (`App::new(`,
-/// `App::with_smoke(`), no real backend or log.
+/// `App::with_smoke(`), no real backend or log, no real audio device
+/// (`RodioBackend`, Story 5.11).
 fn test_hits(src: &str) -> Vec<String> {
     let t = tokens(src);
     let mut out = Vec::new();
@@ -344,6 +345,10 @@ fn test_hits(src: &str) -> Vec<String> {
         }
         if seq(&t, i, &["worker", "::", "spawn", "("]) {
             out.push("worker::spawn(".to_owned());
+        }
+        // Story 5.11: no real audio device either (the fake backend only).
+        if t[i] == "RodioBackend" {
+            out.push("RodioBackend".to_owned());
         }
     }
     out
@@ -409,6 +414,7 @@ fn g13_scanners_self_test() {
         ("let b = SerialBackend::new();", "SerialBackend"),
         ("let l = Logger::start();", "Logger::start("),
         ("worker::spawn(b, l, w)", "worker::spawn("),
+        ("RodioBackend::system()", "RodioBackend"),
     ] {
         assert_eq!(test_hits(bad), vec![want.to_owned()], "{bad}");
     }

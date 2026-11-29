@@ -11,6 +11,7 @@ mod timing;
 pub use fit::{
     Fit, FitInput, FitNote, FitReport, FitStatus, SHIFT_MAX, fit, mono, percent_in_range,
 };
+pub(crate) use timing::button_bit;
 pub use timing::{
     CompileReport, Compiled, NoteRef, SongHit, T_US_LIMIT, TimedState, Timeline, compile,
 };

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Context, ThemePreference};
+use ocb_audio::{AudioHandle, Backend, Event as AudioEvent, RodioBackend};
 use ocb_core::profile::{Profile, Resolved, Source};
 use ocb_core::protocol::Info;
 use ocb_services::log::{LogHandle, Logger};
@@ -21,6 +22,7 @@ use crate::leds::{self, LedTracker, Leds};
 use crate::loader::{
     self, Dialog, FilePicker, Job, Loader, NativePicker, NoPicker, Outcome, Request,
 };
+use crate::preview::{self, Preview, StopReason, Trigger};
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
 use crate::song::{Settings, SongEdit};
@@ -45,6 +47,29 @@ pub enum Mode {
 pub const EVENTS_KEPT: usize = 64;
 /// How long `on_exit` waits for the worker thread (Story 4.4 AC 2).
 pub const WORKER_EXIT_LIMIT: Duration = Duration::from_millis(500);
+/// How long `on_exit` waits for the audio thread (Story 5.11).
+pub const AUDIO_EXIT_LIMIT: Duration = Duration::from_millis(500);
+/// The repaint interval while the preview plays (about 60 Hz, D4).
+pub const PREVIEW_FRAME: Duration = Duration::from_millis(16);
+
+/// The audio backend of the test constructors: every open fails, so a test
+/// that never injects a backend never touches a device (the real one is
+/// `App::new`'s; tests inject the fake with [`App::audio_backend`]).
+#[derive(Debug)]
+struct NoAudio;
+
+impl Backend for NoAudio {
+    fn open(
+        &mut self,
+        _errors: ocb_audio::Sender<ocb_audio::StreamError>,
+    ) -> Result<Box<dyn ocb_audio::Output>, String> {
+        Err("no audio backend".to_owned())
+    }
+
+    fn default_device(&mut self) -> Option<String> {
+        None
+    }
+}
 
 /// The UI's monotonic clock: the time since the app started (Story 4.5:
 /// the LEDs judge how long ago the UI received a snapshot). Tests pass a
@@ -271,6 +296,12 @@ pub struct App {
     picker: Box<dyn FilePicker>,
     /// For the loader's and the dialog's wakers.
     ctx: Context,
+    /// The audio thread (`None` only if it could not start; Story 5.11).
+    audio: Option<AudioHandle>,
+    /// The PC preview's state.
+    preview: Preview,
+    /// The audio failure shown in the note-view header (UX-DR34).
+    audio_error: Option<String>,
 }
 
 impl App {
@@ -296,6 +327,7 @@ impl App {
         Self::build(cc, mode, link, clock, app_log)
             .profile(profiles::load())
             .file_picker(Box::new(NativePicker))
+            .audio_backend(Box::new(RodioBackend::system()))
     }
 
     /// Builds the app on a worker the caller started (tests: a fake
@@ -368,7 +400,21 @@ impl App {
             dialog: Dialog::default(),
             picker: Box::new(NoPicker),
             ctx: cc.egui_ctx.clone(),
+            audio: ocb_audio::spawn(Box::new(NoAudio), repaint_waker(&cc.egui_ctx)).ok(),
+            preview: Preview::Idle,
+            audio_error: None,
         }
+    }
+
+    /// This app playing the preview through `backend` (tests: the fake;
+    /// `App::new`: the system output). The output opens on the first play.
+    #[must_use]
+    pub fn audio_backend(mut self, backend: Box<dyn Backend>) -> Self {
+        if let Some(mut old) = self.audio.take() {
+            let _ = old.shut_down(AUDIO_EXIT_LIMIT);
+        }
+        self.audio = ocb_audio::spawn(backend, repaint_waker(&self.ctx)).ok();
+        self
     }
 
     /// This app opening files with `picker` (tests: a fake dialog).
@@ -495,6 +541,7 @@ impl App {
             self.pending = self.pending.saturating_sub(1);
             match out {
                 Outcome::Opened { song, generation } => {
+                    self.preview_stop(StopReason::Song);
                     self.log.log("song", song.opened_line());
                     let song_track = song.track;
                     self.roll_song = Some(RollSong::new(&song, &self.profile.profile));
@@ -510,6 +557,7 @@ impl App {
                     self.bpm_draft = None;
                 }
                 Outcome::Settings { song, generation } if generation == self.song_generation => {
+                    self.preview_stop(StopReason::Settings);
                     self.log.log("song", song.settings_line());
                     let roll = RollSong::new(&song, &self.profile.profile);
                     // A tempo change keeps the cursor and the Roll's left
@@ -533,6 +581,7 @@ impl App {
                         .log("song", format!("{} stale=1", song.settings_line()));
                 }
                 Outcome::Track { song, generation } if generation == self.song_generation => {
+                    self.preview_stop(StopReason::Track);
                     self.log.log("song", song.track_line());
                     let roll = RollSong::new(&song, &self.profile.profile);
                     // A track change keeps the zoom; the start and the
@@ -554,6 +603,145 @@ impl App {
         }
         if let Some(Some(path)) = self.dialog.take() {
             self.open_path(path);
+        }
+    }
+
+    /// Whether a preview can start now: a song is loaded (Epic 6 adds the
+    /// countdown and Play to this gate).
+    #[must_use]
+    pub fn preview_allowed(&self) -> bool {
+        self.song.is_some()
+    }
+
+    /// The preview's state (Story 5.11).
+    #[must_use]
+    pub fn preview(&self) -> Preview {
+        self.preview
+    }
+
+    /// The audio failure shown in the header, if any.
+    #[must_use]
+    pub fn audio_error(&self) -> Option<&str> {
+        self.audio_error.as_deref()
+    }
+
+    /// The playhead while the preview plays: the audio clock, within the
+    /// song; `None` when it does not play.
+    #[must_use]
+    pub fn preview_position_us(&self) -> Option<u64> {
+        if !self.preview.playing() {
+            return None;
+        }
+        let at = self.audio.as_ref().map_or(0, AudioHandle::position_us);
+        let end = self.roll_song.as_ref().map_or(u64::MAX, |r| r.duration_us);
+        Some(at.min(end))
+    }
+
+    /// Starts the preview from the cursor (AC 1). A play already running
+    /// is replaced (a ruler click restarts it).
+    fn preview_start(&mut self, trigger: Trigger) {
+        if !self.preview_allowed() {
+            return;
+        }
+        let Some(song) = self.song.as_ref() else {
+            return;
+        };
+        let tones = ocb_core::preview::tones(&song.compiled.timeline, &self.profile.profile);
+        let from_us = self.cursor_us;
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.try_play(tones, from_us, preview::PREVIEW_VOLUME))
+        {
+            self.preview = Preview::Starting { from_us, trigger };
+        }
+    }
+
+    /// Stops a starting or playing preview; the `preview end` line and the
+    /// cursor rule follow when the thread reports the position (D5).
+    fn preview_stop(&mut self, reason: StopReason) {
+        if !self.preview.active() {
+            return;
+        }
+        if self.audio.as_ref().is_some_and(AudioHandle::try_stop) {
+            self.preview = Preview::Stopping { reason };
+        }
+    }
+
+    /// Listen and Space: stop while active, else start.
+    fn preview_toggle(&mut self, trigger: Trigger, reason: StopReason) {
+        if self.preview.active() {
+            self.preview_stop(reason);
+        } else {
+            self.preview_start(trigger);
+        }
+    }
+
+    /// The audio thread's news since the last frame (first pass of
+    /// `logic`, so a hidden window still ends or fails a preview).
+    fn audio_drain(&mut self) {
+        while let Some(e) = self.audio.as_ref().and_then(AudioHandle::try_take) {
+            match e {
+                AudioEvent::Opened { rate } => {
+                    self.log.log("preview", format!("device open rate={rate}"));
+                }
+                AudioEvent::Started { from_us } => {
+                    // Stopped before it started: the stop is queued behind.
+                    if let Preview::Starting { trigger, .. } = self.preview {
+                        self.preview = Preview::Playing { from_us, trigger };
+                        self.audio_error = None;
+                        self.log
+                            .log("preview", preview::start_line(from_us, trigger));
+                    }
+                }
+                AudioEvent::Stopped { at_us } => {
+                    if let Preview::Stopping { reason } = self.preview {
+                        self.log
+                            .log("preview", preview::stop_line(at_us, reason.name()));
+                        if reason.by_user() {
+                            let end = self.roll_song.as_ref().map_or(at_us, |r| r.duration_us);
+                            self.set_cursor(at_us.min(end), "preview");
+                        }
+                    }
+                    if !matches!(self.preview, Preview::Starting { .. }) {
+                        self.preview = Preview::Idle;
+                    }
+                }
+                AudioEvent::Ended { at_us } => {
+                    match self.preview {
+                        // The cursor never moves while the preview plays, so
+                        // the end leaves it at the start point and Space
+                        // replays the passage (D5).
+                        Preview::Playing { .. } => {
+                            self.log.log("preview", preview::stop_line(at_us, "ended"));
+                            self.preview = Preview::Idle;
+                        }
+                        Preview::Stopping { reason } => {
+                            self.log
+                                .log("preview", preview::stop_line(at_us, reason.name()));
+                            self.preview = Preview::Idle;
+                        }
+                        Preview::Idle | Preview::Starting { .. } => {}
+                    }
+                }
+                AudioEvent::Failed { reason, at_us } => {
+                    self.log
+                        .log("preview", format!("device error reason={reason}"));
+                    if self.preview != Preview::Idle {
+                        let at = at_us.unwrap_or(self.cursor_us);
+                        self.log.log("preview", preview::stop_line(at, "error"));
+                    }
+                    self.preview = Preview::Idle;
+                    self.audio_error = Some(reason);
+                }
+                AudioEvent::Reopened => {
+                    self.log.log("preview", "device reopened");
+                    self.audio_error = None;
+                }
+                AudioEvent::Note { text } => {
+                    self.log.log("preview", format!("device note text={text}"));
+                }
+            }
         }
     }
 
@@ -731,6 +919,8 @@ impl App {
     /// became of it (also returned). Harmless without a worker. Epic 6's countdown and Play
     /// reuse it.
     pub fn request_stop(&mut self, source: StopSource) -> CommandResult {
+        // "Esc stops at any time": the preview too (Story 5.11 D5).
+        self.preview_stop(StopReason::Stop);
         let result = self.send_stop();
         self.log.log(
             "stop",
@@ -1156,6 +1346,10 @@ impl eframe::App for App {
         {
             link.drain(now);
         }
+        // The preview's news (Story 5.11), also with the window hidden.
+        if ctx.current_pass_index() == 0 {
+            self.audio_drain();
+        }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
         // events (review 2026-11-27). Idempotent within a frame.
@@ -1256,6 +1450,12 @@ impl eframe::App for App {
                     cursor_us: self.cursor_us,
                     settings: self.target_settings,
                     bpm_draft: self.bpm_draft,
+                    preview: crate::ui::main_screen::PreviewView {
+                        allowed: self.preview_allowed(),
+                        active: self.preview.active(),
+                        playhead_us: self.preview_position_us(),
+                        error: self.audio_error.as_deref(),
+                    },
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -1283,7 +1483,28 @@ impl eframe::App for App {
                         self.roll_view = roll.view;
                         if let Some(t) = roll.cursor {
                             self.set_cursor(t, "ruler");
+                            // A ruler click while previewing restarts there.
+                            if self.preview.active() {
+                                self.preview_start(Trigger::Ruler);
+                            }
                         }
+                    }
+                    // The preview's triggers (AC 1–5): Space, Listen, the
+                    // header ▶ / ■ and Retry.
+                    if keys.listen {
+                        self.preview_toggle(Trigger::Space, StopReason::Space);
+                    }
+                    if out.listen_clicked {
+                        self.preview_toggle(Trigger::Listen, StopReason::Listen);
+                    }
+                    if out.note_view.play && !self.preview.active() {
+                        self.preview_start(Trigger::Header);
+                    }
+                    if out.note_view.stop {
+                        self.preview_stop(StopReason::Header);
+                    }
+                    if out.note_view.retry {
+                        self.preview_start(Trigger::Retry);
                     }
                 }
                 if out.stop_clicked && stop.is_none() {
@@ -1308,6 +1529,10 @@ impl eframe::App for App {
                 // Every pass: a discarded first pass loses its request.
                 if let Some(d) = self.last_pad_wake {
                     ui.ctx().request_repaint_after(d);
+                }
+                // The playhead moves while the preview starts or plays.
+                if self.preview != Preview::Idle {
+                    ui.ctx().request_repaint_after(PREVIEW_FRAME);
                 }
             }
             Mode::Gallery => gallery::show(ui, &mut self.modals),
@@ -1356,6 +1581,9 @@ impl eframe::App for App {
         // Shutdown, then a bounded join: the port closes (DTR falls) and
         // the exit never hangs on the worker (Story 4.4 AC 2).
         let _ = self.shut_down_link();
+        if let Some(a) = self.audio.as_mut() {
+            let _ = a.shut_down(AUDIO_EXIT_LIMIT);
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

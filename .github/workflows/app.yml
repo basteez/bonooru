@@ -56,8 +56,9 @@ jobs:
 
       # What eframe/wgpu/winit need to build and to run under Xvfb (X11
       # only, AD-18; lavapipe gives wgpu a software Vulkan adapter), and
-      # libudev-dev for serialport's port enumeration (Story 4.4). No
-      # Wayland or ALSA: ALSA returns with Story 5.11.
+      # libudev-dev for serialport's port enumeration (Story 4.4), and
+      # libasound2-dev for the audio preview (`ocb-audio`, rodio/cpal on
+      # ALSA, Story 5.11). No Wayland. The smoke runs never open audio.
       - name: Linux system dependencies
         if: runner.os == 'Linux'
         run: |
@@ -65,7 +66,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libudev-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb mesa-vulkan-drivers libegl1 libgl1-mesa-dri
+            libasound2-dev xvfb mesa-vulkan-drivers libegl1 libgl1-mesa-dri
 
       - uses: Swatinem/rust-cache@v2
         with:

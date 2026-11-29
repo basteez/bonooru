@@ -25,6 +25,9 @@ ocb-core = { path = "../core" }
 # backends are for the tests only (CI checks `ocb-sim` is not in this
 # crate's normal dependency graph).
 ocb-services = { path = "../services" }
+# The audio preview's output (Story 5.11): rodio on its own thread. Without
+# `fake`: the fake backend is for the tests only.
+ocb-audio = { path = "../audio" }
 eframe = { version = "=0.37.0", default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -53,6 +56,8 @@ winit = { version = "=0.30.13", default-features = false, features = ["x11"] }
 egui_kittest = { version = "=0.37.0", features = ["eframe"] }
 # Tests never start the real backend or write the real log (Story 4.4).
 ocb-services = { path = "../services", features = ["sim"] }
+# The fake audio backend (Story 5.11): tests never open a real device.
+ocb-audio = { path = "../audio", features = ["fake"] }
 # The fake controller's configuration (Story 4.6: a controller reporting
 # another `proto_ver`). Dev-only: never in the shipped graph.
 ocb-sim = { path = "../sim" }

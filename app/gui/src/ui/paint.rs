@@ -668,6 +668,68 @@ pub fn paint_drop_icon(painter: &Painter, rect: Rect, color: Color32, ppp: f32) 
     }
 }
 
+/// The points of a `WING_POINTS`-gon on an ellipse centred at `c` with
+/// radii `rx`, `ry`, turned by `deg` degrees (screen coordinates, y down,
+/// positive clockwise as in SVG `rotate`).
+#[must_use]
+pub fn ellipse_points(c: Pos2, rx: f32, ry: f32, deg: f32, n: usize) -> Vec<Pos2> {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let n = n.max(3);
+    (0..n)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / n as f32;
+            let (x, y) = (rx * t.cos(), ry * t.sin());
+            pos2(c.x + x * cos - y * sin, c.y + x * sin + y * cos)
+        })
+        .collect()
+}
+
+/// The Listen icon (Story 5.11, `components.fairy-orb-icon`) in `rect`
+/// (its 22 pt box): the amber glow (only when `enabled`), one pair of leaf
+/// wings (convex polygons, faint cream fill, cream outline), the cream
+/// core and two amber sparkle dots. Convex shapes only; no node.
+pub fn paint_listen_icon(painter: &Painter, rect: Rect, enabled: bool, ppp: f32) {
+    use theme::components::listen_icon as li;
+    let k = rect.width() / li::SIZE;
+    let at = |x: f32, y: f32| pos2(rect.left() + x * k, rect.top() + y * k);
+    if enabled {
+        let (gx, gy, gr) = li::GLOW;
+        let glow = Rect::from_center_size(at(gx, gy), vec2(2.0 * gr * k, 2.0 * gr * k));
+        paint_glow(
+            painter,
+            glow,
+            gr * k,
+            theme::glow::ORB,
+            li::GLOW_COLOR.gamma_multiply(li::GLOW_OPACITY),
+        );
+    }
+    let (wx, wy) = li::WING;
+    for (cx, tilt) in [(wx, -li::WING_TILT), (li::SIZE - wx, li::WING_TILT)] {
+        let pts = ellipse_points(
+            at(cx, wy),
+            li::WING_RX * k,
+            li::WING_RY * k,
+            tilt,
+            li::WING_POINTS,
+        );
+        let _ = fill_convex(
+            painter,
+            pts,
+            li::WING_COLOR.gamma_multiply(li::WING_FILL_OPACITY),
+            stroke(
+                li::WING_STROKE * k,
+                li::WING_COLOR.gamma_multiply(li::WING_STROKE_OPACITY),
+                ppp,
+            ),
+        );
+    }
+    let (cx, cy, cr) = li::CORE;
+    painter.circle_filled(at(cx, cy), cr * k, li::CORE_COLOR);
+    for (x, y, r, a) in li::SPARKLES {
+        painter.circle_filled(at(x, y), r * k, li::SPARKLE_COLOR.gamma_multiply(a));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]

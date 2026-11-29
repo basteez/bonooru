@@ -34,6 +34,9 @@ use super::theme::{
 pub const ZOOM_MIN: f32 = 4.0;
 pub const ZOOM_MAX: f32 = 800.0;
 pub const ZOOM_DEFAULT: f32 = 50.0;
+/// Where a followed playhead lands after a page: this share of the span in
+/// from the left edge (Story 5.11).
+pub const FOLLOW_LEAD: f64 = 0.1;
 
 /// Ruler ticks closer than this are thinned (D5).
 pub const TICK_MIN_GAP: f32 = 6.0;
@@ -873,6 +876,21 @@ pub fn show(
     view: RollView,
     cursor_us: u64,
 ) -> RollOutput {
+    show_with_playhead(ui, body, song, view, cursor_us, None)
+}
+
+/// [`show`] while the preview plays (Story 5.11): the playhead is drawn at
+/// `playhead_us` instead of the cursor, and the view follows it: when it
+/// leaves the visible span, the view pages so it sits 10 % in from the
+/// left edge.
+pub fn show_with_playhead(
+    ui: &mut Ui,
+    body: Rect,
+    song: &RollSong,
+    view: RollView,
+    cursor_us: u64,
+    playhead_us: Option<u64>,
+) -> RollOutput {
     let n = lane_count(song.range);
     let lay = layout(body, n, song.ghosts.zones());
     let mut view = view;
@@ -923,11 +941,13 @@ pub fn show(
         view.scroll_y -= d.y;
     }
     view.scroll_y = clamp_scroll(view.scroll_y, n, lay.lane_h, lay.lanes_area());
-    view.start_us = clamp_start(
-        view.start_us as f64,
-        song.duration_us,
-        span_us(lay.lanes.width(), view.px_per_s),
-    );
+    let span = span_us(lay.lanes.width(), view.px_per_s);
+    if let Some(p) = playhead_us
+        && (p < view.start_us || p >= view.start_us.saturating_add(span))
+    {
+        view.start_us = clamp_start(p as f64 - span as f64 * FOLLOW_LEAD, song.duration_us, span);
+    }
+    view.start_us = clamp_start(view.start_us as f64, song.duration_us, span);
     if resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
         && p.y < lay.ruler.bottom()
@@ -936,7 +956,10 @@ pub fn show(
         let t = to_us(t_of(p.x - lay.lanes.left(), &view)).min(song.duration_us);
         cursor = Some(t);
     }
-    let cursor_now = cursor.unwrap_or(cursor_us).min(song.duration_us);
+    let cursor_now = playhead_us
+        .or(cursor)
+        .unwrap_or(cursor_us)
+        .min(song.duration_us);
     let (drawn, ghosts) = paint_roll(ui, &lay, song, &view, n, cursor_now);
     RollOutput {
         view,

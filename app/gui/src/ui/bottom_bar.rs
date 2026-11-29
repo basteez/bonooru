@@ -1,9 +1,10 @@
-//! The bottom bar in its Epic 4 form (Story 4.7, UX-DR39): three reserved
-//! slots for Play from cursor, Play from start and Listen (empty until
-//! Epics 5–6: nothing drawn, no AccessKit node, nothing focusable), the
-//! two-line safety note, and STOP at the right edge (`button-stop-idle`,
-//! always enabled). Laid out left to right with `components.bottom-bar`
-//! padding and gaps, every element vertically centred.
+//! The bottom bar (Story 4.7, UX-DR39): two reserved slots for Play from
+//! cursor and Play from start (empty until Epic 6: nothing drawn, no
+//! AccessKit node, nothing focusable), Listen in the third slot (Story
+//! 5.11, UX-DR33), the two-line safety note, and STOP at the right edge
+//! (`button-stop-idle`, always enabled). Laid out left to right with
+//! `components.bottom-bar` padding and gaps, every element vertically
+//! centred.
 
 use egui::{Align, Align2, Context, Id, Rect, Ui, pos2, vec2};
 
@@ -17,7 +18,7 @@ pub struct BarLayout {
     pub play_cursor: Rect,
     /// Reserved: Play from start (Epic 6).
     pub play_start: Rect,
-    /// Reserved: Listen (Epic 5).
+    /// Listen (Story 5.11).
     pub listen: Rect,
     /// The safety note's area (full bar height; the text is centred in it).
     pub safety: Rect,
@@ -82,21 +83,40 @@ pub fn stop_id() -> Id {
     Id::unique("bottom-bar-stop")
 }
 
+/// Listen's stable id.
+#[must_use]
+pub fn listen_id() -> Id {
+    Id::unique("bottom-bar-listen")
+}
+
+/// What the bar shows (Story 5.11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarView {
+    /// Listen can start a preview (a song is loaded).
+    pub listen_enabled: bool,
+    /// The preview is starting or playing (Listen stops it).
+    pub listen_playing: bool,
+}
+
 /// What the bar reports for the frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BottomBarOutput {
     /// STOP was activated (click, Enter with focus, AccessKit click).
     pub stop_clicked: bool,
+    /// Listen was activated.
+    pub listen_clicked: bool,
 }
 
 /// Draws the bar's content over `bar` (the region background is the
-/// caller's): nothing in the slots, the safety note, STOP.
-pub fn show(ui: &mut Ui, bar: Rect) -> BottomBarOutput {
+/// caller's): nothing in the Play slots, Listen, the safety note, STOP.
+pub fn show(ui: &mut Ui, bar: Rect, view: &BarView) -> BottomBarOutput {
     let l = layout(bar, stop_width(ui.ctx()));
+    let listen = widgets::listen_button(ui, l.listen, view.listen_enabled, view.listen_playing);
     safety_note(ui, l.safety);
     let resp = widgets::stop_button(ui, l.stop);
     BottomBarOutput {
         stop_clicked: resp.clicked(),
+        listen_clicked: view.listen_enabled && listen.clicked(),
     }
 }
 

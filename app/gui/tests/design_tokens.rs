@@ -1498,3 +1498,81 @@ fn g3_song_control_tokens() {
     );
     assert_eq!(colour(&field("fit-warning", "foreground")), fw::FG);
 }
+
+/// G.3 (Story 5.11): the Listen button and its icon match `DESIGN.md`'s
+/// `button-listen`, `fairy-orb-icon` and `button-disabled`.
+#[test]
+fn g3_listen_tokens() {
+    use theme::components::{button_listen as bl, listen_icon as li};
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let rounded = |v: &str| -> f32 {
+        let n = v
+            .trim()
+            .strip_prefix("{rounded.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}`"));
+        theme::rounded_tokens()
+            .iter()
+            .find(|(k, _)| *k == n)
+            .unwrap()
+            .1
+    };
+    let border = |v: &str| -> (f32, egui::Color32) {
+        let mut parts = v.split_whitespace();
+        let w = px(parts.next().unwrap(), v);
+        (w, colour(parts.last().unwrap()))
+    };
+    assert_eq!(colour(&field("button-listen", "background")), bl::FILL);
+    assert_eq!(
+        border(&field("button-listen", "border")),
+        (bl::BORDER, bl::BORDER_COLOR)
+    );
+    assert_eq!(colour(&field("button-listen", "foreground")), bl::FG);
+    assert_eq!(rounded(&field("button-listen", "radius")), bl::RADIUS);
+    assert_eq!(
+        field("fairy-orb-icon", "size"),
+        "'{spacing.orb-icon-size}'".trim_matches('\'')
+    );
+    assert!((li::SIZE - theme::spacing::ORB_ICON_SIZE).abs() < f32::EPSILON);
+    assert_eq!(colour(&field("fairy-orb-icon", "core")), li::CORE_COLOR);
+    assert!(field("fairy-orb-icon", "glow").contains("{colors.amber}"));
+    assert_eq!(li::GLOW_COLOR, theme::AMBER);
+    let wings = field("fairy-orb-icon", "wings");
+    assert!(wings.contains("one pair") && wings.contains("{colors.text}"));
+    assert!(wings.contains("85 %") && wings.contains("22 %"));
+    assert_eq!(li::WING_COLOR, theme::TEXT);
+    assert!((li::WING_STROKE_OPACITY - 0.85).abs() < f32::EPSILON);
+    assert!((li::WING_FILL_OPACITY - 0.22).abs() < f32::EPSILON);
+    assert!(field("fairy-orb-icon", "sparkle").contains("{colors.amber}"));
+    assert_eq!(li::SPARKLE_COLOR, theme::AMBER);
+    assert_eq!(li::SPARKLES.len(), 2);
+    assert_eq!(
+        colour(&field("button-disabled", "background")),
+        theme::PANEL_RAISED
+    );
+    assert_eq!(
+        border(&field("button-disabled", "border")),
+        (1.0, theme::RULE_STRONG)
+    );
+}
