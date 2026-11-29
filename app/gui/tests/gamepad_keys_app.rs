@@ -48,6 +48,11 @@ use ocb_services::sim::{Device, FakeBackend, FakePort};
 use ocb_services::worker::{Clock as _, FakeClock};
 use ocb_sim::{ControllerConfig, FakeController};
 
+/// Tabs from nothing focused to the gamepad panel: the three LEDs, then
+/// (Story 5.7) the song panel's Open… pill, the empty state's Open… and its
+/// four example chips, then the panel.
+const TABS_TO_PANEL: usize = 10;
+
 const CU: &str = "/dev/cu.usbmodem2101";
 const SERIAL: &str = "53032847189C2E9C";
 /// The bound of every wait on the worker or log thread (review
@@ -499,7 +504,7 @@ fn sample_dialog() -> ModalSpec {
 /// frame) and on a stick gives the panel focus, kept through the press,
 /// the hold and the release; a click elsewhere, an unmodified Esc, a dialog
 /// and a window blur (an event, and a hidden window in a `logic`-only
-/// frame) take it, one line each; Tab × 4 and an AccessKit `Focus` give it
+/// frame) take it, one line each; Tab × TABS_TO_PANEL and an AccessKit `Focus` give it
 /// with `source=tab` and `source=other`.
 #[test]
 fn g25_focus_gain_and_loss() {
@@ -587,8 +592,8 @@ fn g25_focus_gain_and_loss() {
     r.frame(FRAME_US);
     assert_eq!(r.focused(), None);
     assert_eq!(r.app_pads()[n..], ["keys=off reason=window_blur"]);
-    // Tab × 4 from nothing focused.
-    for _ in 0..4 {
+    // Tab × TABS_TO_PANEL from nothing focused.
+    for _ in 0..TABS_TO_PANEL {
         r.h.key_press(Key::Tab);
         r.frame(0);
     }
@@ -655,7 +660,7 @@ fn g25_focus_lock() {
                 let p = r.panel_spot();
                 r.click(p);
             } else {
-                for _ in 0..4 {
+                for _ in 0..TABS_TO_PANEL {
                     r.h.key_press(Key::Tab);
                     r.frame(0);
                 }
@@ -1617,7 +1622,7 @@ fn g25_h36_dry_run() {
             .any(|l| l.starts_with("gate gamepad=on gamepad_reason=none ")),
         "{setup:?}"
     );
-    // Step 1: click empty panel space; Esc; Tab × 4.
+    // Step 1: click empty panel space; Esc; Tab × TABS_TO_PANEL.
     let spot = r.panel_spot();
     r.click(spot);
     r.frame(FRAME_US);
@@ -1645,12 +1650,12 @@ fn g25_h36_dry_run() {
         .position(|x| x == "pad keys=off reason=esc")
         .unwrap_or_else(|| panic!("{l:?}"));
     assert!(req < off, "{l:?}");
-    for _ in 0..4 {
+    for _ in 0..TABS_TO_PANEL {
         r.h.key_press(Key::Tab);
         r.frame(0);
     }
     r.frame(FRAME_US);
-    let l = print(&r, &mut seen, "step 1c (Tab four times)");
+    let l = print(&r, &mut seen, "step 1c (Tab to the panel)");
     assert!(l.contains(&"pad keys=on source=tab".to_owned()), "{l:?}");
     assert!(r.panel_has_focus());
     // Step 2: quick L.
@@ -1779,7 +1784,9 @@ fn g25_h36_dry_run() {
         vec![0x0004, 0x000c, 0x0004, 0x0000],
         "{l:?}"
     );
-    // Step 7: Enter; W + ArrowUp; ArrowLeft + D; Enter.
+    // Step 7: Enter; W + ArrowUp; ArrowLeft + D; Enter. One count from
+    // before the step: the hat states may still be on their way when the
+    // last Enter is tapped (CI flake 2026-11-29, Story 5.7).
     let n = r.direct().len();
     r.tap_key(Key::Enter);
     r.settle(n + 2);
@@ -1794,9 +1801,9 @@ fn g25_h36_dry_run() {
         r.key_up(second);
         r.frame(FRAME_US * 6);
     }
-    let n = r.direct().len();
+    r.settle(n + 8);
     r.tap_key(Key::Enter);
-    r.settle(n + 2);
+    r.settle(n + 10);
     let l = print(
         &r,
         &mut seen,

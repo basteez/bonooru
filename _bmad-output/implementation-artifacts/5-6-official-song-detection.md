@@ -4,7 +4,7 @@ baseline_commit: 256e424
 
 # Story 5.6: Official-song detection
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 

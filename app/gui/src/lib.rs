@@ -7,7 +7,9 @@ pub mod cli;
 pub mod gamepad;
 pub mod gating;
 pub mod leds;
+pub mod loader;
 pub mod smoke;
+pub mod song;
 pub mod stop;
 pub mod ui;
 

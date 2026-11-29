@@ -1012,3 +1012,183 @@ fn g3_parser_rejects_unknown_shapes() {
         );
     }
 }
+
+/// Story 5.7: the drop zone, track picker, button-small, panel tab, banner
+/// and banner name tab constants against `DESIGN.md`'s fields (colours as
+/// `{colors.<name>}`, radii as `{rounded.<name>}` or px, borders as
+/// `<w>px [dashed ]{colors.<name>}`).
+#[test]
+fn g3_song_tokens() {
+    use theme::components::{
+        banner_dialogue as bd, button_small as bs, drop_zone as dz, panel_tab as pt,
+        track_picker as tp,
+    };
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let radius = |v: &str| -> f32 {
+        let first = v.split_whitespace().next().unwrap();
+        match first
+            .strip_prefix("{rounded.")
+            .and_then(|r| r.strip_suffix('}'))
+        {
+            Some(n) => {
+                theme::rounded_tokens()
+                    .iter()
+                    .find(|(k, _)| *k == n)
+                    .unwrap_or_else(|| panic!("no rounded `{n}`"))
+                    .1
+            }
+            None => px(first, v),
+        }
+    };
+    // `<w>px [dashed ]{colors.x}`.
+    let border = |v: &str| -> (f32, egui::Color32) {
+        let mut parts = v.split_whitespace();
+        let w = px(parts.next().unwrap(), v);
+        let c = parts.last().unwrap();
+        (w, colour(c))
+    };
+    let mut errs: Vec<String> = Vec::new();
+    let mut f32_eq = |what: &str, design: f32, ours: f32| {
+        if design != ours {
+            errs.push(format!("{what}: DESIGN.md {design}, theme {ours}"));
+        }
+    };
+    let (w, c) = border(&field("drop-zone", "border"));
+    assert!(field("drop-zone", "border").contains("dashed"));
+    f32_eq("drop-zone.border width", w, dz::BORDER);
+    f32_eq(
+        "drop-zone.radius",
+        radius(&field("drop-zone", "radius")),
+        dz::RADIUS,
+    );
+    let (w2, c2) = border(&field("track-picker", "border"));
+    f32_eq("track-picker.border width", w2, tp::BORDER);
+    f32_eq(
+        "track-picker.radius",
+        radius(&field("track-picker", "radius")),
+        tp::RADIUS,
+    );
+    f32_eq(
+        "track-picker.min-height",
+        px(&field("track-picker", "min-height"), "min-height"),
+        tp::MIN_HEIGHT,
+    );
+    let (w3, c3) = border(&field("button-small", "border"));
+    f32_eq("button-small.border width", w3, bs::BORDER);
+    f32_eq(
+        "button-small.radius",
+        radius(&field("button-small", "radius")),
+        bs::RADIUS,
+    );
+    f32_eq(
+        "panel-tab.radius",
+        radius(&field("panel-tab", "radius")),
+        pt::RADIUS,
+    );
+    let (w4, c4) = border(&field("panel-tab", "underline"));
+    f32_eq("panel-tab.underline width", w4, pt::UNDERLINE);
+    let (w5, c5) = border(&field("banner-dialogue", "border"));
+    f32_eq("banner-dialogue.border width", w5, bd::BORDER);
+    f32_eq(
+        "banner-dialogue.radius",
+        radius(&field("banner-dialogue", "radius")),
+        bd::RADIUS,
+    );
+    f32_eq(
+        "banner-name-tab.radius",
+        radius(&field("banner-name-tab", "radius")),
+        bd::TAB_RADIUS,
+    );
+    let (_, c6) = border(&field("banner-name-tab", "border"));
+    for (what, design, ours) in [
+        ("drop-zone.border", c, dz::BORDER_COLOR),
+        ("track-picker.border", c2, tp::BORDER_COLOR),
+        (
+            "track-picker.background",
+            colour(&field("track-picker", "background")),
+            tp::FILL,
+        ),
+        (
+            "track-picker.caret",
+            colour(&field("track-picker", "caret")),
+            tp::CARET,
+        ),
+        ("button-small.border", c3, bs::BORDER_COLOR),
+        (
+            "button-small.foreground",
+            colour(&field("button-small", "foreground")),
+            bs::FOREGROUND,
+        ),
+        (
+            "panel-tab.background",
+            colour(&field("panel-tab", "background")),
+            pt::FILL,
+        ),
+        (
+            "panel-tab.foreground",
+            colour(&field("panel-tab", "foreground")),
+            pt::FOREGROUND,
+        ),
+        ("panel-tab.underline", c4, pt::UNDERLINE_COLOR),
+        ("banner-dialogue.border", c5, bd::BORDER_COLOR),
+        (
+            "banner-dialogue.background",
+            colour(&field("banner-dialogue", "background")),
+            bd::FILL,
+        ),
+        (
+            "banner-dialogue.foreground",
+            colour(&field("banner-dialogue", "foreground")),
+            bd::FOREGROUND,
+        ),
+        (
+            "banner-name-tab.background",
+            colour(&field("banner-name-tab", "background")),
+            bd::TAB_FILL,
+        ),
+        ("banner-name-tab.border", c6, bd::TAB_BORDER_COLOR),
+        (
+            "banner-name-tab.foreground",
+            colour(&field("banner-name-tab", "foreground")),
+            bd::TAB_FOREGROUND,
+        ),
+    ] {
+        if design != ours {
+            errs.push(format!(
+                "components.{what}: DESIGN.md {design:?}, theme {ours:?}"
+            ));
+        }
+    }
+    // Typography references.
+    assert_eq!(field("panel-tab", "typography"), "{typography.panel-tab}");
+    assert_eq!(
+        field("banner-dialogue", "typography"),
+        "{typography.banner-text}"
+    );
+    assert_eq!(
+        field("banner-name-tab", "typography"),
+        "{typography.panel-tab}"
+    );
+    report(&errs);
+}

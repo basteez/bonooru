@@ -25,7 +25,7 @@ use common::{Pat, TestClock, Wake};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ocb_app::app::{App, Mode};
 use ocb_app::leds::LedState;
 use ocb_app::stop::{self, StopSource};
@@ -326,8 +326,10 @@ fn g20_esc_with_dialog_open() {
     // Written in that frame (the worker may already have answered).
     let stops = r.stops();
     assert!(!stops.is_empty(), "no stop line: the Esc was not read");
-    assert_eq!(
-        stops[0], "requested source=esc dialog=open command=queued",
+    // The worker may already have answered, and its line may come first
+    // (two threads, README): look for the app's line, not at index 0.
+    assert!(
+        stops.contains(&"requested source=esc dialog=open command=queued".to_owned()),
         "{stops:?}"
     );
     assert_eq!(count(&stops, "requested"), 1, "{stops:?}");
@@ -366,8 +368,12 @@ fn g20_esc_in_the_firmware_arrival_frame() {
     r.pump_until("skipped", |l| {
         l.iter().any(|x| x.starts_with("stop skipped"))
     });
+    // The app's line and the worker's are written by two threads, in either
+    // order (README; CI flake 2026-11-28, Story 5.7): compare them sorted.
+    let mut stops = r.stops();
+    stops.sort();
     assert_eq!(
-        r.stops(),
+        stops,
         vec![
             "requested source=esc dialog=open command=queued".to_owned(),
             format!("skipped reason=incompatible port={CU}"),
@@ -677,8 +683,8 @@ fn g20_tab_stays_in_dialog() {
     assert!(inside > 0, "Tab focused nothing in the dialog");
 }
 
-/// AC 10 (Story 4.7), updated by Story 4.9 AC 11: Tab runs LED, LED, LED,
-/// then the gamepad panel, which keeps Tab and Shift+Tab (the focus lock);
+/// AC 10 (Story 4.7), updated by Story 4.9 AC 11 and Story 5.7: Tab runs
+/// LED, LED, LED, the empty state's six buttons, then the gamepad panel, which keeps Tab and Shift+Tab (the focus lock);
 /// Esc leaves it (and is STOP); Shift+Tab from nothing focused reaches
 /// STOP.
 #[test]
@@ -689,14 +695,35 @@ fn g20_tab_order() {
         led_id("pc_bridge"),
         led_id("bridge_controller"),
         led_id("switch"),
-        ocb_app::ui::gamepad::panel_id(),
-        ocb_app::ui::gamepad::panel_id(),
-        ocb_app::ui::gamepad::panel_id(),
     ];
     for (i, id) in want.iter().enumerate() {
         r.h.key_press(Key::Tab);
         r.h.step();
         assert_eq!(r.h.ctx.memory(|m| m.focused()), Some(*id), "Tab {}", i + 1);
+    }
+    // Story 5.7: the song panel's Open… pill, the empty state's Open… and
+    // its four example chips, in reading order.
+    let mut song = vec!["Open\u{2026}", "Open\u{2026}"];
+    song.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title));
+    for (i, label) in song.iter().enumerate() {
+        r.h.key_press(Key::Tab);
+        r.h.step();
+        let focused: Vec<String> =
+            r.h.query_all_by_role(Role::Button)
+                .filter(|n| n.is_focused())
+                .map(|n| n.accesskit_node().label().unwrap_or_default())
+                .collect();
+        assert_eq!(focused, vec![(*label).to_owned()], "Tab {}", i + 4);
+    }
+    for i in 0..3 {
+        r.h.key_press(Key::Tab);
+        r.h.step();
+        assert_eq!(
+            r.h.ctx.memory(|m| m.focused()),
+            Some(ocb_app::ui::gamepad::panel_id()),
+            "Tab {}",
+            i + 10
+        );
     }
     r.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     r.h.step();

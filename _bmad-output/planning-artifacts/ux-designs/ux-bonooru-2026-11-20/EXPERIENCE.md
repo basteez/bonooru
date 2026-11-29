@@ -223,9 +223,9 @@ Behavioural rules. Visual specs live in `DESIGN.md` › Components.
 | Recommended update | Update banner | `fw_ver` / `bridge_ver` ≠ app | Slim banner under status strip, Update / Later. |
 | Controller rebooted | Main | NAK VERSION mid-session | App re-sends HELLO; LEDs briefly `unknown`; no message unless it fails [ASSUMPTION]. |
 | Empty (no song) | Main | — | Drop zone, Open…, New song, examples, Recent. Play disabled ("Load a song to enable Play"); Listen, transport and Undo/Redo disabled. Gamepad usable. |
-| File hovering | Main | `hovered_files` | Drop zone border turns amber-ink; outside the empty state the whole note-view card shows a drop outline [ASSUMPTION]. |
+| File hovering | Main | `hovered_files` | Drop zone border turns amber-ink; outside the empty state the whole note-view card shows a 2 px amber-ink dashed outline inset `card-inset` (Story 5.7 D5, draft: the drop-zone stroke reused; `components.drop-outline` in the app's theme). |
 | Song loaded | Main | — | Song panel filled; Play enabled per gating. |
-| Import failed | Banner over note view | unreadable/corrupt file, unsupported type (MusicXML/ABC etc.: export to MIDI, ADR-007), `.mid` with no notes or percussion only | Banner "Couldn't open <file>: <reason>." The current song is kept (or the empty state if none). |
+| Import failed | Banner over note view | unreadable/corrupt file, unsupported type (MusicXML/ABC etc.: export to MIDI, ADR-007), `.mid` with no notes or percussion only | Banner "Couldn't open <file>: <reason>." with a ghost Dismiss. The current song is kept (or the empty state if none). Reasons (Story 5.7; copy draft, the owner may rewrite it): the MIDI import's ("the file is damaged", "the MIDI file has no notes", "the song is longer than 35 minutes"), "not a MIDI file or score", "the file was moved or deleted", "the file is too large" (over 16 MiB), "the file can't be read", "MusicXML isn't supported – export it to MIDI" (`.musicxml`, `.mxl`, `.xml`), "ABC isn't supported – export it to MIDI" (`.abc`). No Details link until the log view (Epic 8). |
 | Track 0 % in range | Song panel | range fit | Track loads; every note shows as a ghost note with its fold proposal; fit summary states it; the track picker shows "0 % in range" so another track can be chosen [ASSUMPTION]. |
 | Last song / Recent missing | Launch / Recent | file not found | Empty state + banner "Couldn't open <file>: the file was moved or deleted."; the entry is removed from Recent. |
 | Out-of-range notes | Note view | range fit | Dimmed zones with ghost notes + proposed fold/drop; fit summary counts. Play enabled (accepts proposal). |
@@ -265,7 +265,7 @@ Behavioural rules. Visual specs live in `DESIGN.md` › Components.
 | Esc | STOP, always (emergency brake). Also closes the topmost dialog or the Settings modal. Read (not consumed) at frame start, before any egui `Modal` consumes it: read at the top of every frame in every mode, key repeats ignored, one STOP per frame (Story 4.7). |
 | Cmd/Ctrl+Enter | Play from cursor |
 | Cmd/Ctrl+Shift+Enter | Play from start |
-| Cmd/Ctrl+O | Open song |
+| Cmd/Ctrl+O | Open song (consumed since Story 5.7). There is no menu bar (eframe has no native menus): "File › Open…" is the Open… buttons and this shortcut. The dialog filters MIDI (`.mid`, `.midi`) and text scores (`.txt`); Windows and Linux add "All files", macOS does not (its open panel has no filter menu; owner decision 2026-11-29, Story 5.7 H.37), and any file still reaches the banner by a drop. |
 | Cmd/Ctrl+S | Save (save-as for new or converted scores) |
 | Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z | Undo / redo (app-level history); same as the ↶ ↷ buttons in the note-card header |
 
@@ -480,7 +480,7 @@ All remaining questions are **non-blocking**, to resolve during build or hardwar
 7. **Update flow (CAP-6):** add a Key Flow for required/recommended update → wizard → reflash → Play re-enabled, or accept states-only coverage.
 8. **Screen reader / AccessKit — RESOLVED 2026-11-27 (owner, Story 4.2): basic.** Shared helpers and custom widgets emit `widget_info` with the closest role and the visible label; the Roll and the Staff are one summary node each; eframe's `accesskit` feature stays on. Reason: one call per helper now instead of a retrofit over every widget later, and it makes custom widgets queryable by role + name in `egui_kittest`; "none" saved little (Linux dependency graph only), "full" meant weeks of work, keyboard note editing and manual screen-reader tests on three OS. See Accessibility Floor. Same question as `epics.md` OQ-9.
 9. **Text score file extension** and save-as defaults; grammar details are deferred to `score` (SPINE).
-10. **Bundled example list:** memlog names Ode to Joy, Greensleeves, Frère Jacques; the layouts mock also shows Twinkle Twinkle and a B4–F6 scale. Final 3–5?
+10. **Bundled example list — RESOLVED 2026-11-28 (owner, Story 5.7): Ode to Joy, Greensleeves, Frère Jacques, Twinkle Twinkle**, public-domain text scores embedded in the app (`app/examples/`), each checked to fit the range after the auto shift with no too-short note (C.37). Same question as `epics.md` OQ-11.
 11. **Wiring photo:** a real photo of the owner's assembly is required (SPINE convention); not yet taken.
 12. **Draft microcopy:** one approval pass over every "draft" string (Voice table and State rows).
 13. **Fit proposal actions:** explicit "Accept all" / "Reset to proposal" buttons, or Play-accepts only?

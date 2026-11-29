@@ -359,6 +359,19 @@ fn g26_shortcuts() {
     }
     assert_eq!(shortcut(Key::O, cmd_shift), None);
     assert_eq!(shortcut(Key::S, cmd_shift), None);
+    // Story 5.7: Open is consumed, every other shortcut is left.
+    for (k, m, keep) in [
+        (Key::O, CMD, false),
+        (Key::S, CMD, true),
+        (Key::Z, CMD, true),
+        (Key::Z, cmd_shift, true),
+        (Key::Enter, CMD, true),
+        (Key::Enter, cmd_shift, true),
+    ] {
+        let r = frame_route(&press(k, m), cx(false, false, false)).unwrap();
+        assert_eq!((r.rule, r.keep), (Rule::Shortcut, keep), "{k:?} {m:?}");
+        assert_eq!(r.shortcut.unwrap().keeps_event(), keep);
+    }
     for k in [Key::P, Key::L, Key::Space, Key::Escape, Key::Num1] {
         assert_eq!(shortcut(k, CMD), None, "{k:?}");
     }
@@ -762,7 +775,7 @@ fn g26_frame_start_keys() {
     assert!(h.state().keys.stop);
     assert!(h.state().keys.listen, "a fresh Space is Listen");
     assert_eq!(h.state().keys.shortcuts, vec![Shortcut::Open]);
-    assert!(h.state().o_left, "Cmd+O consumed");
+    assert!(!h.state().o_left, "Cmd+O consumed (Story 5.7)");
     assert!(h.state().esc_left, "Esc consumed");
     assert!(!h.state().space_left, "Space not consumed");
     assert!(h.state().cmd_space_left, "Cmd+Space consumed");

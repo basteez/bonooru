@@ -236,9 +236,9 @@ fn g18_modal_on_mismatch() {
     assert_eq!(r.h.state().modals().open_id(), Some(firmware::dialog_id()));
     let _ = r.h.get_by_role_and_label(Role::Label, MODAL_BODY);
     // Exactly one dialog button, "OK" (the LEDs are Status nodes); the
-    // gamepad's 16 controls (Story 4.8) and the bottom bar's STOP (Story
-    // 4.7) are the only other buttons, under the scrim, and come first in
-    // the tree.
+    // gamepad's 16 controls (Story 4.8), the bottom bar's STOP (Story
+    // 4.7) and the empty state's (Story 5.7) are the only other buttons,
+    // under the scrim, and come first in the tree.
     let pad: Vec<&str> = ocb_app::gamepad::Control::ALL
         .iter()
         .map(|c| c.a11y_name())
@@ -248,7 +248,12 @@ fn g18_modal_on_mismatch() {
             .map(|n| n.accesskit_node().label().unwrap_or_default())
             .filter(|l| !pad.contains(&l.as_str()))
             .collect();
-    assert_eq!(buttons, vec!["Stop".to_owned(), "OK".to_owned()]);
+    // Story 5.7: the song panel's Open… pill, then the empty state's
+    // Open… and its four example chips come first (reading order).
+    let mut want = vec!["Open\u{2026}".to_owned(), "Open\u{2026}".to_owned()];
+    want.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title.to_owned()));
+    want.extend(["Stop".to_owned(), "OK".to_owned()]);
+    assert_eq!(buttons, want);
     let spec = firmware::required_update_dialog();
     assert_eq!(spec.secondary, None);
     assert!((spec.outer_width() - 440.0).abs() < f32::EPSILON);
