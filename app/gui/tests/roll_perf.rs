@@ -43,9 +43,18 @@ fn vlq(mut n: u32) -> Vec<u8> {
 /// A one-track SMF: `NOTES` notes of 10 ticks (50 ms at 120 bpm, 100 ppq)
 /// walking the 19 lanes; 100 s in all.
 fn synthetic() -> (Song, RollSong) {
+    synthetic_with(|i| 71 + (i % 19) as u8)
+}
+
+/// Every third note is C8 (folded, a ghost in the top zone; Story 5.9 D8).
+fn ghostly() -> (Song, RollSong) {
+    synthetic_with(|i| if i % 3 == 2 { 108 } else { 71 + (i % 19) as u8 })
+}
+
+fn synthetic_with(key: impl Fn(usize) -> u8) -> (Song, RollSong) {
     let mut data = Vec::new();
     for i in 0..NOTES {
-        let k = 71 + (i % 19) as u8;
+        let k = key(i);
         data.extend(vlq(0));
         data.extend([0x90, k, 90]);
         data.extend(vlq(10));
@@ -127,7 +136,7 @@ fn g31b_counted_draws() {
         ),
         card.max,
     );
-    let lanes = roll::layout(body, 19).lanes;
+    let lanes = roll::layout(body, 19, roll::Zones::default()).lanes;
     let t0 = out.view.start_us;
     let t1 = t0 + roll::span_us(lanes.width(), out.view.px_per_s);
     let drawn = out.drawn;
@@ -186,5 +195,86 @@ fn g31b_frame_time() {
     assert!(
         max_drawn >= 1900,
         "the stress must put ~2,000 notes on screen"
+    );
+}
+
+/// Story 5.9 AC 7: ghosts are culled like bars (counted, no clock).
+#[test]
+fn g31b_ghosts_counted() {
+    let s: &'static (Song, RollSong) = Box::leak(Box::new(ghostly()));
+    let n_ghosts = s.1.ghosts.ghosts.len();
+    assert!(n_ghosts > NOTES / 4, "{n_ghosts}");
+    let view: Shared = Arc::new(Mutex::new(RollView {
+        px_per_s: ZOOM_MIN,
+        ..RollView::default()
+    }));
+    let mut h = harness(s, view.clone());
+    h.run();
+    assert_eq!(h.state().note_view.roll.unwrap().ghosts, n_ghosts);
+    *view.lock().unwrap() = RollView {
+        px_per_s: 50.0,
+        start_us: 20_000_000,
+        scroll_y: 0.0,
+    };
+    h.run();
+    let out = h.state().note_view.roll.unwrap();
+    let content = h.ctx.content_rect().shrink(8.0);
+    let card = ocb_app::ui::layout::regions(content).note_card;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(
+            card.left(),
+            ocb_app::ui::note_view::header_rect(card).bottom(),
+        ),
+        card.max,
+    );
+    let lanes = roll::layout(body, 19, s.1.ghosts.zones()).lanes;
+    let t0 = out.view.start_us;
+    let t1 = t0 + roll::span_us(lanes.width(), out.view.px_per_s);
+    let visible =
+        s.1.ghosts
+            .ghosts
+            .iter()
+            .filter(|g| g.end_us >= t0 && g.start_us <= t1)
+            .count();
+    assert!(out.ghosts > 0);
+    assert_eq!(out.ghosts, visible);
+}
+
+/// Story 5.9 D8: the ghost-heavy frame-time measurement (ignored in CI).
+#[test]
+#[ignore = "a measurement: run in release on the owner's Mac"]
+fn g31b_frame_time_ghosts() {
+    let s: &'static (Song, RollSong) = Box::leak(Box::new(ghostly()));
+    let view: Shared = Arc::new(Mutex::new(RollView {
+        px_per_s: ZOOM_MIN,
+        ..RollView::default()
+    }));
+    let mut h = harness(s, view.clone());
+    h.run();
+    let ppp = h.ctx.pixels_per_point();
+    let mut ms = Vec::new();
+    let mut max_drawn = 0;
+    for f in 0..600 {
+        let t = f as f32 / 60.0;
+        let px = ZOOM_MIN * 30f32.powf(0.5 - 0.5 * (t * 1.5).cos());
+        *view.lock().unwrap() = RollView {
+            px_per_s: px,
+            start_us: (f as u64 * 100_000) % 60_000_000,
+            scroll_y: 0.0,
+        };
+        let t0 = Instant::now();
+        h.step();
+        let shapes = h.output().shapes.clone();
+        let _ = h.ctx.tessellate(shapes, ppp);
+        ms.push(t0.elapsed().as_secs_f64() * 1e3);
+        let o = h.state().note_view.roll.unwrap();
+        max_drawn = max_drawn.max(o.drawn + o.ghosts);
+    }
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "G.31b ghosts (UI pass + tessellate), 600 frames, up to {max_drawn} bars + ghosts drawn: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        pct(&ms, 0.5),
+        pct(&ms, 0.95),
+        ms[ms.len() - 1]
     );
 }

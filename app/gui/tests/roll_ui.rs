@@ -170,7 +170,7 @@ fn g30_lanes_and_headers() {
     let l = leak(loaded(1));
     let h = screen(1280.0, 800.0, 1.0, Some(l), RollView::default(), 0);
     let card = regions(h.state().content).note_card;
-    let lay = roll::layout(body(card), 19);
+    let lay = roll::layout(body(card), 19, roll::Zones::default());
     assert_eq!(lay.lane_h, 21.0);
     assert_eq!(lay.headers.width(), 96.0);
     assert_eq!(lay.ruler.height(), 22.0);
@@ -183,22 +183,19 @@ fn g30_lanes_and_headers() {
         .filter(|&i| roll::is_accidental(89 - i as u8))
         .collect();
     for (r, lane) in lane_alt.iter().zip(&accidental_lanes) {
-        assert!(
-            near(r.top(), lay.lanes.top() + *lane as f32 * 21.0),
-            "{r:?}"
-        );
+        assert!(near(r.top(), lay.lane_top(*lane, 0.0)), "{r:?}");
         assert_eq!(r.height(), 21.0);
         assert!(near(r.left(), lay.lanes.left()));
     }
     for (r, lane) in head_alt.iter().zip(&accidental_lanes) {
-        assert!(near(r.top(), lay.lanes.top() + *lane as f32 * 21.0));
+        assert!(near(r.top(), lay.lane_top(*lane, 0.0)));
         assert_eq!(r.width(), 96.0);
     }
     // The headers' first text per lane is the note letter, top to bottom.
     let flat = common::shapes_flat(&h.output().shapes);
     let texts = common::texts(&flat);
     for lane in 0..19 {
-        let top = lay.lanes.top() + lane as f32 * 21.0;
+        let top = lay.lane_top(lane, 0.0);
         let row = Rect::from_min_max(
             egui::pos2(lay.headers.left(), top),
             egui::pos2(lay.headers.left() + 40.0, top + 21.0),
@@ -221,7 +218,7 @@ fn g30_lanes_and_headers() {
         let roll::Piece::Text(button) = &pieces[0] else {
             panic!()
         };
-        let top = lay.lanes.top() + lane as f32 * 21.0;
+        let top = lay.lane_top(lane, 0.0);
         let row = Rect::from_min_max(
             egui::pos2(lay.headers.left() + 40.0, top),
             egui::pos2(lay.headers.right(), top + 21.0),
@@ -248,7 +245,7 @@ fn g30_bars() {
     let view = RollView::default();
     let h = screen(1280.0, 800.0, 1.0, Some(l), view, 0);
     let card = regions(h.state().content).note_card;
-    let lay = roll::layout(body(card), 19);
+    let lay = roll::layout(body(card), 19, roll::Zones::default());
     let bars = filled_rects(&h, theme::NOTE);
     let t1 = roll::span_us(lay.lanes.width(), view.px_per_s);
     let want: Vec<&roll::Bar> = l
@@ -265,7 +262,7 @@ fn g30_bars() {
         let x0 = lay.lanes.left() + roll::x_of(b.start_us, &view) + 1.0;
         assert!(near(r.left(), x0), "{r:?} vs {x0}");
         assert_eq!(r.height(), 15.0);
-        assert!(near(r.top(), lay.lanes.top() + b.lane as f32 * 21.0 + 3.0));
+        assert!(near(r.top(), lay.lane_top(b.lane, 0.0) + 3.0));
     }
     // Every bar shape is clipped to the lane area.
     for f in common::shapes_flat(&h.output().shapes) {
@@ -284,7 +281,7 @@ fn g30_ruler_and_playhead() {
     let view = RollView::default();
     let h = screen(1280.0, 800.0, 1.0, Some(l), view, 3_000_000);
     let card = regions(h.state().content).note_card;
-    let lay = roll::layout(body(card), 19);
+    let lay = roll::layout(body(card), 19, roll::Zones::default());
     let flat = common::shapes_flat(&h.output().shapes);
     let texts = common::texts(&flat);
     let span = roll::span_us(lay.lanes.width(), view.px_per_s);
@@ -329,10 +326,10 @@ fn g30_vertical_fit() {
         };
         let h = screen(1280.0, hgt, 1.0, Some(l), view, 0);
         let card = regions(h.state().content).note_card;
-        let lay = roll::layout(body(card), 19);
-        assert_eq!(lay.lane_h, 18.0, "{}", lay.lanes.height());
-        assert!(19.0 * 18.0 > lay.lanes.height());
-        let over = 19.0 * 18.0 - lay.lanes.height();
+        let lay = roll::layout(body(card), 19, roll::Zones::default());
+        assert_eq!(lay.lane_h, 18.0, "{}", lay.lanes_area());
+        assert!(19.0 * 18.0 > lay.lanes_area());
+        let over = 19.0 * 18.0 - lay.lanes_area();
         let applied = h.state().out.note_view.roll.unwrap().view.scroll_y;
         assert_eq!(applied, scroll.min(over));
         // Accidental header rows move with the scroll; bars are 12 pt.
@@ -340,10 +337,7 @@ fn g30_vertical_fit() {
         let first_alt = (0..19)
             .find(|&i| roll::is_accidental(89 - i as u8))
             .unwrap();
-        assert!(near(
-            head_alt[0].top(),
-            lay.lanes.top() + first_alt as f32 * 18.0 - applied
-        ));
+        assert!(near(head_alt[0].top(), lay.lane_top(first_alt, applied)));
         for r in filled_rects(&h, theme::NOTE) {
             assert_eq!(r.height(), 12.0);
         }

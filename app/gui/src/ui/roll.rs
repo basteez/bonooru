@@ -11,7 +11,7 @@
 
 use std::ops::Range as Span;
 
-use ocb_core::pipeline::Compiled;
+use ocb_core::pipeline::{Compiled, FitStatus};
 use ocb_core::profile::{Dpad, Fingering, Profile, Range, StickDir};
 use ocb_core::score::TempoMark;
 
@@ -23,7 +23,11 @@ use super::paint;
 use super::symbols::{self, Symbol};
 use super::theme::{
     self,
-    components::{lane as ln, lane_header as lh, note_bar as nb, playhead as ph, ruler as ru},
+    components::{
+        fold_target as ft, ghost_note as gn, lane as ln, lane_header as lh, leader as ld,
+        note_bar as nb, official_song_group as og, official_song_label as ol,
+        out_of_range_zone as oz, playhead as ph, ruler as ru,
+    },
 };
 
 /// The zoom range and default, pt per second (D6; the mock's 2 s = 100 pt).
@@ -139,13 +143,27 @@ fn to_us(v: f64) -> u64 {
     }
 }
 
-/// One drawable note: song time, its lane (0 = top) and pitch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a bar shows (Story 5.9 D2): an in-range note is a solid bar, a
+/// folded note's proposed place a dashed fold target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarKind {
+    #[default]
+    Solid,
+    Target,
+}
+
+/// One drawable note: song time, its lane (0 = top) and pitch; its index
+/// in the fit's line, what it shows and whether it belongs to an
+/// official-song group (filled ember, Story 5.9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bar {
     pub start_us: u64,
     pub end_us: u64,
     pub lane: usize,
     pub pitch: u8,
+    pub fit_index: usize,
+    pub kind: BarKind,
+    pub ember: bool,
 }
 
 /// A song's drawable notes, sorted by start, and the longest one (the
@@ -170,6 +188,12 @@ pub fn bars(song: &Song, range: Range) -> Bars {
                 end_us: n.start_us.saturating_add(n.duration_us),
                 lane: usize::from(range.high - p),
                 pitch: p,
+                fit_index: n.index,
+                kind: match n.status {
+                    FitStatus::Folded { .. } => BarKind::Target,
+                    _ => BarKind::Solid,
+                },
+                ember: false,
             })
         })
         .collect();
@@ -188,10 +212,270 @@ pub fn bars(song: &Song, range: Range) -> Bars {
 /// before `t0` are skipped by the caller.
 #[must_use]
 pub fn visible(bars: &Bars, t0: u64, t1: u64) -> Span<usize> {
-    let lo_start = t0.saturating_sub(bars.longest_us);
-    let lo = bars.bars.partition_point(|b| b.start_us < lo_start);
-    let hi = bars.bars.partition_point(|b| b.start_us <= t1);
+    window(&bars.bars, |b| b.start_us, bars.longest_us, t0, t1)
+}
+
+/// The search behind [`visible`] for any list sorted by start.
+fn window<T>(
+    items: &[T],
+    start: impl Fn(&T) -> u64,
+    longest: u64,
+    t0: u64,
+    t1: u64,
+) -> Span<usize> {
+    let lo_start = t0.saturating_sub(longest);
+    let lo = items.partition_point(|b| start(b) < lo_start);
+    let hi = items.partition_point(|b| start(b) <= t1);
     lo..hi.max(lo)
+}
+
+/// Which out-of-range zone a ghost sits in (Story 5.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Above,
+    Below,
+}
+
+/// A note whose shifted pitch lies outside the range, drawn dimmed in its
+/// zone (UX-DR23): its time, its zone, its label and its fold target's lane
+/// (none when dropped).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ghost {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub zone: Zone,
+    pub label: Vec<Piece>,
+    pub target_lane: Option<usize>,
+}
+
+/// A song's ghosts, sorted by start, and the longest one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ghosts {
+    pub ghosts: Vec<Ghost>,
+    pub longest_us: u64,
+}
+
+impl Ghosts {
+    /// Whether a zone holds a ghost (open at 30 pt, else 6 pt).
+    #[must_use]
+    pub fn zones(&self) -> Zones {
+        Zones {
+            above: self.ghosts.iter().any(|g| g.zone == Zone::Above),
+            below: self.ghosts.iter().any(|g| g.zone == Zone::Below),
+        }
+    }
+
+    /// The ghosts that may overlap `[t0, t1]`.
+    #[must_use]
+    pub fn visible(&self, t0: u64, t1: u64) -> Span<usize> {
+        window(&self.ghosts, |g| g.start_us, self.longest_us, t0, t1)
+    }
+}
+
+/// Which zones are open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Zones {
+    pub above: bool,
+    pub below: bool,
+}
+
+impl Zones {
+    /// The zones' heights (top, bottom): `out-of-range-zone-height` when
+    /// open, `out-of-range-zone-collapsed` when empty.
+    #[must_use]
+    pub fn heights(self) -> (f32, f32) {
+        use super::theme::spacing as sp;
+        let h = |open: bool| {
+            if open {
+                sp::OUT_OF_RANGE_ZONE_HEIGHT
+            } else {
+                sp::OUT_OF_RANGE_ZONE_COLLAPSED
+            }
+        };
+        (h(self.above), h(self.below))
+    }
+}
+
+/// The ghost label (UX-DR23, D5): "G6 · out of range — proposed: fold to
+/// G5", "… — dropped"; no note name for a shifted pitch off the MIDI scale.
+#[must_use]
+pub fn ghost_label(shifted: i16, target: Option<u8>) -> Vec<Piece> {
+    let mut v = match u8::try_from(shifted).ok().filter(|p| *p <= 127) {
+        Some(p) => {
+            let mut v = name_pieces(p);
+            v.push(Piece::Text(" \u{b7} out of range \u{2014} ".to_owned()));
+            v
+        }
+        None => vec![Piece::Text("out of range \u{2014} ".to_owned())],
+    };
+    match target {
+        Some(t) => {
+            v.push(Piece::Text("proposed: fold to ".to_owned()));
+            v.extend(name_pieces(t));
+        }
+        None => v.push(Piece::Text("dropped".to_owned())),
+    }
+    v
+}
+
+/// The ghosts of `song` (UX-DR23): every fit note whose shifted pitch lies
+/// outside `range`, in the zone on its side.
+#[must_use]
+pub fn ghosts(song: &Song, range: Range) -> Ghosts {
+    let mut ghosts: Vec<Ghost> = song
+        .fit
+        .notes
+        .iter()
+        .filter(|n| n.status != FitStatus::InRange)
+        .map(|n| {
+            let target = match n.status {
+                FitStatus::Folded { target } => Some(target),
+                _ => None,
+            };
+            Ghost {
+                start_us: n.start_us,
+                end_us: n.start_us.saturating_add(n.duration_us),
+                zone: if n.shifted > i16::from(range.high) {
+                    Zone::Above
+                } else {
+                    Zone::Below
+                },
+                label: ghost_label(n.shifted, target),
+                target_lane: target
+                    .filter(|t| (range.low..=range.high).contains(t))
+                    .map(|t| usize::from(range.high - t)),
+            }
+        })
+        .collect();
+    ghosts.sort_by_key(|g| g.start_us);
+    let longest_us = ghosts
+        .iter()
+        .map(|g| g.end_us - g.start_us)
+        .max()
+        .unwrap_or(0);
+    Ghosts { ghosts, longest_us }
+}
+
+/// An official-song group (UX-DR24): the song's title, its notes' bar
+/// indexes (each once) and their span in time and lanes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub title: String,
+    pub members: Vec<usize>,
+    pub start_us: u64,
+    pub end_us: u64,
+    pub lane_min: usize,
+    pub lane_max: usize,
+}
+
+/// The groups of `compiled`'s official-song hits over `bars`, marking the
+/// member bars ember. A hit's repeated indexes count once (Story 5.6); a
+/// hit with no drawable note is skipped.
+#[must_use]
+pub fn groups(compiled: &Compiled, bars: &mut Bars) -> Vec<Group> {
+    let mut out = Vec::new();
+    for hit in &compiled.report.songs {
+        let members: Vec<usize> = bars
+            .bars
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| hit.notes.contains(&b.fit_index))
+            .map(|(i, _)| i)
+            .collect();
+        let mut span: Option<(u64, u64, usize, usize)> = None;
+        for &i in &members {
+            if let Some(b) = bars.bars.get_mut(i) {
+                b.ember = true;
+                span = Some(match span {
+                    None => (b.start_us, b.end_us, b.lane, b.lane),
+                    Some((s, e, lo, hi)) => (
+                        s.min(b.start_us),
+                        e.max(b.end_us),
+                        lo.min(b.lane),
+                        hi.max(b.lane),
+                    ),
+                });
+            }
+        }
+        if let Some((start_us, end_us, lane_min, lane_max)) = span {
+            out.push(Group {
+                title: hit.title.clone(),
+                members,
+                start_us,
+                end_us,
+                lane_min,
+                lane_max,
+            });
+        }
+    }
+    merge_overlapping(out)
+}
+
+/// Overlapping hits of the same song (Story 5.6 reports every occurrence,
+/// so a sequence that repeats its own start overlaps itself) become one
+/// group, so washes and tabs never stack (review 2026-11-29).
+fn merge_overlapping(mut groups: Vec<Group>) -> Vec<Group> {
+    groups.sort_by_key(|g| g.start_us);
+    let mut out: Vec<Group> = Vec::new();
+    for g in groups {
+        match out
+            .iter_mut()
+            .find(|o| o.title == g.title && g.start_us < o.end_us && o.start_us < g.end_us)
+        {
+            Some(o) => {
+                for m in g.members {
+                    if !o.members.contains(&m) {
+                        o.members.push(m);
+                    }
+                }
+                o.members.sort_unstable();
+                o.start_us = o.start_us.min(g.start_us);
+                o.end_us = o.end_us.max(g.end_us);
+                o.lane_min = o.lane_min.min(g.lane_min);
+                o.lane_max = o.lane_max.max(g.lane_max);
+            }
+            None => out.push(g),
+        }
+    }
+    out
+}
+
+/// The group rect around its notes' union (D6): 5 pt left and right, 7 pt
+/// up and down.
+#[must_use]
+pub fn group_rect(union: Rect) -> Rect {
+    use super::theme::components::official_song_group as g;
+    Rect::from_min_max(
+        pos2(union.left() - g::PAD_X, union.top() - g::PAD_Y),
+        pos2(union.right() + g::PAD_X, union.bottom() + g::PAD_Y),
+    )
+}
+
+/// The label tab's rect for a group (D7): 1 pt above its top-left, or 1 pt
+/// under its bottom-left when above would start before `limit_top`.
+#[must_use]
+pub fn tab_rect(group: Rect, width: f32, limit_top: f32) -> Rect {
+    use super::theme::components::official_song_label as t;
+    let above = Rect::from_min_size(
+        pos2(group.left(), group.top() - t::GAP - t::HEIGHT),
+        vec2(width, t::HEIGHT),
+    );
+    if above.top() >= limit_top {
+        above
+    } else {
+        Rect::from_min_size(
+            pos2(group.left(), group.bottom() + t::GAP),
+            vec2(width, t::HEIGHT),
+        )
+    }
+}
+
+/// Whether a ghost label starting at `x` is drawn after one that ended at
+/// `prev_end` (D4).
+#[must_use]
+pub fn keep_label(prev_end: Option<f32>, x: f32) -> bool {
+    use super::theme::components::ghost_note as gn;
+    prev_end.is_none_or(|e| x >= e + gn::LABEL_SKIP_GAP)
 }
 
 /// The beat ticks in `[t0, t1]` (AC 2, D5): one per quarter note of the
@@ -428,12 +712,31 @@ pub fn summary(bars: &Bars) -> String {
     }
 }
 
+/// The Canvas name with the Story 5.9 counts (AC 5): ", N out of range"
+/// and ", N official-song sequences" when not zero.
+#[must_use]
+pub fn summary_full(bars: &Bars, out_of_range: usize, songs: usize) -> String {
+    let mut s = summary(bars);
+    if out_of_range > 0 {
+        s.push_str(&format!(", {out_of_range} out of range"));
+    }
+    if songs > 0 {
+        let noun = if songs == 1 { "sequence" } else { "sequences" };
+        s.push_str(&format!(", {songs} official-song {noun}"));
+    }
+    s
+}
+
 /// What the Roll needs of a song, computed once per song (Story 5.8
 /// performance notes): the bars, the lane fingerings, the AccessKit name,
 /// the lanes, the tempo map and the length.
 #[derive(Clone, Debug)]
 pub struct RollSong {
     pub bars: Bars,
+    /// The out-of-range notes (Story 5.9).
+    pub ghosts: Ghosts,
+    /// The official-song groups (Story 5.9).
+    pub groups: Vec<Group>,
     pub fingerings: Vec<Option<Fingering>>,
     pub summary: String,
     pub range: Range,
@@ -445,10 +748,20 @@ impl RollSong {
     /// The Roll's data for `song` compiled with `profile`.
     #[must_use]
     pub fn new(song: &Song, profile: &Profile) -> Self {
-        let bars = bars(song, profile.range);
-        let summary = summary(&bars);
-        let bars_end = bars.bars.iter().map(|b| b.end_us).max().unwrap_or(0);
+        let mut bars = bars(song, profile.range);
+        let groups = groups(&song.compiled, &mut bars);
+        let ghosts = ghosts(song, profile.range);
+        let summary = summary_full(&bars, ghosts.ghosts.len(), groups.len());
+        let bars_end = bars
+            .bars
+            .iter()
+            .map(|b| b.end_us)
+            .chain(ghosts.ghosts.iter().map(|g| g.end_us))
+            .max()
+            .unwrap_or(0);
         Self {
+            ghosts,
+            groups,
             fingerings: lane_fingerings(&song.compiled, profile),
             summary,
             bars,
@@ -471,6 +784,8 @@ pub struct RollOutput {
     pub cursor: Option<u64>,
     /// The note bars drawn this frame (AC 6).
     pub drawn: usize,
+    /// The ghosts drawn this frame (Story 5.9).
+    pub ghosts: usize,
 }
 
 /// Fixed line heights (whole points, at least every galley's height at
@@ -482,6 +797,10 @@ pub mod heights {
     pub const FINGERING: f32 = 15.0;
     /// `ruler` (10.5 pt).
     pub const RULER: f32 = 15.0;
+    /// A ghost's label (11 pt / 600, Story 5.9).
+    pub const GHOST_LABEL: f32 = 16.0;
+    /// An official-song tab's label (`note-label` 11.5 pt / 700).
+    pub const TAB_LABEL: f32 = 16.0;
 }
 
 /// The parts of the Roll's body: the ruler (its corner over the headers),
@@ -491,14 +810,34 @@ pub struct Layout {
     pub ruler: Rect,
     pub corner: Rect,
     pub headers: Rect,
+    /// The scrolling area right of the headers: top zone, lanes, bottom
+    /// zone.
     pub lanes: Rect,
     pub lane_h: f32,
+    /// The out-of-range zones' heights (Story 5.9).
+    pub top_zone: f32,
+    pub bottom_zone: f32,
+}
+
+impl Layout {
+    /// The top of `lane` (0 = the top lane) at vertical scroll `scroll`.
+    #[must_use]
+    pub fn lane_top(&self, lane: usize, scroll: f32) -> f32 {
+        self.lanes.top() + self.top_zone + lane as f32 * self.lane_h - scroll
+    }
+
+    /// The height the lanes get: the area minus the two zones.
+    #[must_use]
+    pub fn lanes_area(&self) -> f32 {
+        (self.lanes.height() - self.top_zone - self.bottom_zone).max(0.0)
+    }
 }
 
 /// The Roll's layout in `body` (the card under its header) for `lanes`
-/// lanes (AC 2, AC 5).
+/// lanes and the open `zones` (AC 2, AC 5; Story 5.9 AC 3).
 #[must_use]
-pub fn layout(body: Rect, lanes: usize) -> Layout {
+pub fn layout(body: Rect, lanes: usize, zones: Zones) -> Layout {
+    let (top_zone, bottom_zone) = zones.heights();
     use super::theme::spacing as sp;
     let ruler_h = sp::RULER_HEIGHT.min(body.height());
     let header_w = sp::LANE_HEADER_WIDTH.min(body.width());
@@ -515,11 +854,13 @@ pub fn layout(body: Rect, lanes: usize) -> Layout {
         headers,
         lanes: lanes_rect,
         lane_h: lane_height(
-            lanes_rect.height(),
+            (lanes_rect.height() - top_zone - bottom_zone).max(0.0),
             lanes,
             sp::LANE_HEIGHT,
             sp::LANE_HEIGHT_MIN,
         ),
+        top_zone,
+        bottom_zone,
     }
 }
 
@@ -533,7 +874,7 @@ pub fn show(
     cursor_us: u64,
 ) -> RollOutput {
     let n = lane_count(song.range);
-    let lay = layout(body, n);
+    let lay = layout(body, n, song.ghosts.zones());
     let mut view = view;
     if !view.px_per_s.is_finite() {
         view.px_per_s = ZOOM_DEFAULT;
@@ -581,7 +922,7 @@ pub fn show(
         );
         view.scroll_y -= d.y;
     }
-    view.scroll_y = clamp_scroll(view.scroll_y, n, lay.lane_h, lay.lanes.height());
+    view.scroll_y = clamp_scroll(view.scroll_y, n, lay.lane_h, lay.lanes_area());
     view.start_us = clamp_start(
         view.start_us as f64,
         song.duration_us,
@@ -596,11 +937,12 @@ pub fn show(
         cursor = Some(t);
     }
     let cursor_now = cursor.unwrap_or(cursor_us).min(song.duration_us);
-    let drawn = paint_roll(ui, &lay, song, &view, n, cursor_now);
+    let (drawn, ghosts) = paint_roll(ui, &lay, song, &view, n, cursor_now);
     RollOutput {
         view,
         cursor,
         drawn,
+        ghosts,
     }
 }
 
@@ -615,16 +957,72 @@ fn paint_roll(
     view: &RollView,
     n: usize,
     cursor_us: u64,
-) -> usize {
+) -> (usize, usize) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
-    let lane_top = |lane: usize| lay.lanes.top() + lane as f32 * lay.lane_h - view.scroll_y;
+    let lane_top = |lane: usize| lay.lane_top(lane, view.scroll_y);
     let lanes_bottom = lane_top(n).min(lay.lanes.bottom());
+    let lanes_top = lane_top(0).max(lay.lanes.top());
     let t0 = view.start_us;
     let t1 = t0.saturating_add(span_us(lay.lanes.width(), view.px_per_s));
     let x = |t: u64| lay.lanes.left() + x_of(t, view);
-    // Lanes and their separators.
     let lanes_p = clipped(ui, lay.lanes);
+    let head_p = clipped(ui, lay.headers);
+    // The out-of-range zones (Story 5.9), over the headers and the lanes.
+    let zones = song.ghosts.zones();
+    let top_zone = Rect::from_min_max(
+        pos2(lay.headers.left(), lay.lanes.top() - view.scroll_y),
+        pos2(lay.lanes.right(), lane_top(0)),
+    );
+    let bottom_zone = Rect::from_min_max(
+        pos2(lay.headers.left(), lane_top(n)),
+        pos2(lay.lanes.right(), lane_top(n) + lay.bottom_zone),
+    );
+    let zone_p = clipped(
+        ui,
+        Rect::from_min_max(pos2(lay.headers.left(), lay.lanes.top()), lay.lanes.max),
+    );
+    let divider = paint::stroke(oz::DIVIDER, oz::DIVIDER_COLOR, ppp);
+    for (rect, open, edge, word, pitch) in [
+        (
+            top_zone,
+            zones.above,
+            top_zone.bottom() - 0.5,
+            "above ",
+            song.range.high,
+        ),
+        (
+            bottom_zone,
+            zones.below,
+            bottom_zone.top() + 0.5,
+            "below ",
+            song.range.low,
+        ),
+    ] {
+        zone_p.rect_filled(rect, 0, oz::FILL);
+        zone_p.extend(egui::Shape::dashed_line(
+            &[pos2(rect.left(), edge), pos2(rect.right(), edge)],
+            divider,
+            oz::DIVIDER_DASH,
+            oz::DIVIDER_GAP,
+        ));
+        if open {
+            let mut pieces = vec![Piece::Text(word.to_owned())];
+            pieces.extend(name_pieces(pitch));
+            paint_pieces(
+                &head_p,
+                pos2(
+                    rect.left() + oz::LABEL_X,
+                    rect.center().y - heights::FINGERING / 2.0,
+                ),
+                &pieces,
+                &theme::LANE_FINGERING,
+                oz::LABEL,
+                ppp,
+            );
+        }
+    }
+    // Lanes and their separators.
     for lane in 0..n {
         let top = lane_top(lane);
         if top > lay.lanes.bottom() || top + lay.lane_h < lay.lanes.top() {
@@ -659,12 +1057,44 @@ fn paint_roll(
     let grid = paint::stroke(1.0, ru::GRID.gamma_multiply(ru::GRID_OPACITY), ppp);
     for &b in &beats {
         let bx = x(b).round() + 0.5;
-        lanes_p.line_segment([pos2(bx, lay.lanes.top()), pos2(bx, lanes_bottom)], grid);
+        lanes_p.line_segment([pos2(bx, lanes_top), pos2(bx, lanes_bottom)], grid);
     }
-    // The note bars.
+    let bar_h = (lay.lane_h - 2.0 * nb::MARGIN_Y).max(1.0);
+    let bar_rect = |b: &Bar| {
+        let top = lane_top(b.lane) + nb::MARGIN_Y;
+        let x0 = x(b.start_us) + nb::INSET_X;
+        let x1 = (x(b.end_us) - nb::INSET_X).max(x0 + nb::MIN_WIDTH);
+        Rect::from_min_max(pos2(x0, top), pos2(x1, top + bar_h))
+    };
+    // The official-song groups, under the bars (Story 5.9).
+    let group_rects: Vec<(Rect, &Group)> = song
+        .groups
+        .iter()
+        .filter_map(|g| {
+            let union = g
+                .members
+                .iter()
+                .filter_map(|&i| song.bars.bars.get(i))
+                .map(bar_rect)
+                .reduce(|a, b| a.union(b))?;
+            Some((group_rect(union), g))
+        })
+        .collect();
+    for (r, _) in &group_rects {
+        lanes_p.rect_filled(*r, theme::corner(og::RADIUS), og::FILL);
+        paint::paint_dashed_rect(
+            &lanes_p,
+            *r,
+            og::RADIUS,
+            paint::stroke(og::BORDER, og::BORDER_COLOR, ppp),
+            og::DASH,
+            og::DASH_GAP,
+        );
+    }
+    // The note bars and fold targets.
     let mut drawn = 0;
     let border = paint::stroke(nb::BORDER, nb::BORDER_COLOR, ppp);
-    let bar_h = (lay.lane_h - 2.0 * nb::MARGIN_Y).max(1.0);
+    let target_stroke = paint::stroke(ft::BORDER, ft::BORDER_COLOR, ppp);
     for bar in song
         .bars
         .bars
@@ -674,23 +1104,150 @@ fn paint_roll(
         if bar.end_us < t0 {
             continue;
         }
-        let top = lane_top(bar.lane) + nb::MARGIN_Y;
-        if top > lay.lanes.bottom() || top + bar_h < lay.lanes.top() {
+        let r = bar_rect(bar);
+        if r.top() > lay.lanes.bottom() || r.bottom() < lay.lanes.top() {
             continue;
         }
-        let x0 = x(bar.start_us) + nb::INSET_X;
-        let x1 = (x(bar.end_us) - nb::INSET_X).max(x0 + nb::MIN_WIDTH);
-        lanes_p.add(egui::epaint::RectShape::new(
-            Rect::from_min_max(pos2(x0, top), pos2(x1, top + bar_h)),
-            theme::corner(nb::RADIUS),
-            nb::FILL,
-            border,
-            StrokeKind::Inside,
-        ));
+        match bar.kind {
+            BarKind::Solid => {
+                let fill = if bar.ember { og::NOTE_FILL } else { nb::FILL };
+                lanes_p.add(egui::epaint::RectShape::new(
+                    r,
+                    theme::corner(nb::RADIUS),
+                    fill,
+                    border,
+                    StrokeKind::Inside,
+                ));
+            }
+            BarKind::Target => {
+                if bar.ember {
+                    lanes_p.rect_filled(r, theme::corner(ft::RADIUS), og::NOTE_FILL);
+                }
+                outline(
+                    &lanes_p,
+                    r,
+                    ft::RADIUS,
+                    target_stroke,
+                    ft::DASH,
+                    ft::DASH_GAP,
+                );
+            }
+        }
         drawn += 1;
     }
+    // The ghosts, their leaders and labels (Story 5.9).
+    let mut ghosts_drawn = 0;
+    let ghost_stroke = paint::stroke(gn::BORDER, gn::BORDER_COLOR, ppp);
+    let leader = paint::stroke(ld::WIDTH, ld::COLOR.gamma_multiply(ld::OPACITY), ppp);
+    let mut label_end: [Option<f32>; 2] = [None, None];
+    let mut leader_x: [Option<f32>; 2] = [None, None];
+    let mut labels: Vec<(&Ghost, Rect)> = Vec::new();
+    for g in song
+        .ghosts
+        .ghosts
+        .get(song.ghosts.visible(t0, t1))
+        .unwrap_or(&[])
+    {
+        if g.end_us < t0 {
+            continue;
+        }
+        let top = match g.zone {
+            Zone::Above => top_zone.top() + gn::INSET_Y,
+            Zone::Below => bottom_zone.bottom() - gn::INSET_Y - gn::HEIGHT,
+        };
+        let x0 = x(g.start_us) + nb::INSET_X;
+        let x1 = (x(g.end_us) - nb::INSET_X).max(x0 + nb::MIN_WIDTH);
+        let r = Rect::from_min_max(pos2(x0, top), pos2(x1, top + gn::HEIGHT));
+        lanes_p.rect_filled(r, theme::corner(gn::RADIUS), gn::FILL);
+        outline(
+            &lanes_p,
+            r,
+            gn::RADIUS,
+            ghost_stroke,
+            gn::DASH,
+            gn::DASH_GAP,
+        );
+        let zone_slot = usize::from(g.zone == Zone::Below);
+        if let Some(lane) = g.target_lane
+            && leader_x
+                .get(zone_slot)
+                .copied()
+                .flatten()
+                .is_none_or(|lx| r.center().x >= lx + LEADER_MIN_GAP)
+        {
+            if let Some(lx) = leader_x.get_mut(zone_slot) {
+                *lx = Some(r.center().x);
+            }
+            let t_top = lane_top(lane) + nb::MARGIN_Y;
+            let (a, b) = match g.zone {
+                Zone::Above => (r.bottom(), t_top),
+                Zone::Below => (r.top(), t_top + bar_h),
+            };
+            lanes_p.extend(egui::Shape::dashed_line(
+                &[pos2(r.center().x, a), pos2(r.center().x, b)],
+                leader,
+                ld::DASH,
+                ld::DASH_GAP,
+            ));
+        }
+        labels.push((g, r));
+        ghosts_drawn += 1;
+    }
+    // The labels after every ghost, so no ghost covers a label
+    // (review 2026-11-29).
+    for (g, r) in labels {
+        let slot = usize::from(g.zone == Zone::Below);
+        let lx = r.right() + gn::LABEL_GAP;
+        let prev = label_end.get(slot).copied().flatten();
+        if keep_label(prev, lx) {
+            let w = pieces_width(&ctx, &g.label, &theme::GHOST_LABEL);
+            paint_pieces(
+                &lanes_p,
+                pos2(lx, r.center().y - heights::GHOST_LABEL / 2.0),
+                &g.label,
+                &theme::GHOST_LABEL,
+                gn::LABEL_COLOR,
+                ppp,
+            );
+            if let Some(e) = label_end.get_mut(slot) {
+                *e = Some(lx + w);
+            }
+        }
+    }
+    // The groups' label tabs, over the bars.
+    let mut tabs: Vec<Rect> = Vec::new();
+    for (r, g) in &group_rects {
+        let text = format!("Triggers {}", g.title);
+        let galley = paint::layout_line(&ctx, &theme::NOTE_LABEL, &text, ol::FG);
+        let w = galley.rect.width().ceil() + 2.0 * ol::PADDING_X;
+        let mut tab = tab_rect(*r, w, lane_top(0));
+        // A group that starts left of the view keeps its tab in sight
+        // while any of it shows (review 2026-11-29).
+        if tab.left() < lay.lanes.left() && r.right() > lay.lanes.left() {
+            tab = tab.translate(vec2(
+                (lay.lanes.left() - tab.left())
+                    .min(r.right() - tab.right())
+                    .max(0.0),
+                0.0,
+            ));
+        }
+        // A tab that would overprint an earlier one is skipped, as labels
+        // are (review 2026-11-29).
+        if tabs.iter().any(|t| t.intersects(tab)) {
+            continue;
+        }
+        tabs.push(tab);
+        lanes_p.rect_filled(tab, theme::corner(ol::RADIUS), ol::FILL);
+        lanes_p.galley(
+            pos2(
+                tab.left() + ol::PADDING_X,
+                tab.center().y - heights::TAB_LABEL / 2.0,
+            ),
+            galley,
+            ol::FG,
+        );
+    }
     // The lane headers.
-    let head_p = clipped(ui, lay.headers);
     for lane in 0..n {
         let top = lane_top(lane);
         if top > lay.headers.bottom() || top + lay.lane_h < lay.headers.top() {
@@ -788,7 +1345,10 @@ fn paint_roll(
     let cx = x(cursor_us);
     if cx >= lay.lanes.left() - ph::HANDLE_WIDTH && cx <= lay.lanes.right() + ph::HANDLE_WIDTH {
         lanes_p.line_segment(
-            [pos2(cx, lay.lanes.top()), pos2(cx, lanes_bottom)],
+            [
+                pos2(cx, lay.lanes.top()),
+                pos2(cx, (lane_top(n) + lay.bottom_zone).min(lay.lanes.bottom())),
+            ],
             paint::stroke(ph::WIDTH, ph::COLOR, ppp),
         );
         let hw = ph::HANDLE_WIDTH / 2.0;
@@ -806,8 +1366,24 @@ fn paint_roll(
             egui::Stroke::NONE,
         );
     }
-    drawn
+    (drawn, ghosts_drawn)
 }
+
+/// A dashed outline, or a plain one when `r` is too narrow for the dashes
+/// to read (Story 5.9 D8: at a far zoom-out hundreds of dashed outlines
+/// would cost a frame).
+fn outline(painter: &Painter, r: Rect, radius: f32, stroke: egui::Stroke, dash: f32, gap: f32) {
+    if r.width() < DASH_MIN_WIDTH {
+        painter.rect_stroke(r, theme::corner(radius), stroke, StrokeKind::Inside);
+    } else {
+        paint::paint_dashed_rect(painter, r, radius, stroke, dash, gap);
+    }
+}
+
+/// Below this width an outline is drawn plain (D8).
+pub const DASH_MIN_WIDTH: f32 = 6.0;
+/// A leader closer than this to the previous one is skipped (D8).
+pub const LEADER_MIN_GAP: f32 = 3.0;
 
 /// The box a symbol takes in a line of `style` text: the symbol's height
 /// is 85 % of the font size, its width from the symbol's aspect.

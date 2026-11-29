@@ -92,7 +92,7 @@ impl Rig {
             pos2(card.left(), note_view::header_rect(card).bottom()),
             card.max,
         );
-        roll::layout(body, 19)
+        roll::layout(body, 19, roll::Zones::default())
     }
 
     fn view(&self) -> RollView {

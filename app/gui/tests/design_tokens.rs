@@ -1299,3 +1299,129 @@ fn g3_roll_tokens() {
     assert_eq!(colour(&field("playhead", "color")), ph::COLOR);
     assert_eq!(px(&field("playhead", "width"), "playhead.width"), ph::WIDTH);
 }
+
+/// Story 5.9: the out-of-range zone, ghost note, fold target and the
+/// official-song group and label against `DESIGN.md`.
+#[test]
+fn g3_fit_tokens() {
+    use theme::components::{
+        fold_target as ft, ghost_note as gn, official_song_group as og, official_song_label as ol,
+        out_of_range_zone as oz,
+    };
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let named = |v: &str, prefix: &str, table: &[(&str, f32)]| -> f32 {
+        let n = v
+            .trim()
+            .strip_prefix(prefix)
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a {prefix} reference"));
+        table
+            .iter()
+            .find(|(k, _)| *k == n)
+            .unwrap_or_else(|| panic!("no `{n}`"))
+            .1
+    };
+    let border = |v: &str| -> (f32, egui::Color32) {
+        let mut parts = v.split_whitespace();
+        let w = px(parts.next().unwrap(), v);
+        (w, colour(parts.last().unwrap()))
+    };
+    let rounded = theme::rounded_tokens();
+    let spacing = theme::spacing_tokens();
+    assert_eq!(colour(&field("out-of-range-zone", "background")), oz::FILL);
+    assert_eq!(colour(&field("out-of-range-zone", "label")), oz::LABEL);
+    assert!(field("out-of-range-zone", "divider").contains("dashed"));
+    assert_eq!(
+        border(&field("out-of-range-zone", "divider")),
+        (oz::DIVIDER, oz::DIVIDER_COLOR)
+    );
+    assert_eq!(
+        named(&field("out-of-range-zone", "height"), "{spacing.", spacing),
+        theme::spacing::OUT_OF_RANGE_ZONE_HEIGHT
+    );
+    assert_eq!(
+        named(
+            &field("out-of-range-zone", "height-collapsed"),
+            "{spacing.",
+            spacing
+        ),
+        theme::spacing::OUT_OF_RANGE_ZONE_COLLAPSED
+    );
+    assert_eq!(colour(&field("ghost-note", "background")), gn::FILL);
+    assert!(field("ghost-note", "border").contains("dashed"));
+    assert_eq!(
+        border(&field("ghost-note", "border")),
+        (gn::BORDER, gn::BORDER_COLOR)
+    );
+    assert_eq!(
+        named(&field("ghost-note", "radius"), "{rounded.", rounded),
+        gn::RADIUS
+    );
+    assert_eq!(
+        field("fold-target", "background").trim_matches('\''),
+        "none"
+    );
+    assert_eq!(
+        border(&field("fold-target", "border")),
+        (ft::BORDER, ft::BORDER_COLOR)
+    );
+    assert_eq!(
+        named(&field("fold-target", "radius"), "{rounded.", rounded),
+        ft::RADIUS
+    );
+    assert_eq!(
+        colour(&field("official-song-group", "background")),
+        og::FILL
+    );
+    assert!(field("official-song-group", "border").contains("dashed"));
+    assert_eq!(
+        border(&field("official-song-group", "border")),
+        (og::BORDER, og::BORDER_COLOR)
+    );
+    assert_eq!(
+        named(
+            &field("official-song-group", "radius"),
+            "{rounded.",
+            rounded
+        ),
+        og::RADIUS
+    );
+    assert_eq!(
+        colour(&field("official-song-group", "note-fill")),
+        og::NOTE_FILL
+    );
+    assert_eq!(
+        colour(&field("official-song-label", "background")),
+        ol::FILL
+    );
+    assert_eq!(colour(&field("official-song-label", "foreground")), ol::FG);
+    assert_eq!(
+        named(
+            &field("official-song-label", "radius"),
+            "{rounded.",
+            rounded
+        ),
+        ol::RADIUS
+    );
+}
