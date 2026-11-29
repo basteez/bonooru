@@ -4,7 +4,7 @@ baseline_commit: 0c4bb23
 
 # Story 5.10: Transpose, tempo and song warnings
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -223,7 +223,7 @@ No new dependency.
 - [x] Task 4: song panel TRANSPOSE, TEMPO (with the BPM field), summary, warning, too-short (G.33)
 - [x] Task 5: G.34 in the app (edits, stale, resets, BPM, focus and STOP)
 - [x] Task 6: docs (test plan C.40/G.33/G.34/H.40, EXPERIENCE, DESIGN draft line, README), red proofs, green, push, CI
-- [ ] Task 7: manual check with the owner (macOS), recorded as H.40
+- [x] Task 7: manual check with the owner (macOS), recorded as H.40
 
 ### Review Findings (2026-11-29)
 
@@ -235,7 +235,7 @@ Review of `0c4bb23..f8427b9` (PR #65) with `gds-code-review`, run without the ow
 
 **Checks that passed:**
 - **Tokens and copy:** the theme values, the U+2212 minus, the Reset placement, the BPM clamps and revert, and the AccessKit names (U+2212 passes `symbols::has_glyph`).
-- **Song lifecycle:** the stale line, the reset on Opened, C.40, the test-plan rows; Task 7 is still unchecked.
+- **Song lifecycle:** the stale line, the reset on Opened, C.40, the test-plan rows; Task 7 done (H.40 passed).
 - **Library code rules:** no `unwrap`/`expect`/`panic`/indexing, fixed line heights, no raw filled paths, no blocking calls in `app/gui/src`.
 - **Test rules:** the tests are bounded, and none calls `App::new(`.
 - **E4-A5:** Esc stays STOP from the field. Typing cannot press pad keys, because pad keys need the gamepad panel's focus.
@@ -404,6 +404,8 @@ Review fixes: each mutation was applied alone and the named test run; all were r
 
 After the review fixes: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` 699 passed, `cargo deny check` ok.
 
+H.40 (2026-11-29, owner, macOS 27.2.1): the tempo row overlapped "Reset" with the "BPM" caption on the 260 pt panel (the row needs about 266 pt, the panel's inner width is 232 pt). Fix in `fd48a24`: the BPM caption and field move to their own row 6 pt under the tempo row, from the left edge, when they do not fit after Reset. Red proof: G.33 `g33_layout_and_nodes` with the new no-overlap assertions against the old `song_panel.rs` failed with "caption over Reset"; green after the fix. 699 passed, clippy clean.
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -426,3 +428,4 @@ After the review fixes: `cargo fmt --check`, `cargo clippy --workspace --all-tar
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–6); manual check H.40 pending (Task 7).
 - 2026-11-29: code review handled (1 high and 8 medium fixed, the low items fixed or dismissed with reasons, D2 amended).
+- 2026-11-29: H.40 passed on macOS after moving the BPM group to its own row (it overlapped Reset); story done.
