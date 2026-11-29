@@ -375,14 +375,13 @@ pub struct Group {
 pub fn groups(compiled: &Compiled, bars: &mut Bars) -> Vec<Group> {
     let mut out = Vec::new();
     for hit in &compiled.report.songs {
-        let mut members: Vec<usize> = bars
+        let members: Vec<usize> = bars
             .bars
             .iter()
             .enumerate()
             .filter(|(_, b)| hit.notes.contains(&b.fit_index))
             .map(|(i, _)| i)
             .collect();
-        members.dedup();
         let mut span: Option<(u64, u64, usize, usize)> = None;
         for &i in &members {
             if let Some(b) = bars.bars.get_mut(i) {
@@ -407,6 +406,35 @@ pub fn groups(compiled: &Compiled, bars: &mut Bars) -> Vec<Group> {
                 lane_min,
                 lane_max,
             });
+        }
+    }
+    merge_overlapping(out)
+}
+
+/// Overlapping hits of the same song (Story 5.6 reports every occurrence,
+/// so a sequence that repeats its own start overlaps itself) become one
+/// group, so washes and tabs never stack (review 2026-11-29).
+fn merge_overlapping(mut groups: Vec<Group>) -> Vec<Group> {
+    groups.sort_by_key(|g| g.start_us);
+    let mut out: Vec<Group> = Vec::new();
+    for g in groups {
+        match out
+            .iter_mut()
+            .find(|o| o.title == g.title && g.start_us < o.end_us && o.start_us < g.end_us)
+        {
+            Some(o) => {
+                for m in g.members {
+                    if !o.members.contains(&m) {
+                        o.members.push(m);
+                    }
+                }
+                o.members.sort_unstable();
+                o.start_us = o.start_us.min(g.start_us);
+                o.end_us = o.end_us.max(g.end_us);
+                o.lane_min = o.lane_min.min(g.lane_min);
+                o.lane_max = o.lane_max.max(g.lane_max);
+            }
+            None => out.push(g),
         }
     }
     out
@@ -1112,7 +1140,8 @@ fn paint_roll(
     let ghost_stroke = paint::stroke(gn::BORDER, gn::BORDER_COLOR, ppp);
     let leader = paint::stroke(ld::WIDTH, ld::COLOR.gamma_multiply(ld::OPACITY), ppp);
     let mut label_end: [Option<f32>; 2] = [None, None];
-    let mut leader_x: Option<f32> = None;
+    let mut leader_x: [Option<f32>; 2] = [None, None];
+    let mut labels: Vec<(&Ghost, Rect)> = Vec::new();
     for g in song
         .ghosts
         .ghosts
@@ -1138,10 +1167,17 @@ fn paint_roll(
             gn::DASH,
             gn::DASH_GAP,
         );
+        let zone_slot = usize::from(g.zone == Zone::Below);
         if let Some(lane) = g.target_lane
-            && leader_x.is_none_or(|lx| r.center().x >= lx + LEADER_MIN_GAP)
+            && leader_x
+                .get(zone_slot)
+                .copied()
+                .flatten()
+                .is_none_or(|lx| r.center().x >= lx + LEADER_MIN_GAP)
         {
-            leader_x = Some(r.center().x);
+            if let Some(lx) = leader_x.get_mut(zone_slot) {
+                *lx = Some(r.center().x);
+            }
             let t_top = lane_top(lane) + nb::MARGIN_Y;
             let (a, b) = match g.zone {
                 Zone::Above => (r.bottom(), t_top),
@@ -1154,6 +1190,12 @@ fn paint_roll(
                 ld::DASH_GAP,
             ));
         }
+        labels.push((g, r));
+        ghosts_drawn += 1;
+    }
+    // The labels after every ghost, so no ghost covers a label
+    // (review 2026-11-29).
+    for (g, r) in labels {
         let slot = usize::from(g.zone == Zone::Below);
         let lx = r.right() + gn::LABEL_GAP;
         let prev = label_end.get(slot).copied().flatten();
@@ -1171,14 +1213,30 @@ fn paint_roll(
                 *e = Some(lx + w);
             }
         }
-        ghosts_drawn += 1;
     }
     // The groups' label tabs, over the bars.
+    let mut tabs: Vec<Rect> = Vec::new();
     for (r, g) in &group_rects {
         let text = format!("Triggers {}", g.title);
         let galley = paint::layout_line(&ctx, &theme::NOTE_LABEL, &text, ol::FG);
         let w = galley.rect.width().ceil() + 2.0 * ol::PADDING_X;
-        let tab = tab_rect(*r, w, lane_top(0));
+        let mut tab = tab_rect(*r, w, lane_top(0));
+        // A group that starts left of the view keeps its tab in sight
+        // while any of it shows (review 2026-11-29).
+        if tab.left() < lay.lanes.left() && r.right() > lay.lanes.left() {
+            tab = tab.translate(vec2(
+                (lay.lanes.left() - tab.left())
+                    .min(r.right() - tab.right())
+                    .max(0.0),
+                0.0,
+            ));
+        }
+        // A tab that would overprint an earlier one is skipped, as labels
+        // are (review 2026-11-29).
+        if tabs.iter().any(|t| t.intersects(tab)) {
+            continue;
+        }
+        tabs.push(tab);
         lanes_p.rect_filled(tab, theme::corner(ol::RADIUS), ol::FILL);
         lanes_p.galley(
             pos2(
@@ -1287,7 +1345,10 @@ fn paint_roll(
     let cx = x(cursor_us);
     if cx >= lay.lanes.left() - ph::HANDLE_WIDTH && cx <= lay.lanes.right() + ph::HANDLE_WIDTH {
         lanes_p.line_segment(
-            [pos2(cx, lanes_top), pos2(cx, lanes_bottom)],
+            [
+                pos2(cx, lay.lanes.top()),
+                pos2(cx, (lane_top(n) + lay.bottom_zone).min(lay.lanes.bottom())),
+            ],
             paint::stroke(ph::WIDTH, ph::COLOR, ppp),
         );
         let hw = ph::HANDLE_WIDTH / 2.0;

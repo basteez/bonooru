@@ -542,16 +542,16 @@ fn c39_groups() {
     assert_eq!(b.bars.iter().filter(|x| x.ember).count(), 6);
     assert_eq!((g[0].lane_min, g[0].lane_max), (89 - 86, 89 - 81));
     // A hit with a repeated index and a folded note (C8 → C6).
-    let c7 = s.fit.notes.iter().find(|n| n.written == 108).unwrap().index;
+    let c8 = s.fit.notes.iter().find(|n| n.written == 108).unwrap().index;
     let mut compiled = s.compiled.clone();
     compiled.report.songs = vec![ocb_core::pipeline::SongHit {
         title: "Test".into(),
-        notes: vec![0, 0, c7],
+        notes: vec![0, 0, c8],
     }];
     let mut b2 = roll::bars(&s, p.range);
     let g2 = roll::groups(&compiled, &mut b2);
     assert_eq!(g2[0].members.len(), 2, "a repeated index counts once");
-    let folded = b2.bars.iter().find(|x| x.fit_index == c7).unwrap();
+    let folded = b2.bars.iter().find(|x| x.fit_index == c8).unwrap();
     assert!(folded.ember && folded.kind == roll::BarKind::Target);
     // A hit with nothing drawable is skipped.
     compiled.report.songs[0].notes = vec![9999];
@@ -599,4 +599,33 @@ fn c39_summary() {
         "Roll view, 11 notes, B4 to F6, 2 out of range, 1 official-song sequence"
     );
     assert!(!ocb_app::ui::symbols::has_glyph(&r.summary));
+}
+
+/// Review 2026-11-29: overlapping hits of the same song become one group.
+#[test]
+fn c39_overlapping_hits_merge() {
+    let p = profile();
+    let s = fit_song();
+    let idx: Vec<usize> = s.fit.notes.iter().map(|n| n.index).collect();
+    let mut compiled = s.compiled.clone();
+    compiled.report.songs = vec![
+        ocb_core::pipeline::SongHit {
+            title: "Zelda's Lullaby".into(),
+            notes: idx[2..8].to_vec(),
+        },
+        ocb_core::pipeline::SongHit {
+            title: "Zelda's Lullaby".into(),
+            notes: idx[5..10].to_vec(),
+        },
+        ocb_core::pipeline::SongHit {
+            title: "Other".into(),
+            notes: idx[5..8].to_vec(),
+        },
+    ];
+    let mut b = roll::bars(&s, p.range);
+    let g = roll::groups(&compiled, &mut b);
+    assert_eq!(g.len(), 2, "{g:?}");
+    let z = g.iter().find(|x| x.title == "Zelda's Lullaby").unwrap();
+    assert_eq!(z.members.len(), 8, "the union, each once");
+    assert!(z.members.windows(2).all(|w| w[0] < w[1]));
 }

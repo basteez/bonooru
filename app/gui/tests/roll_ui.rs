@@ -304,7 +304,7 @@ fn g30_ruler_and_playhead() {
             stroke.color == theme::EMBER
                 && stroke.width == 2.0
                 && near(points[0].x, px)
-                && near(points[0].y, lay.lane_top(0, 0.0))
+                && near(points[0].y, lay.lanes.top())
         }
         _ => false,
     });

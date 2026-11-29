@@ -186,19 +186,47 @@ fn g32_ghosts_targets_leaders_labels() {
         let lane = g.target_lane.unwrap();
         let cx = r.center().x;
         let target_top = lay.lane_top(lane, 0.0) + 3.0;
-        let dashes = common::shapes_flat(&h.output().shapes)
+        let dashes: Vec<[egui::Pos2; 2]> = common::shapes_flat(&h.output().shapes)
             .into_iter()
-            .filter(|f| match &f.shape {
-                Shape::LineSegment { points, stroke } => {
-                    near(points[0].x, cx)
+            .filter_map(|f| match f.shape {
+                Shape::LineSegment { points, stroke }
+                    if near(points[0].x, cx)
                         && near(points[1].x, cx)
-                        && stroke.color == theme::OUT_OF_RANGE_INK.gamma_multiply(0.7)
+                        && stroke.color == theme::OUT_OF_RANGE_INK.gamma_multiply(0.7) =>
+                {
+                    Some(points)
                 }
-                _ => false,
+                _ => None,
             })
-            .count();
-        assert!(dashes > 5, "leader dashes at {cx}: {dashes}");
-        let _ = target_top;
+            .collect();
+        assert!(dashes.len() > 5, "leader dashes at {cx}: {}", dashes.len());
+        // The leader runs from the ghost's inner edge to the target's near
+        // edge (review 2026-11-29).
+        let ys: Vec<f32> = dashes.iter().flat_map(|p| [p[0].y, p[1].y]).collect();
+        let (lo, hi) = (
+            ys.iter().copied().fold(f32::INFINITY, f32::min),
+            ys.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        );
+        match g.zone {
+            roll::Zone::Above => {
+                assert!(near(lo, r.bottom()), "{lo} vs {}", r.bottom());
+                assert!((hi - target_top).abs() <= 3.5, "{hi} vs {target_top}");
+            }
+            roll::Zone::Below => {
+                let target_bottom = target_top + lay.lane_h - 6.0;
+                assert!(near(hi, r.top()), "{hi} vs {}", r.top());
+                assert!((lo - target_bottom).abs() <= 3.5, "{lo} vs {target_bottom}");
+            }
+        }
+        // The label starts 5 pt right of its ghost.
+        let texts = common::texts(&common::shapes_flat(&h.output().shapes));
+        assert!(
+            texts
+                .iter()
+                .any(|(_, tr, _)| (tr.left() - (r.right() + 5.0)).abs() <= 1.5
+                    && (tr.center().y - r.center().y).abs() <= 4.0),
+            "no label 5 pt right of the ghost at {r:?}"
+        );
     }
     // Solid bars: only the in-range notes outside the group (B4, F6, the
     // last B5); the six group notes are ember; the two folded notes are
@@ -330,4 +358,59 @@ fn g32_fixed_heights_fit() {
             assert!(got <= max, "ppp {ppp}: {what} {got} > {max}");
         }
     }
+}
+
+/// AC 3 (review 2026-11-29): with both zones open a shorter window shrinks
+/// the lanes below 21 pt; the group outline is dashed ember; the playhead
+/// starts at the lane area's top (5.8 AC 8).
+#[test]
+fn g32_short_window_outline_playhead() {
+    let l = fit_song();
+    let mut h = Harness::builder()
+        .with_size(vec2(1280.0, 640.0))
+        .with_context_setup(ocb_app::setup)
+        .build_ui_state(
+            move |ui, drawn: &mut Drawn| {
+                drawn.content = ui.max_rect();
+                let leds = leds::evaluate(None, 0, WorkerHealth::Running);
+                let sv = SongView {
+                    song: Some(&l.song),
+                    roll: Some(&l.roll),
+                    cursor_us: 1_000_000,
+                    ..SongView::default()
+                };
+                drawn.out = main_screen::show_with(
+                    ui,
+                    &leds,
+                    &Gate::default(),
+                    &ocb_app::ui::gamepad::PadView::default(),
+                    &sv,
+                );
+            },
+            Drawn {
+                out: MainOutput::default(),
+                content: Rect::NOTHING,
+            },
+        );
+    h.run();
+    let lay = lay_of(&h, l);
+    assert!(lay.lane_h < 21.0, "{}", lay.lane_h);
+    let flat = common::shapes_flat(&h.output().shapes);
+    let ember_dashes = flat
+        .iter()
+        .filter(|f| {
+            common::stroke_color(&f.shape) == Some(theme::EMBER)
+                && common::stroke_width(&f.shape) == Some(1.6)
+        })
+        .count();
+    assert!(ember_dashes > 10, "{ember_dashes}");
+    let px = lay.lanes.left() + roll::x_of(1_000_000, &RollView::default());
+    assert!(flat.iter().any(|f| match &f.shape {
+        Shape::LineSegment { points, stroke } =>
+            stroke.color == theme::EMBER
+                && stroke.width == 2.0
+                && near(points[0].x, px)
+                && near(points[0].y, lay.lanes.top()),
+        _ => false,
+    }));
 }
