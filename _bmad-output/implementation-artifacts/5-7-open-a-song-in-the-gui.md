@@ -4,7 +4,7 @@ baseline_commit: ba0d21b
 
 # Story 5.7: Open a song in the GUI
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -104,7 +104,7 @@ No release or STOP logic is involved. Opening a song must not change the gamepad
 - [x] Task 5: empty state, song panel, interim note view, drop handling, banner (G.28, G.29)
 - [x] Task 6: examples (4 text scores) + in-range test
 - [x] Task 7: docs, red proofs, green, push, CI
-- [ ] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.37
+- [x] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.37
 
 ### Review Findings (2026-11-28)
 
@@ -146,7 +146,7 @@ Story status left at `review`; the patch items below are open action items for t
   - **Problem:** the inner loop stops only when `b.start_us >= end`. A held pedal note, or many long overlapping notes, therefore scans the rest of the track for each note.
   - **Failure scenario:** a 16 MiB MIDI can hold around 2M notes, which is about 10¹² comparisons. The UI stays responsive, but the loader is stuck and cannot be cancelled. Every later Open, chip or track change queues behind it, and after 16 jobs the app only logs `busy`.
   - **Suggested fix:** a sweep line in O(n log n): sort by start and keep the running maximum end and the index of the note that set it. When a note starts before that maximum end, mark both. Add a C.37 case with one long note under many short ones.
-- [ ] [Review][Decision → owner at H.37] **medium**: there is no "All files" filter on macOS, which deviates from AC 2 without a recorded decision [app/gui/src/loader.rs:139-143]
+- [x] [Review][Decision → owner at H.37] **medium**: there is no "All files" filter on macOS, which deviates from AC 2 without a recorded decision [app/gui/src/loader.rs:139-143]
   - **Problem:** `#[cfg(not(target_os = "macos"))]` drops the filter. The reason (the macOS panel shows the union of the filters, and `*` matches nothing) is only in the Completion Notes.
   - **Failure scenario:** on macOS, the dialog cannot select `.musicxml`, `.abc` or a score with another extension, so AC 6's unsupported-format banner is reachable only by a drop.
   - **Suggested fix:** record it as D9 in the story and EXPERIENCE.md, with owner sign-off at H.37. Alternatively, on macOS add the unsupported extensions (`musicxml`, `mxl`, `xml`, `abc`) to the filter set, so they can be picked and get their explicit banner.
@@ -235,7 +235,7 @@ Story status left at `review`; the patch items below are open action items for t
 - Spec drift: recorded in the Completion Notes (`song busy`, "can't be read", the D4 layout).
 - Degenerate geometry: fixed. The picker's text width is floored, the popup scrolls past 320 pt, the empty-state stack never rises above the header, and the banner takes the clicks over its area (`Sense::CLICK`, not focusable).
 - UTF-8 BOM: fixed (stripped); asserted in C.37.
-- macOS "All files": asked of the owner at H.37.
+- macOS "All files": owner decision at H.37 (2026-11-29): keep only the `.mid`/`.midi`/`.txt` filter on macOS; the deviation from AC 2 is recorded.
 
 ## Dev Agent Record
 
@@ -286,7 +286,7 @@ Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by po
 ### Completion Notes List
 
 - Deviation from D4: the loader is a generic job thread in `ocb-services` (`jobs::Jobs`, plus `read_song_file`) and the song work lives in `ocb_app::loader` (`Job`, `Request`, `Outcome`, `run`), because the song model (`ocb_app::song`) is in the app crate; `ocb-services` stays free of the app's types. The profile travels with each request.
-- D2 detail: the "All files" filter is added on Windows and Linux (portal) only; macOS's open panel shows the union of the filters with no format menu, where a `*` extension would match nothing. A MusicXML/ABC file still reaches the banner by a drop on macOS.
+- D2 detail (owner decision at H.37, 2026-11-29): the "All files" filter is added on Windows and Linux (portal) only; macOS's open panel shows the union of the filters with no format menu, where a `*` extension would match nothing. A MusicXML/ABC file still reaches the banner by a drop on macOS.
 - `rfd` 0.18 `xdg-portal` loads `libdbus-1` at run time (zenity fallback): nothing to add to Linux CI; `cargo deny` green, no network crate (tokio appears only under the wasm target).
 - The layout uses fixed whole-point line heights (G.28 checks every galley fits at ppp 1–2), as the gamepad panel does, so G.1's "painted rects do not depend on ppp" holds with the new texts.
 - Existing tests updated for the six new focusable buttons before the gamepad panel: G.18, G.19, G.20, G.25 (`TABS_TO_PANEL` = 10), and the H.36 note in the test plan.
@@ -308,3 +308,4 @@ Anti-flake (E4-A4): G.29 waits for the loader's result and its `song` line by po
 - 2026-11-28: story created; owner decision: examples Ode to Joy, Greensleeves, Frère Jacques, Twinkle Twinkle.
 - 2026-11-28: implemented (Tasks 1–7); manual check H.37 pending (Task 8).
 - 2026-11-28: code review handled (4 medium and 9 low fixed or dismissed with reasons; the macOS All files filter goes to the owner).
+- 2026-11-29: H.37 PASS on macOS and in the Linux VM; owner decision: macOS keeps only the `.mid`/`.midi`/`.txt` filter. Status done.

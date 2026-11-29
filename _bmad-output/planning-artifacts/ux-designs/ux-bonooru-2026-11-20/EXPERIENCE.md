@@ -265,7 +265,7 @@ Behavioural rules. Visual specs live in `DESIGN.md` › Components.
 | Esc | STOP, always (emergency brake). Also closes the topmost dialog or the Settings modal. Read (not consumed) at frame start, before any egui `Modal` consumes it: read at the top of every frame in every mode, key repeats ignored, one STOP per frame (Story 4.7). |
 | Cmd/Ctrl+Enter | Play from cursor |
 | Cmd/Ctrl+Shift+Enter | Play from start |
-| Cmd/Ctrl+O | Open song (consumed since Story 5.7). There is no menu bar (eframe has no native menus): "File › Open…" is the Open… buttons and this shortcut. |
+| Cmd/Ctrl+O | Open song (consumed since Story 5.7). There is no menu bar (eframe has no native menus): "File › Open…" is the Open… buttons and this shortcut. The dialog filters MIDI (`.mid`, `.midi`) and text scores (`.txt`); Windows and Linux add "All files", macOS does not (its open panel has no filter menu; owner decision 2026-11-29, Story 5.7 H.37), and any file still reaches the banner by a drop. |
 | Cmd/Ctrl+S | Save (save-as for new or converted scores) |
 | Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z | Undo / redo (app-level history); same as the ↶ ↷ buttons in the note-card header |
 

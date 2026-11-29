@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-20-2026 16:09
-last_updated: 11-28-2026
+last_updated: 11-29-2026
 project: bonooru
 project_key: NOKEY
 tracking_system: file-system
@@ -83,7 +83,7 @@ development_status:
   5-4-mono-reduction-and-range-fit: done
   5-5-fingering-and-timing-rules-compile-a-timeline: done
   5-6-official-song-detection: done
-  5-7-open-a-song-in-the-gui: in-progress
+  5-7-open-a-song-in-the-gui: done
   5-8-roll-view: backlog
   5-9-fit-proposal-and-official-song-group-in-the-roll: backlog
   5-10-transpose-tempo-and-song-warnings: backlog
