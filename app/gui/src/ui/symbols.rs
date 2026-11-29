@@ -35,6 +35,8 @@ pub enum Symbol {
     Return,
     /// ↑
     ArrowUp,
+    /// ↓ (↑ mirrored on the horizontal axis, Story 5.8: lane fingerings)
+    ArrowDown,
     /// ♯
     Sharp,
     /// ♪
@@ -47,7 +49,7 @@ pub enum Symbol {
 
 impl Symbol {
     /// Every symbol, in the gallery's order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Play,
         Self::Stop,
         Self::ToStart,
@@ -62,6 +64,7 @@ impl Symbol {
         Self::Redo,
         Self::TriangleLeft,
         Self::TriangleRight,
+        Self::ArrowDown,
     ];
 
     /// The Unicode character this symbol stands for: for tests and docs
@@ -80,6 +83,7 @@ impl Symbol {
             Self::Backspace => '⌫',
             Self::Return => '↵',
             Self::ArrowUp => '↑',
+            Self::ArrowDown => '↓',
             Self::Sharp => '♯',
             Self::Note => '♪',
             Self::Undo => '↶',
@@ -101,6 +105,7 @@ impl Symbol {
             Self::Backspace => "Backspace",
             Self::Return => "Return",
             Self::ArrowUp => "Arrow up",
+            Self::ArrowDown => "Arrow down",
             Self::Sharp => "Sharp",
             Self::Note => "Note",
             Self::Undo => "Undo",
@@ -109,7 +114,7 @@ impl Symbol {
     }
 }
 
-/// Whether `name` contains one of the 14 symbol characters (a node name must
+/// Whether `name` contains one of the symbol characters (a node name must
 /// be plain words, AC 8).
 #[must_use]
 pub fn has_glyph(name: &str) -> bool {
@@ -238,6 +243,14 @@ fn geometry(symbol: Symbol) -> ((f32, f32), Vec<Prim>) {
             vec![
                 Prim::Line(vec![p(5.0, 13.0), p(5.0, 1.5)], 1.4),
                 Prim::Line(vec![p(1.5, 5.0), p(5.0, 1.5), p(8.5, 5.0)], 1.4),
+            ],
+        ),
+        // ↓: ↑ mirrored top to bottom.
+        Symbol::ArrowDown => (
+            (10.0, 14.0),
+            vec![
+                Prim::Line(vec![p(5.0, 1.0), p(5.0, 12.5)], 1.4),
+                Prim::Line(vec![p(1.5, 9.0), p(5.0, 12.5), p(8.5, 9.0)], 1.4),
             ],
         ),
         // ♯: two slanted verticals, two thick rising horizontals.
@@ -401,14 +414,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fourteen_distinct_glyphs() {
+    fn distinct_glyphs() {
         let mut g: Vec<char> = Symbol::ALL.iter().map(|s| s.glyph()).collect();
         g.sort_unstable();
         g.dedup();
-        assert_eq!(g.len(), 14);
+        assert_eq!(g.len(), 15);
         assert_eq!(
             g.iter().collect::<String>().chars().count(),
-            "▶■⏮▾▲⌫↵↑♯♪↶↷◀▸".chars().count()
+            "▶■⏮▾▲⌫↵↑↓♯♪↶↷◀▸".chars().count()
         );
         for s in Symbol::ALL {
             assert!(!has_glyph(s.name()), "{:?} name has a glyph", s);

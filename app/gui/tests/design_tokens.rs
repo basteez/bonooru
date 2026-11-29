@@ -1192,3 +1192,110 @@ fn g3_song_tokens() {
     );
     report(&errs);
 }
+
+/// Story 5.8: the Roll's components against `DESIGN.md` (segmented toggle,
+/// lane, lane header, note bar, playhead).
+#[test]
+fn g3_roll_tokens() {
+    use theme::components::{
+        lane, lane_header as lh, note_bar as nb, playhead as ph, segmented_toggle as st,
+    };
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let named = |v: &str, prefix: &str, table: &[(&str, f32)]| -> f32 {
+        let n = v
+            .trim()
+            .strip_prefix(prefix)
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a {prefix} reference"));
+        table
+            .iter()
+            .find(|(k, _)| *k == n)
+            .unwrap_or_else(|| panic!("no `{n}`"))
+            .1
+    };
+    let border = |v: &str| -> (f32, egui::Color32) {
+        let mut parts = v.split_whitespace();
+        let w = px(parts.next().unwrap(), v);
+        (w, colour(parts.last().unwrap()))
+    };
+    let rounded = theme::rounded_tokens();
+    let spacing = theme::spacing_tokens();
+    assert_eq!(
+        border(&field("segmented-toggle", "border")),
+        (st::BORDER, st::BORDER_COLOR)
+    );
+    assert_eq!(
+        colour(&field("segmented-toggle", "active-background")),
+        st::ACTIVE_FILL
+    );
+    assert_eq!(
+        colour(&field("segmented-toggle", "active-foreground")),
+        st::ACTIVE_FG
+    );
+    assert_eq!(
+        named(&field("segmented-toggle", "radius"), "{rounded.", rounded),
+        st::RADIUS
+    );
+    assert_eq!(colour(&field("lane", "background")), lane::FILL);
+    assert_eq!(
+        colour(&field("lane", "background-accidental")),
+        lane::FILL_ACCIDENTAL
+    );
+    assert_eq!(
+        border(&field("lane", "separator")),
+        (lane::SEPARATOR, lane::SEPARATOR_COLOR)
+    );
+    assert_eq!(
+        named(&field("lane", "height"), "{spacing.", spacing),
+        theme::spacing::LANE_HEIGHT
+    );
+    assert_eq!(colour(&field("lane-header", "background")), lh::FILL);
+    assert_eq!(
+        colour(&field("lane-header", "background-accidental")),
+        lh::FILL_ACCIDENTAL
+    );
+    assert_eq!(
+        colour(&field("lane-header", "fingering-color")),
+        lh::FINGERING_COLOR
+    );
+    assert_eq!(
+        named(&field("lane-header", "width"), "{spacing.", spacing),
+        theme::spacing::LANE_HEADER_WIDTH
+    );
+    assert_eq!(colour(&field("note-bar", "background")), nb::FILL);
+    assert_eq!(
+        border(&field("note-bar", "border")),
+        (nb::BORDER, nb::BORDER_COLOR)
+    );
+    assert_eq!(
+        named(&field("note-bar", "radius"), "{rounded.", rounded),
+        nb::RADIUS
+    );
+    assert_eq!(
+        named(&field("note-bar", "height"), "{spacing.", spacing),
+        theme::spacing::NOTE_BAR_HEIGHT
+    );
+    assert_eq!(colour(&field("playhead", "color")), ph::COLOR);
+    assert_eq!(px(&field("playhead", "width"), "playhead.width"), ph::WIDTH);
+}

@@ -38,6 +38,10 @@ pub struct SongView<'a> {
     pub hovering: bool,
     /// The mapping profile is a user copy.
     pub custom_profile: bool,
+    /// The Roll's data, view and the shared cursor (Story 5.8).
+    pub roll: Option<&'a crate::ui::roll::RollSong>,
+    pub view: crate::ui::roll::RollView,
+    pub cursor_us: u64,
 }
 
 /// [`show`] with the song panel and the note view's content (Story 5.7).
@@ -78,6 +82,9 @@ pub fn show_with(
                         song: song.song,
                         hovering: song.hovering,
                         banner: song.banner,
+                        roll: song.roll,
+                        view: song.view,
+                        cursor_us: song.cursor_us,
                     },
                 );
             }

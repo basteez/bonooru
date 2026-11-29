@@ -459,7 +459,8 @@ fn g19_accesskit() {
         );
         assert!(h.query_by_label("■").is_none());
         // Story 4.8: the gamepad's 16 controls are buttons too; Story 5.7:
-        // the empty state's two Open… and the four example chips. STOP is
+        // the empty state's two Open… and the four example chips; Story
+        // 5.8: the header's Roll / Staff toggle (not focusable). STOP is
         // the only other one.
         let mut pad: Vec<&str> = ocb_app::gamepad::Control::ALL
             .iter()
@@ -467,6 +468,7 @@ fn g19_accesskit() {
             .collect();
         pad.push(ocb_app::ui::song_panel::OPEN);
         pad.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title));
+        pad.extend([ocb_app::ui::note_view::ROLL, ocb_app::ui::note_view::STAFF]);
         assert_eq!(
             h.query_all_by_role(Role::Button)
                 .filter(|n| !pad.contains(&n.accesskit_node().label().unwrap_or_default().as_str()))

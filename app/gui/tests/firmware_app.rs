@@ -248,9 +248,15 @@ fn g18_modal_on_mismatch() {
             .map(|n| n.accesskit_node().label().unwrap_or_default())
             .filter(|l| !pad.contains(&l.as_str()))
             .collect();
-    // Story 5.7: the song panel's Open… pill, then the empty state's
-    // Open… and its four example chips come first (reading order).
-    let mut want = vec!["Open\u{2026}".to_owned(), "Open\u{2026}".to_owned()];
+    // Story 5.7: the song panel's Open… pill, then (Story 5.8) the card
+    // header's Roll / Staff toggle, then the empty state's Open… and its
+    // four example chips come first (reading order).
+    let mut want = vec![
+        "Open\u{2026}".to_owned(),
+        "Roll".to_owned(),
+        "Staff".to_owned(),
+        "Open\u{2026}".to_owned(),
+    ];
     want.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title.to_owned()));
     want.extend(["Stop".to_owned(), "OK".to_owned()]);
     assert_eq!(buttons, want);

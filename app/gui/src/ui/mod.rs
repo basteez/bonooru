@@ -12,6 +12,7 @@ pub mod main_screen;
 pub mod modal;
 pub mod note_view;
 pub mod paint;
+pub mod roll;
 pub mod song_panel;
 pub mod status_strip;
 pub mod symbols;
