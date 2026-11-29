@@ -4,7 +4,7 @@ baseline_commit: d1ab6fc
 
 # Story 5.8: Roll view
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -251,7 +251,7 @@ No new crate in the lock. `proptest = "=1.12.0"` is a dev-dependency of `ocb-cor
 - [x] Task 5: `App` cursor and `RollView`, gestures, the ruler click and log line, resets, G.31
 - [x] Task 6: per-song cache and the G.31b measurement (dry run in debug first, then release on the Mac; numbers in the Debug Log)
 - [x] Task 7: docs (test plan C.38/G.30/G.31/H.38, EXPERIENCE, DESIGN draft line, README), red proofs, green, push, CI
-- [ ] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.38
+- [x] Task 8: manual check with the owner (macOS, then the Linux VM), recorded as H.38
 
 ### Review Findings (2026-11-29)
 
@@ -464,3 +464,4 @@ Green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–7): the Roll, the header toggle, the shared cursor, pan and zoom, C.38, G.30, G.31, G.31b; manual check H.38 pending (Task 8).
 - 2026-11-29: code review handled (3 medium fixed, low items fixed or dismissed with reasons, one deferred).
+- 2026-11-29: H.38 PASS on macOS and in the Linux VM (step 4 not reachable at the minimum window: the lanes always fit). Status done.
