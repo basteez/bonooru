@@ -42,6 +42,10 @@ pub struct SongView<'a> {
     pub roll: Option<&'a crate::ui::roll::RollSong>,
     pub view: crate::ui::roll::RollView,
     pub cursor_us: u64,
+    /// The transpose and tempo last asked for, and the BPM draft (Story
+    /// 5.10).
+    pub settings: crate::song::Settings,
+    pub bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
 }
 
 /// [`show`] with the song panel and the note view's content (Story 5.7).
@@ -71,6 +75,9 @@ pub fn show_with(
                     &song_panel::SongPanelView {
                         song: song.song,
                         custom_profile: song.custom_profile,
+                        settings: song.settings,
+                        songs: song.roll.map_or(0, |r| r.groups.len()),
+                        bpm_draft: song.bpm_draft,
                     },
                 );
             }

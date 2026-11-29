@@ -806,6 +806,83 @@ pub mod components {
         pub const GAP: f32 = 1.0;
     }
 
+    /// `components.stepper-button` (Story 5.10; mock `.steps span`,
+    /// `.sbtn`).
+    pub mod stepper_button {
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RULE_STRONG;
+        pub const RADIUS: f32 = super::super::rounded::MD;
+        pub const HEIGHT: f32 = 28.0;
+        pub const FG: egui::Color32 = super::super::TEXT;
+        /// Between buttons in a row (`.steps{gap:4px}`).
+        pub const GAP: f32 = 4.0;
+        /// Under the value row (`.steps{margin-top:6px}`).
+        pub const ROW_GAP: f32 = 6.0;
+        /// `button-disabled`.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+        /// The tempo row's square buttons (`.sbtn` 28×28) and gaps.
+        pub const SQUARE: f32 = 28.0;
+        pub const TEMPO_GAP: f32 = 6.0;
+        /// The Reset button's side padding (D4, draft).
+        pub const PADDING_X: f32 = 10.0;
+    }
+
+    /// `components.stepper-button-active`.
+    pub mod stepper_button_active {
+        pub const FILL: egui::Color32 = super::super::AMBER;
+        pub const FG: egui::Color32 = super::super::INK;
+        pub const GLOW: egui::Color32 = super::super::AMBER_GLOW;
+    }
+
+    /// `components.chip-auto` (mock `.auto`: padding 1/7).
+    pub mod chip_auto {
+        pub const FILL: egui::Color32 = super::super::AMBER_WASH;
+        pub const FG: egui::Color32 = super::super::AMBER;
+        pub const RADIUS: f32 = super::super::rounded::LG;
+        pub const PADDING_X: f32 = 7.0;
+        pub const PADDING_Y: f32 = 1.0;
+        /// From the value (`.stepper{gap:8px}`).
+        pub const GAP: f32 = 8.0;
+    }
+
+    /// `components.fit-warning` (mock `.warn`: padding 5/8, 600).
+    pub mod fit_warning {
+        pub const FILL: egui::Color32 = super::super::EMBER_WASH;
+        pub const BORDER_LEFT: f32 = 3.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::EMBER;
+        pub const FG: egui::Color32 = super::super::EMBER_TEXT;
+        pub const PADDING_X: f32 = 8.0;
+        pub const PADDING_Y: f32 = 5.0;
+        /// Under the fit summary.
+        pub const GAP: f32 = 6.0;
+    }
+
+    /// The tempo row's BPM field (mock `.bpm u`).
+    pub mod bpm_field {
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const RADIUS: f32 = super::super::rounded::SM;
+        pub const WIDTH: f32 = 44.0;
+        pub const PADDING_X: f32 = 6.0;
+        pub const PADDING_Y: f32 = 3.0;
+        /// After the "BPM" caption.
+        pub const GAP: f32 = 4.0;
+        pub const FG: egui::Color32 = super::super::TEXT;
+        pub const CAPTION: egui::Color32 = super::super::TEXT_MUTED;
+    }
+
+    /// The song panel's Story 5.10 blocks (mock `.fit{margin-top:8px}`).
+    pub mod song_controls {
+        pub const SUMMARY_GAP: f32 = 8.0;
+        pub const SUMMARY_BOLD: egui::Color32 = super::super::TEXT;
+        pub const SUMMARY_FG: egui::Color32 = egui::Color32::from_rgb(0xe2, 0xd0, 0xa8);
+        pub const VALUE_MIN_WIDTH: f32 = 48.0;
+        pub const TOO_SHORT: egui::Color32 = super::super::STATUS_ERROR;
+        pub const TOO_SHORT_GAP: f32 = 4.0;
+    }
+
     /// `components.playhead`; the handle from `DESIGN.md:716`.
     pub mod playhead {
         pub const COLOR: egui::Color32 = super::super::EMBER;
@@ -1000,6 +1077,14 @@ pub const SEGMENT: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
 pub const PREVIEW_LABEL: TypeStyle = TypeStyle::new(Body, 12.0, 400.0);
 /// A ghost note's label (`DESIGN.md:720`: 11 px semibold, Story 5.9).
 pub const GHOST_LABEL: TypeStyle = TypeStyle::new(Body, 11.0, 600.0);
+/// A stepper button's label (mock `.steps span`: 13 px / 600, Story 5.10).
+pub const STEP_LABEL: TypeStyle = TypeStyle::new(Body, 13.0, 600.0);
+/// The BPM field (mock `.bpm u`: 14 px / 700).
+pub const BPM_VALUE: TypeStyle = TypeStyle::new(Body, 14.0, 700.0);
+/// The fit summary's counts (`small` bold).
+pub const SMALL_BOLD: TypeStyle = TypeStyle::new(Body, 12.5, 700.0);
+/// The warning row (`.warn`: 12.5 px / 600).
+pub const SMALL_STRONG: TypeStyle = TypeStyle::new(Body, 12.5, 600.0);
 
 /// Every typography token by its `DESIGN.md` name.
 #[must_use]

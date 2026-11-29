@@ -1425,3 +1425,76 @@ fn g3_fit_tokens() {
         ol::RADIUS
     );
 }
+
+/// Story 5.10: the stepper buttons, the auto chip and the fit warning
+/// against `DESIGN.md`.
+#[test]
+fn g3_song_control_tokens() {
+    use theme::components::{
+        chip_auto as ca, fit_warning as fw, stepper_button as sb, stepper_button_active as sa,
+    };
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let rounded = |v: &str| -> f32 {
+        let n = v
+            .trim()
+            .strip_prefix("{rounded.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}`"));
+        theme::rounded_tokens()
+            .iter()
+            .find(|(k, _)| *k == n)
+            .unwrap()
+            .1
+    };
+    let border = |v: &str| -> (f32, egui::Color32) {
+        let mut parts = v.split_whitespace();
+        let w = px(parts.next().unwrap(), v);
+        (w, colour(parts.last().unwrap()))
+    };
+    assert_eq!(colour(&field("stepper-button", "background")), sb::FILL);
+    assert_eq!(
+        border(&field("stepper-button", "border")),
+        (sb::BORDER, sb::BORDER_COLOR)
+    );
+    assert_eq!(rounded(&field("stepper-button", "radius")), sb::RADIUS);
+    assert_eq!(px(&field("stepper-button", "height"), "height"), sb::HEIGHT);
+    assert_eq!(
+        colour(&field("stepper-button-active", "background")),
+        sa::FILL
+    );
+    assert_eq!(
+        colour(&field("stepper-button-active", "foreground")),
+        sa::FG
+    );
+    assert!(field("stepper-button-active", "glow").contains("{colors.amber-glow}"));
+    assert_eq!(colour(&field("chip-auto", "background")), ca::FILL);
+    assert_eq!(colour(&field("chip-auto", "foreground")), ca::FG);
+    assert_eq!(rounded(&field("chip-auto", "radius")), ca::RADIUS);
+    assert_eq!(colour(&field("fit-warning", "background")), fw::FILL);
+    assert_eq!(
+        border(&field("fit-warning", "border-left")),
+        (fw::BORDER_LEFT, fw::BORDER_COLOR)
+    );
+    assert_eq!(colour(&field("fit-warning", "foreground")), fw::FG);
+}

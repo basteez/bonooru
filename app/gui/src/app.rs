@@ -23,6 +23,7 @@ use crate::loader::{
 };
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
+use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
 use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
@@ -255,6 +256,14 @@ pub struct App {
     /// The shared cursor, song µs (Story 5.8 AC 4): preview and Play from
     /// cursor read it.
     cursor_us: u64,
+    /// The transpose and tempo last asked for (Story 5.10); the loaded
+    /// song carries the last ones compiled.
+    target_settings: Settings,
+    /// The MIDI row last asked for: a settings job is built on it, so an
+    /// edit during a track change keeps the new row (review 2026-11-29).
+    target_track: Option<usize>,
+    /// The BPM field's text while it is being edited (D6).
+    bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
     /// The file dialog in flight.
     dialog: Dialog,
     /// Opens the file dialog: the native one in `App::new`, none in the
@@ -353,6 +362,9 @@ impl App {
             roll_song: None,
             roll_view: RollView::default(),
             cursor_us: 0,
+            target_settings: Settings::default(),
+            target_track: None,
+            bpm_draft: None,
             dialog: Dialog::default(),
             picker: Box::new(NoPicker),
             ctx: cc.egui_ctx.clone(),
@@ -391,9 +403,9 @@ impl App {
     }
 
     /// Queues a loader job with the profile in use (never waits). A full
-    /// queue drops the job with a `song busy` line.
-    fn submit(&mut self, job: Job) {
-        let generation = if matches!(job, Job::Track { .. }) {
+    /// queue drops the job with a `song busy` line and returns false.
+    fn submit(&mut self, job: Job) -> bool {
+        let generation = if matches!(job, Job::Track { .. } | Job::Settings { .. }) {
             self.song_generation
         } else {
             self.generation = self.generation.wrapping_add(1);
@@ -405,28 +417,75 @@ impl App {
             generation,
         };
         match self.loader.as_ref() {
-            Some(l) if l.try_submit(request) => self.pending += 1,
-            Some(_) => self.log.log("song", "busy reason=queue_full".to_owned()),
-            None => self.log.log("song", "busy reason=no_loader".to_owned()),
+            Some(l) if l.try_submit(request) => {
+                self.pending += 1;
+                true
+            }
+            Some(_) => {
+                self.log.log("song", "busy reason=queue_full".to_owned());
+                false
+            }
+            None => {
+                self.log.log("song", "busy reason=no_loader".to_owned());
+                false
+            }
         }
     }
 
     /// Loads the file at `path` on the loader thread (a drop, the dialog's
     /// answer; public for tests).
     pub fn open_path(&mut self, path: std::path::PathBuf) {
-        self.submit(Job::Open(path));
+        let _ = self.submit(Job::Open(path));
     }
 
     /// Recompiles the loaded MIDI song on row `row` on the loader thread
     /// (the Track picker; public for tests). Nothing for the row already
-    /// chosen or with no song.
+    /// asked for or with no song.
     pub fn choose_track(&mut self, row: usize) {
         if let Some(s) = self.song.as_ref()
-            && s.track != Some(row)
+            && self.target_track != Some(row)
         {
-            let song = Box::new(s.clone());
-            self.submit(Job::Track { song, row });
+            // The row is built with the settings last asked for (Story
+            // 5.10: a track change keeps them).
+            let mut song = s.clone();
+            song.settings = self.target_settings;
+            if self.submit(Job::Track {
+                song: Box::new(song),
+                row,
+            }) {
+                self.target_track = Some(row);
+            }
         }
+    }
+
+    /// Applies one settings edit (Story 5.10 AC 4): the only path that
+    /// changes transpose or tempo, so Epic 9's undo can record and invert
+    /// it. Writes `song edit …` (the edit as applied: `from` the settings
+    /// last asked for, `to` clamped) and recompiles on the loader thread;
+    /// an edit that changes nothing is not one, and neither is one the
+    /// loader's full queue dropped (review 2026-11-29).
+    pub fn apply_edit(&mut self, edit: SongEdit) {
+        let Some(s) = self.song.as_ref() else {
+            return;
+        };
+        let Some((edit, next)) = edit.normalize(self.target_settings) else {
+            return;
+        };
+        let job = Job::Settings {
+            song: Box::new(s.clone()),
+            settings: next,
+            track: self.target_track,
+        };
+        if self.submit(job) {
+            self.log.log("song", edit.line());
+            self.target_settings = next;
+        }
+    }
+
+    /// The settings last asked for (shown by the panel; Story 5.10).
+    #[must_use]
+    pub fn target_settings(&self) -> Settings {
+        self.target_settings
     }
 
     /// The loader's results and the dialog's answer since the last frame
@@ -437,13 +496,41 @@ impl App {
             match out {
                 Outcome::Opened { song, generation } => {
                     self.log.log("song", song.opened_line());
+                    let song_track = song.track;
                     self.roll_song = Some(RollSong::new(&song, &self.profile.profile));
                     self.song = Some(*song);
                     self.song_generation = generation;
                     self.banner = None;
-                    // A new song: the view and the cursor start over.
+                    // A new song: the view, the cursor and the settings
+                    // start over (Story 5.10: Auto, 100 %).
                     self.roll_view = RollView::default();
                     self.cursor_us = 0;
+                    self.target_settings = Settings::default();
+                    self.target_track = song_track;
+                    self.bpm_draft = None;
+                }
+                Outcome::Settings { song, generation } if generation == self.song_generation => {
+                    self.log.log("song", song.settings_line());
+                    let roll = RollSong::new(&song, &self.profile.profile);
+                    // A tempo change keeps the cursor and the Roll's left
+                    // edge on the same musical point (review 2026-11-29).
+                    let old = self
+                        .song
+                        .as_ref()
+                        .map_or(song::TEMPO_DEFAULT, |s| s.settings.tempo_pct);
+                    let new = song.settings.tempo_pct;
+                    if old != new {
+                        self.cursor_us = song::rescale_us(self.cursor_us, old, new);
+                        self.roll_view.start_us =
+                            song::rescale_us(self.roll_view.start_us, old, new);
+                    }
+                    self.cursor_us = self.cursor_us.min(roll.duration_us);
+                    self.roll_song = Some(roll);
+                    self.song = Some(*song);
+                }
+                Outcome::Settings { song, .. } => {
+                    self.log
+                        .log("song", format!("{} stale=1", song.settings_line()));
                 }
                 Outcome::Track { song, generation } if generation == self.song_generation => {
                     self.log.log("song", song.track_line());
@@ -1167,6 +1254,8 @@ impl eframe::App for App {
                     roll: self.roll_song.as_ref(),
                     view: self.roll_view,
                     cursor_us: self.cursor_us,
+                    settings: self.target_settings,
+                    bpm_draft: self.bpm_draft,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -1178,10 +1267,14 @@ impl eframe::App for App {
                         self.open_dialog(frame);
                     }
                     if let Some(i) = out.note_view.example {
-                        self.submit(Job::Example(i));
+                        let _ = self.submit(Job::Example(i));
                     }
                     if let Some(row) = out.song_panel.track {
                         self.choose_track(row);
+                    }
+                    self.bpm_draft = out.song_panel.bpm_draft;
+                    if let Some(edit) = out.song_panel.edit {
+                        self.apply_edit(edit);
                     }
                     if out.note_view.dismiss {
                         self.banner = None;
