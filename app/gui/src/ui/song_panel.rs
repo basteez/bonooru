@@ -505,19 +505,27 @@ fn controls(
             to: song::TEMPO_DEFAULT,
         });
     }
-    // The BPM field, right-aligned with its caption.
+    // The BPM field with its caption: right-aligned on the tempo row when
+    // it fits after Reset, else on a row of its own under it, from the
+    // left edge (H.40: the 260 pt panel has no room for both).
     let field_h = heights::BPM + 2.0 * bf::PADDING_Y;
-    let field = Rect::from_min_size(
-        pos2(inner.right() - bf::WIDTH, row_mid - field_h / 2.0),
-        vec2(bf::WIDTH, field_h),
-    );
     let cap = paint::layout_line(&ctx, &theme::SMALL, BPM, bf::CAPTION);
+    let cap_w = cap.rect.width().ceil();
+    let group_w = cap_w + bf::GAP + bf::WIDTH;
+    let fits = reset.right() + sb::TEMPO_GAP + group_w <= inner.right();
+    let (group_left, bpm_mid) = if fits {
+        (inner.right() - group_w, row_mid)
+    } else {
+        y += sb::SQUARE + sb::ROW_GAP;
+        (x, y + sb::SQUARE / 2.0)
+    };
     let cap_r = Rect::from_min_size(
-        pos2(
-            field.left() - bf::GAP - cap.rect.width().ceil(),
-            row_mid - heights::SMALL / 2.0,
-        ),
-        vec2(cap.rect.width().ceil(), heights::SMALL),
+        pos2(group_left, bpm_mid - heights::SMALL / 2.0),
+        vec2(cap_w, heights::SMALL),
+    );
+    let field = Rect::from_min_size(
+        pos2(cap_r.right() + bf::GAP, bpm_mid - field_h / 2.0),
+        vec2(bf::WIDTH, field_h),
     );
     ui.painter().galley(cap_r.min, cap, bf::CAPTION);
     let ppp = ctx.pixels_per_point();

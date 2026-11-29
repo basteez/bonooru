@@ -180,7 +180,22 @@ fn g33_layout_and_nodes() {
     let _ = h.get_by_role_and_label(Role::Label, "100 %");
     let bpm = h.get_by_role(Role::TextInput);
     assert_eq!(bpm.accesskit_node().label().as_deref(), Some("BPM"));
-    assert!(near(bpm.rect().right(), panel.right() - 14.0 - 6.0));
+    // The caption and the field never overlap Reset (H.40): the 260 pt
+    // panel has no room for both on one row, so the group sits on its own
+    // row under the buttons, from the left edge.
+    let cap = texts
+        .iter()
+        .find(|(t, r, _)| *t == "BPM" && r.top() > s.bottom())
+        .map(|(_, r, _)| *r)
+        .unwrap_or_else(|| panic!("no BPM caption"));
+    assert!(!cap.intersects(reset.rect()), "caption over Reset");
+    assert!(!bpm.rect().intersects(reset.rect()), "field over Reset");
+    assert!(near(cap.left(), minus.rect().left()));
+    assert!(near(
+        bpm.rect().center().y,
+        minus.rect().bottom() + 6.0 + 14.0
+    ));
+    assert!(bpm.rect().right() <= panel.right() - 14.0);
     let want = l.song.bpm().to_string();
     assert!(
         texts
