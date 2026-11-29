@@ -326,8 +326,10 @@ fn g20_esc_with_dialog_open() {
     // Written in that frame (the worker may already have answered).
     let stops = r.stops();
     assert!(!stops.is_empty(), "no stop line: the Esc was not read");
-    assert_eq!(
-        stops[0], "requested source=esc dialog=open command=queued",
+    // The worker may already have answered, and its line may come first
+    // (two threads, README): look for the app's line, not at index 0.
+    assert!(
+        stops.contains(&"requested source=esc dialog=open command=queued".to_owned()),
         "{stops:?}"
     );
     assert_eq!(count(&stops, "requested"), 1, "{stops:?}");
@@ -366,8 +368,12 @@ fn g20_esc_in_the_firmware_arrival_frame() {
     r.pump_until("skipped", |l| {
         l.iter().any(|x| x.starts_with("stop skipped"))
     });
+    // The app's line and the worker's are written by two threads, in either
+    // order (README; CI flake 2026-11-28, Story 5.7): compare them sorted.
+    let mut stops = r.stops();
+    stops.sort();
     assert_eq!(
-        r.stops(),
+        stops,
         vec![
             "requested source=esc dialog=open command=queued".to_owned(),
             format!("skipped reason=incompatible port={CU}"),
