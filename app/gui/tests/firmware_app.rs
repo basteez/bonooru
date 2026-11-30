@@ -264,8 +264,10 @@ fn g18_modal_on_mismatch() {
         "Open\u{2026}".to_owned(),
     ];
     want.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title.to_owned()));
-    // Story 6.1: Play from start before Listen (disabled, on purpose).
+    // Story 6.1: Play from start before Listen (disabled, on purpose);
+    // Story 6.2: Play from cursor before it (disabled, on purpose).
     want.extend([
+        "Play from cursor".to_owned(),
         "Play from start".to_owned(),
         "Listen".to_owned(),
         "Stop".to_owned(),

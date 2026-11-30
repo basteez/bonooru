@@ -565,13 +565,13 @@ fn g42_esc_close_focus_and_space() {
     r.h.key_press(Key::Escape);
     r.steps();
     assert!(!r.h.state().settings_open());
-    assert!(
+    // Wait for the log thread (E4-A4; CI 2026-11-30: read before the flush,
+    // the line list was empty).
+    r.until("the stop line", |r| {
         r.lines("stop")
             .iter()
-            .any(|l| l.starts_with("requested source=esc dialog=open")),
-        "{:?}",
-        r.lines("stop")
-    );
+            .any(|l| l.starts_with("requested source=esc dialog=open"))
+    });
     r.until("the focus on the gear", |r| {
         r.focused() == Some(status_strip::gear_id())
     });

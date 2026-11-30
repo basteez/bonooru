@@ -5,6 +5,7 @@
 
 use egui::{Align, Align2, Color32, Rect, Response, Role, Sense, StrokeKind, Ui, WidgetInfo, vec2};
 
+use super::bottom_bar::PlayButtonView;
 use super::paint::{self, ButtonState};
 use super::symbols::{self, Symbol};
 use super::theme::{self, TypeStyle};
@@ -781,37 +782,110 @@ pub fn listen_button(ui: &mut Ui, rect: Rect, enabled: bool, playing: bool) -> R
     resp.on_hover_text(tip)
 }
 
+/// Play from cursor (Story 6.2, UX-DR39, `components.button-play-primary`):
+/// the primary big button over `rect`: an amber glow behind it, `amber`
+/// fill, no border, `rounded.xl`, the painted ▶ (16 pt box, no node) at
+/// 22 pt from the left, 12 pt gap, then "Play from cursor" (`button-lg`)
+/// over the start position (`button-lg-sub` at 85 %), all in `ink`.
+/// Disabled: `button-disabled` at 45 %, no glow, no click, not focusable.
+/// One `Role::Button` node "Play from cursor" with the tooltip as its
+/// description and hover text.
+pub fn play_cursor_button(ui: &mut Ui, rect: Rect, view: &PlayButtonView<'_>) -> Response {
+    use theme::components::button_play_primary as bp;
+    big_play_button(
+        ui,
+        rect,
+        view,
+        BigPlay {
+            id: super::bottom_bar::play_cursor_id(),
+            label: crate::play::PLAY_CURSOR_LABEL,
+            symbol: Symbol::Play,
+            fill: bp::FILL,
+            border: None,
+            fg: bp::FG,
+            glow: Some(bp::GLOW_COLOR),
+            radius: bp::RADIUS,
+            disabled_opacity: bp::DISABLED_OPACITY,
+        },
+    )
+}
+
 /// Play from start (Story 6.1, UX-DR39, `components.button-play-secondary`):
 /// the secondary big button over `rect`: `well` fill, 1 pt `rim` border,
 /// `rounded.xl`, the painted ⏮ (16 pt box, no node) at 22 pt from the left,
 /// 12 pt gap, then "Play from start" (`button-lg`) over "0:00"
 /// (`button-lg-sub` at 85 %). Disabled: `button-disabled` at 45 %, no
 /// click, not focusable. One `Role::Button` node "Play from start" with
-/// `tooltip` as its description and hover text.
-pub fn play_start_button(ui: &mut Ui, rect: Rect, enabled: bool, tooltip: &str) -> Response {
-    use crate::play::{PLAY_START_LABEL, PLAY_START_SUB};
-    use theme::components::{big_button as bb, button_play_secondary as bp};
-    let id = super::bottom_bar::play_start_id();
-    let resp = ui.interact(rect, id, button_sense(ui, id, enabled));
+/// the tooltip as its description and hover text.
+pub fn play_start_button(ui: &mut Ui, rect: Rect, view: &PlayButtonView<'_>) -> Response {
+    use theme::components::button_play_secondary as bp;
+    big_play_button(
+        ui,
+        rect,
+        view,
+        BigPlay {
+            id: super::bottom_bar::play_start_id(),
+            label: crate::play::PLAY_START_LABEL,
+            symbol: Symbol::ToStart,
+            fill: bp::FILL,
+            border: Some((bp::BORDER, bp::BORDER_COLOR)),
+            fg: bp::FG,
+            glow: None,
+            radius: bp::RADIUS,
+            disabled_opacity: bp::DISABLED_OPACITY,
+        },
+    )
+}
+
+/// The look of one Play big button.
+struct BigPlay {
+    id: egui::Id,
+    label: &'static str,
+    symbol: Symbol,
+    fill: Color32,
+    /// Width and colour of the enabled border (`None`: no border).
+    border: Option<(f32, Color32)>,
+    fg: Color32,
+    /// The enabled glow colour (`components.button-play-primary.glow`).
+    glow: Option<Color32>,
+    radius: f32,
+    disabled_opacity: f32,
+}
+
+/// A Play big button (Story 6.1, 6.2): enabled look from `look`, disabled
+/// `button-disabled` (`panel-raised` fill, 1 pt `rule-strong`,
+/// `text-muted`, everything at `disabled_opacity`, no glow).
+fn big_play_button(ui: &mut Ui, rect: Rect, view: &PlayButtonView<'_>, look: BigPlay) -> Response {
+    use theme::components::big_button as bb;
+    let enabled = view.enabled;
+    let resp = ui.interact(rect, look.id, button_sense(ui, look.id, enabled));
     if ui.is_rect_visible(rect) {
         let state = ButtonState::of(&resp, enabled);
         let mut painter = ui.painter().clone();
-        let (fill, border) = if enabled {
-            (bp::FILL, bp::BORDER_COLOR)
-        } else {
-            painter.set_opacity(bp::DISABLED_OPACITY);
-            (theme::PANEL_RAISED, theme::RULE_STRONG)
-        };
         let ppp = ui.ctx().pixels_per_point();
-        let corner = theme::corner(bp::RADIUS);
+        let corner = theme::corner(look.radius);
+        let (fill, border, fg) = if enabled {
+            if let Some(glow) = look.glow {
+                paint::paint_glow(&painter, rect, look.radius, theme::glow::PLAY_PRIMARY, glow);
+            }
+            (look.fill, look.border, look.fg)
+        } else {
+            painter.set_opacity(look.disabled_opacity);
+            (
+                theme::PANEL_RAISED,
+                Some((1.0, theme::RULE_STRONG)),
+                theme::TEXT_MUTED,
+            )
+        };
         painter.rect_filled(rect, corner, state.tint(fill));
-        painter.rect_stroke(
-            rect,
-            corner,
-            paint::stroke(bp::BORDER, state.tint(border), ppp),
-            StrokeKind::Inside,
-        );
-        let fg = if enabled { bp::FG } else { theme::TEXT_MUTED };
+        if let Some((width, color)) = border {
+            painter.rect_stroke(
+                rect,
+                corner,
+                paint::stroke(width, state.tint(color), ppp),
+                StrokeKind::Inside,
+            );
+        }
         let icon = Rect::from_min_size(
             egui::pos2(
                 rect.left() + bb::PADDING_X,
@@ -819,22 +893,22 @@ pub fn play_start_button(ui: &mut Ui, rect: Rect, enabled: bool, tooltip: &str) 
             ),
             vec2(bb::ICON_SIZE, bb::ICON_SIZE),
         );
-        symbols::paint_symbol(&painter, icon, Symbol::ToStart, fg, ppp);
+        symbols::paint_symbol(&painter, icon, look.symbol, fg, ppp);
         let sub_color = fg.gamma_multiply(bb::SUB_OPACITY);
-        let label = paint::layout_line(ui.ctx(), &theme::BUTTON_LG, PLAY_START_LABEL, fg);
-        let sub = paint::layout_line(ui.ctx(), &theme::BUTTON_LG_SUB, PLAY_START_SUB, sub_color);
+        let label = paint::layout_line(ui.ctx(), &theme::BUTTON_LG, look.label, fg);
+        let sub = paint::layout_line(ui.ctx(), &theme::BUTTON_LG_SUB, view.sub, sub_color);
         let x = icon.right() + bb::ICON_GAP;
         let label_h = label.rect.height();
         let top = rect.center().y - (label_h + sub.rect.height()) / 2.0;
         painter.galley(egui::pos2(x, top), label, fg);
         painter.galley(egui::pos2(x, top + label_h), sub, sub_color);
     }
-    paint::paint_focus_ring(ui, &resp, bp::RADIUS, false);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, PLAY_START_LABEL));
-    let tip = tooltip.to_owned();
+    paint::paint_focus_ring(ui, &resp, look.radius, false);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, look.label));
+    let tip = view.tooltip.to_owned();
     ui.ctx()
         .accesskit_node_builder(resp.id, |n| n.set_description(tip));
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(view.tooltip)
 }
 
 /// A header transport button (Story 5.11, `components.transport-button`):

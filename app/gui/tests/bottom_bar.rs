@@ -203,28 +203,8 @@ fn g19_drawn_geometry() {
                 (block.center().y - b.center().y).abs() <= 1.0,
                 "{ctx}: block {block:?}"
             );
-            // Nothing drawn in the Play from cursor slot, no node there
-            // either (Listen fills the third slot since Story 5.11, Play
-            // from start the second since Story 6.1).
-            for slot in [l.play_cursor] {
-                for f in &flat {
-                    let r = f.shape.visual_bounding_rect();
-                    if !r.is_positive()
-                        || !common::inside(r, b, 0.01)
-                        || common::rect_eq(r, b, 0.01)
-                    {
-                        continue;
-                    }
-                    assert!(!positive_overlap(r, slot), "{ctx}: {:?} in a slot", f.shape);
-                }
-                let nodes = h
-                    .query_all(egui_kittest::kittest::by())
-                    .filter(|n| n.accesskit_node().role() != Role::Window)
-                    .filter(|n| n.accesskit_node().bounding_box().is_some())
-                    .filter(|n| positive_overlap(n.rect(), slot))
-                    .count();
-                assert_eq!(nodes, 0, "{ctx}: a node in a slot");
-            }
+            // Every slot is filled since Story 6.2 (Play from cursor in
+            // the first, Play from start, Listen): G.43, G.45, G.35.
             // Every drawn element inside the bar region (those that are in
             // it at all: the bar's own shapes).
             for f in &flat {
@@ -481,6 +461,9 @@ fn g19_accesskit() {
         // Story 6.1: Play from start (disabled with no song, still a
         // Button, on purpose).
         pad.push(ocb_app::play::PLAY_START_LABEL);
+        // Story 6.2: Play from cursor (disabled with no song, still a
+        // Button, on purpose).
+        pad.push(ocb_app::play::PLAY_CURSOR_LABEL);
         // Story 5.12: the song panel's collapse chevron (this harness's
         // content is compact at both sizes).
         pad.push(ocb_app::ui::song_rail::COLLAPSE);

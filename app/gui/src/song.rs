@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use ocb_core::pipeline::{self, Compiled, Fit, FitInput};
+use ocb_core::pipeline::{self, Compiled, Fit, FitInput, FitStatus};
 use ocb_core::profile::Profile;
 use ocb_core::score::midi::{self, MidiError, MidiImport};
 use ocb_core::score::{Note, Score, text};
@@ -169,6 +169,9 @@ pub struct Song {
     pub settings: Settings,
     pub fit: Fit,
     pub compiled: Compiled,
+    /// The text score's parser errors (Story 6.2 D5): Play stays off while
+    /// any; 0 for MIDI and the examples.
+    pub score_errors: usize,
     midi: Option<Arc<MidiImport>>,
 }
 
@@ -206,6 +209,7 @@ impl Song {
         song.rows = self.rows.clone();
         song.track = Some(i);
         song.midi = Some(Arc::clone(import));
+        song.score_errors = self.score_errors;
         Some(song)
     }
 
@@ -224,6 +228,7 @@ impl Song {
         song.rows = self.rows.clone();
         song.track = self.track;
         song.midi = self.midi.clone();
+        song.score_errors = self.score_errors;
         song
     }
 
@@ -267,14 +272,15 @@ impl Song {
     #[must_use]
     pub fn opened_line(&self) -> String {
         format!(
-            "opened file=\"{}\" kind={} rows={} track={} notes={} played={} too_short={}",
+            "opened file=\"{}\" kind={} rows={} track={} notes={} played={} too_short={} errors={}",
             clean(&self.file),
             self.kind.as_str(),
             self.rows.len(),
             self.track.map_or_else(|| "-".to_owned(), |t| t.to_string()),
             self.fit.notes.len(),
             self.compiled.report.played,
-            self.compiled.report.too_short.len()
+            self.compiled.report.too_short.len(),
+            self.score_errors
         )
     }
 
@@ -343,6 +349,7 @@ fn build_with(
         settings,
         fit,
         compiled,
+        score_errors: 0,
         midi: None,
     }
 }
@@ -444,12 +451,9 @@ pub fn from_bytes(file: &str, bytes: &[u8], profile: &Profile) -> Result<Song, L
     if parsed.score.notes.is_empty() {
         return Err(LoadError::NotSong);
     }
-    Ok(build(
-        file.to_owned(),
-        SongKind::Text,
-        parsed.score,
-        profile,
-    ))
+    let mut song = build(file.to_owned(), SongKind::Text, parsed.score, profile);
+    song.score_errors = parsed.errors.len();
+    Ok(song)
 }
 
 /// Loads bundled example `e`.
@@ -689,6 +693,46 @@ pub fn plain(pieces: &[(String, bool)]) -> String {
 pub fn warning_text(n: usize) -> String {
     let noun = if n == 1 { "sequence" } else { "sequences" };
     format!("{n} official-song {noun}: could end free play")
+}
+
+/// Where Play from cursor starts (Story 6.2 D3): `cursor_us` when a played
+/// note (a pitch, not dropped by the fit) starts at or after it and one
+/// starts before it, else 0: from the start when no note is left (the
+/// preview's "cursor at the end" rule, generalised) and when the cursor is
+/// at or before the first note (the song's own timeline, AC 2).
+#[must_use]
+pub fn play_start_us(song: &Song, cursor_us: u64) -> u64 {
+    let played = || {
+        song.fit
+            .notes
+            .iter()
+            .filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
+    };
+    let after = played().any(|n| n.start_us >= cursor_us);
+    let before = played().any(|n| n.start_us < cursor_us);
+    if after && before { cursor_us } else { 0 }
+}
+
+/// The song compiled from `from_us` (song time, Story 6.2 D3): the fit's
+/// notes that start at or after it, shifted so `from_us` is time 0,
+/// compiled with `profile` (each first note gets its own modifier lead,
+/// which a slice of the compiled timeline would not). `None` when no
+/// played note is left. `NoteRef.index` keeps the fit index.
+#[must_use]
+pub fn from_cursor(song: &Song, from_us: u64, profile: &Profile) -> Option<Compiled> {
+    let mut fit = song.fit.clone();
+    fit.notes.retain(|n| n.start_us >= from_us);
+    if !fit
+        .notes
+        .iter()
+        .any(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
+    {
+        return None;
+    }
+    for n in &mut fit.notes {
+        n.start_us = n.start_us.saturating_sub(from_us);
+    }
+    Some(pipeline::compile(&fit, profile))
 }
 
 /// "N notes too short" (UX-DR17).

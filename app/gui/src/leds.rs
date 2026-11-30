@@ -366,7 +366,9 @@ const FOREIGN_FIX: &str = "Flash it with the bridge firmware: hold BOOT, plug it
 const NOT_FOUND_TIP: &str = "No bridge found.";
 const NOT_FOUND_FIX: &str = "Plug the bridge into your PC.";
 const REQUIRED_TIP: &str = "This firmware doesn't match this app.";
-const REQUIRED_FIX: &str =
+/// The fix for a required update (also the Play tooltip's firmware line,
+/// Story 6.2 D6, until Epic 8's "Set up / Reflash…").
+pub const REQUIRED_FIX: &str =
     "Update both boards: hold BOOT, plug in, drag the matching .uf2 onto the RPI-RP2 drive.";
 const WAITING_BRIDGE: &str = "Waiting for the bridge.";
 const ASKING: &str = "Asking the controller…";

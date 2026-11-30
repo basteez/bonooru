@@ -17,7 +17,7 @@
 //! | `SpaceConsume` | frame start | any other Space press outside a text edit | none: Space never activates a button | consumed |
 //! | `EnterRepeat` | frame start | Enter key repeat, no text edit focused | none: a held Enter activates once | consumed |
 //! | `EnterText` | frame start | Enter key repeat, a text edit focused | none (the text edit's) | left |
-//! | `Shortcut` | frame start | fresh Cmd (macOS) / Ctrl (Windows, Linux) combo of [`Shortcut`], no Alt, any context | reported | left; Open consumed (Story 5.7) |
+//! | `Shortcut` | frame start | fresh Cmd (macOS) / Ctrl (Windows, Linux) combo of [`Shortcut`], no Alt, any context | reported | left; Open (Story 5.7) and Play from cursor / start (Story 6.2) consumed |
 //! | `PadKey` | gamepad pass | a mapped physical key, no Cmd/Ctrl | a [`KeyEdge`] | consumed |
 //! | `PadCommand` | gamepad pass | a mapped physical key with Cmd/Ctrl | a [`KeyEdge`] with `command` | left |
 //! | `FocusEsc` | gamepad pass | Esc press without modifiers | the panel loses focus | read |
@@ -70,12 +70,12 @@
 //! macOS is not a shortcut, `EXPERIENCE.md`), matched by the logical key
 //! (so Cmd+Z follows the layout's letters), Alt held matches none; reported
 //! in every context in [`FrameKeys::shortcuts`] and left in the input,
-//! except Open: Story 5.7 acts on it (the file dialog) and consumes it
+//! except Open (Story 5.7, the file dialog) and the two Play shortcuts
+//! (Story 6.2): their stories act on them and consume them
 //! ([`Shortcut::keeps_event`]). The story that adds each other feature
-//! decides whether its row is consumed. Note for the Play stories: a
-//! Cmd/Ctrl+Enter left in the input also fake-clicks a focused button (egui
-//! clicks on Enter whatever the modifiers), so Play's rows must be consumed
-//! when Play acts on them.
+//! decides whether its row is consumed. Play's rows must be consumed: a
+//! Cmd/Ctrl+Enter left in the input would also fake-click a focused button
+//! (egui clicks on Enter whatever the modifiers).
 //!
 //! **Text fields.** One test, [`Context::text_edit_focused`] read once at
 //! frame start: a focused text edit keeps Space and Enter repeats, gets no
@@ -184,11 +184,14 @@ pub enum Shortcut {
 
 impl Shortcut {
     /// Whether the shortcut's event is left in the input. Open is consumed
-    /// since Story 5.7, which acts on it; the others are left until their
-    /// stories act on them.
+    /// since Story 5.7 and the two Play shortcuts since Story 6.2, which
+    /// act on them; the others are left until their stories act on them.
     #[must_use]
     pub const fn keeps_event(self) -> bool {
-        !matches!(self, Self::Open)
+        !matches!(
+            self,
+            Self::Open | Self::PlayFromCursor | Self::PlayFromStart
+        )
     }
 }
 

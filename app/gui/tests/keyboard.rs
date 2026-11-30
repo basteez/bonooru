@@ -191,7 +191,8 @@ fn g26_rule_table() {
             if m.command {
                 assert_eq!(o.rule, Some(Rule::Shortcut), "{ctx}");
                 assert_eq!(o.shortcut, Some(Shortcut::PlayFromCursor), "{ctx}");
-                assert!(o.keep, "{ctx}");
+                // Consumed since Story 6.2 (Play acts on it).
+                assert!(!o.keep, "{ctx}");
             } else {
                 assert_eq!(o.rule, None, "{ctx}");
             }
@@ -359,14 +360,15 @@ fn g26_shortcuts() {
     }
     assert_eq!(shortcut(Key::O, cmd_shift), None);
     assert_eq!(shortcut(Key::S, cmd_shift), None);
-    // Story 5.7: Open is consumed, every other shortcut is left.
+    // Story 5.7: Open is consumed; Story 6.2: both Play shortcuts too;
+    // every other shortcut is left.
     for (k, m, keep) in [
         (Key::O, CMD, false),
         (Key::S, CMD, true),
         (Key::Z, CMD, true),
         (Key::Z, cmd_shift, true),
-        (Key::Enter, CMD, true),
-        (Key::Enter, cmd_shift, true),
+        (Key::Enter, CMD, false),
+        (Key::Enter, cmd_shift, false),
     ] {
         let r = frame_route(&press(k, m), cx(false, false, false)).unwrap();
         assert_eq!((r.rule, r.keep), (Rule::Shortcut, keep), "{k:?} {m:?}");
