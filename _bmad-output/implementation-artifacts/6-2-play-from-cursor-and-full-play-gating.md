@@ -4,7 +4,7 @@ baseline_commit: be5f588
 
 # Story 6.2: Play from cursor and full Play gating
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -280,3 +280,4 @@ Review fixes without a test (E5-A3, declared): (a) the too-short safety net in `
 - 2026-11-30: Story 6.2 implemented (Play from cursor, full gating with fix lines, shortcuts, C.47, G.45, G.46, H.45 row); status review.
 - 2026-11-30: Code review fixes (AC 3 order, AC 4 dialog, AC 7 G.46 scope, D2, D3, D4, D7 amended; see Completion Notes).
 - 2026-11-30: Second review fixes (AC 1 sub-line amended; D2, D3, D4 notes).
+- 2026-11-30: H.45 PASS on the Switch (owner); H.45 step 7 uses a score with ~70 ms notes for too-short; status done.

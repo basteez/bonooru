@@ -94,7 +94,7 @@ development_status:
 
   epic-6: in-progress
   6-1-play-from-start-streams-the-song-to-the-switch: done
-  6-2-play-from-cursor-and-full-play-gating: review
+  6-2-play-from-cursor-and-full-play-gating: done
   6-3-readiness-confirm: backlog
   6-4-countdown: backlog
   6-5-playing-state-and-live-gamepad-view: backlog
