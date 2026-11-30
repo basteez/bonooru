@@ -4,7 +4,7 @@ baseline_commit: d450d565e39f4efa0e6f3d5136774a4a94872dd8
 
 # Story 5.13: Settings modal
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -189,7 +189,7 @@ See D8. Also: per-song settings (Epic 10), editing fields other than `[timing]` 
 - [x] Task 5: symbols `Gear`/`Close`, theme tokens and G.3, `modal.rs` factoring, `ui::settings_modal`, the gear in the status strip; G.41 (AC 1, 2, 5, 6)
 - [x] Task 6: App wiring — settings values, live volume, profile jobs, re-read on open, recompile, dialog gating, Esc/×/focus; G.42; G.25/G.18/G.19 counts on purpose (AC 1–8)
 - [x] Task 7: docs (test plan, DESIGN, EXPERIENCE, score-format-and-mapping, README), red proofs, green, push, CI (AC 11)
-- [ ] Task 8: manual check with the owner (macOS + Linux VM), recorded as H.43 (AC 10)
+- [x] Task 8: manual check with the owner (macOS + Linux VM), recorded as H.43 (AC 10)
 
 ### Review Findings (2026-11-30)
 
@@ -227,7 +227,7 @@ Review of `d450d56..5b4059a` with `gds-code-review` (Blind Hunter, Edge Case Hun
 - [x] [Review][Patch] **low**, docs (R18): README "19 symbols", EXPERIENCE "one-line explanation", the stale "Not committed" Debug Log note
 - [x] [Review][Patch] **low** (R19): the settings line writer dropped a trailing comment on the line it replaces [settings.rs `with_value`]
 - [x] [Review][Defer] **low** (R20): non-UTF-8 user-copy file names on Linux (`to_string_lossy` since Story 5.1; the fix is keeping `OsString` in `UserFile`/`Source`); macOS forces UTF-8
-- [x] [Review][Defer] **low** (R21): an abrupt volume step on rodio may click faintly; cosmetic, H.43's listen check decides whether a ramp is needed
+- [x] [Review][Defer] **low** (R21): an abrupt volume step on rodio may click faintly; cosmetic, H.43's listen check decides whether a ramp is needed. **Closed 2026-11-30:** H.43 heard no click while stepping the volume from 80 % to 10 % during Listen; no ramp needed
 
 #### Resolution (2026-11-30)
 
@@ -386,7 +386,7 @@ After the review fixes: `cargo fmt --all -- --check` ok, `cargo clippy --workspa
 - **Deviation (G.41 scroll):** with the bundled profile Advanced fits at 1024 × 680 (frame ≈ 570 of 632 pt), so the scroll is tested there with the refused message and an error line (the tallest state). That state is synthetic (review 2026-11-30, R17): with a refusal the fields are disabled, so the app never shows an inline error under it; the test checks the scroll mechanism.
 - Retries of a failed profile write are exercised (the failing case reports after its retry) but their count is not asserted. *Review 2026-11-30:* counted now (C.45 with a fake writer).
 - **Review 2026-11-30:** `SettingsFile.ignored` and the all-keys rewrite (R2), the kept trailing comment (R19); `ProfileWrite.seq`, `Saved`/`WriteFailed` with `seq`, `Opened.blocked`, `ProfileWorker::spawn_with` / `Writer` / `is_alive`, the unbounded results channel, retries kept at shutdown (R1, R3, R5, R8, R11); the atomic writer follows a symlink and keeps permissions (R6); `ProfileView` `line_editable` / `resettable` / `not_editable()` and `settings_modal::NOT_EDITABLE` (R7); app: `profile_seq`, `profile_gen` / `song_profile_gen` / `song_jobs` and `recompile_if_stale` (R4), `open_profile` with its error lines and split write reasons (R9), `send_volume` with `volume_retry` (R10), `firmware_shows` also after Settings closes (R12), `profile_dir_with` / `profiles_in`; `FakeControl::volume_changes` (R13). Changed on purpose: the C.42 rewrite texts and the G.40 bad-file text (all three keys), `c43_writers` (the comment kept, the flag split), `c42_rewrite_keeps_other_lines` (`# x` kept), G.27 (`profiles_in` is the one loader), the C.45 patterns (`seq`, `blocked`).
-- Task 7: docs done, red proofs and the green runs done; push and CI left to the owner (instruction for this run). Task 8 (H.43) not run: the test plan says "not run yet (Story 5.13 Task 8)".
+- Task 7: docs done, red proofs and the green runs done; push and CI left to the owner (instruction for this run). Task 8 (H.43) passed on 2026-11-30 on macOS and the Linux VM.
 
 ### File List
 
@@ -404,3 +404,4 @@ After the review fixes: `cargo fmt --all -- --check` ok, `cargo clippy --workspa
 - 2026-11-30: implemented Tasks 1–7 (settings keys, the profile timing edit, the user-copy writer and `opener`, live volume, the gear and the Settings modal, the app wiring, C.43, C.44, C.45, G.37, G.41, G.42, docs, red proofs); AC 7 annotated (scrim); H.43 pending (Task 8); not committed.
 - 2026-11-30: `opener` pinned to 0.8.5 instead of 0.9.0 (owner decision: 0.9.0 pulls `url`, `idna` and ICU4X on Linux and Windows).
 - 2026-11-30: code review handled (R1 and R2 by owner decision, R3–R16 and R18–R19 fixed, R17 documented, R20–R21 deferred, 8 dismissed plus 2 test items; AC 3, AC 5, D1, D2, D3 amended; red proofs RP1–RP19; not committed).
+- 2026-11-30: H.43 passed on macOS (release build at `9d2e10b`) and the Linux VM; R21 closed (no click heard); Task 8 done; story done.

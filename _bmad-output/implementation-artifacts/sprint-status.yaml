@@ -75,7 +75,7 @@ development_status:
   4-9-gamepad-keyboard-focus-and-compact-layout: done
   epic-4-retrospective: done
 
-  epic-5: in-progress
+  epic-5: done
   5-0-keyboard-routing-module: done
   5-1-mapping-profile-module: done
   5-2-text-score-parser: done
@@ -89,7 +89,7 @@ development_status:
   5-10-transpose-tempo-and-song-warnings: done
   5-11-preview-on-the-pc-listen: done
   5-12-song-rail-for-small-windows: done
-  5-13-settings-modal: review
+  5-13-settings-modal: done
   epic-5-retrospective: optional
 
   epic-6: backlog
