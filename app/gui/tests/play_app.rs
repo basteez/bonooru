@@ -7,6 +7,12 @@
 //! preview while playing, and the E4-A5 source rule. Waits are bounded
 //! polls on real time (a 90 s bound for stuck waits); the worker's clock is fake and moved by the
 //! test. Never the real backend, device or log (G.13).
+//!
+//! G.46 (Story 6.2 AC 1–5): Play from cursor streams the song compiled from
+//! the cursor, the Cmd/Ctrl(+Shift)+Enter shortcuts (consumed; also with a
+//! button or the gamepad panel focused), blocked shortcuts refused with the
+//! first reason, too-short notes, an invalid score and the Switch not ready
+//! disabling both buttons with one tooltip while Listen stays.
 
 #![allow(
     clippy::unwrap_used,
@@ -237,7 +243,7 @@ fn g44_play_from_start_streams_the_song() {
     let n = wire.len();
     assert!(
         play.contains(&format!(
-            "requested id=1 from_us=0 events={n} lead_us={lead} command=queued"
+            "requested id=1 from=start from_us=0 trigger=button events={n} lead_us={lead} command=queued"
         )),
         "{play:?}"
     );
@@ -489,4 +495,360 @@ fn g44_play_click_releases_a_gamepad_hold_first() {
     });
     // The release went out before the START.
     r.ctrl(|c| assert_eq!(c.log().direct.last(), Some(&NEUTRAL)));
+}
+
+// ---------------------------------------------------------------- G.46
+//
+// Story 6.2: Play from cursor, the shortcuts and the full gating in the
+// app.
+
+impl Rig {
+    /// Clicks the Roll's ruler `dx` pt into the lanes: the cursor moves
+    /// there (Story 5.8); returns the new cursor.
+    fn set_cursor(&mut self, dx: f32) -> u64 {
+        use egui::{PointerButton, pos2};
+        use ocb_app::ui::layout::regions;
+        use ocb_app::ui::{note_view, roll};
+        let card = regions(self.h.ctx.content_rect()).note_card;
+        let body = egui::Rect::from_min_max(
+            pos2(card.left(), note_view::header_rect(card).bottom()),
+            card.max,
+        );
+        let lay = roll::layout(body, 19, roll::Zones::default());
+        let p = pos2(lay.lanes.left() + dx, lay.ruler.center().y);
+        self.h.event(Event::PointerMoved(p));
+        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.h.step();
+        }
+        self.h.step();
+        self.h.state().cursor_us()
+    }
+
+    fn button_of(&self, label: &str) -> (bool, Option<String>) {
+        let n = self.h.get_by_role_and_label(Role::Button, label);
+        let a = n.accesskit_node();
+        (!a.is_disabled(), a.description())
+    }
+
+    /// A fresh Cmd(+Shift)+Enter press and release.
+    fn shortcut(&mut self, shift: bool) {
+        let modifiers = if shift {
+            Modifiers::COMMAND | Modifiers::SHIFT
+        } else {
+            Modifiers::COMMAND
+        };
+        for pressed in [true, false] {
+            self.h.event(Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+            self.h.step();
+        }
+    }
+
+    fn esc(&mut self) {
+        self.h.event(Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        self.h.step();
+    }
+
+    /// Opens a text score from a temporary file and waits for it.
+    fn open_text(&mut self, name: &str, text: &str) {
+        let dir = std::env::temp_dir().join(format!("bonooru-g46-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        self.h.state_mut().open_path(path);
+        self.pump("the file", 1_000, |r| {
+            r.h.state()
+                .song()
+                .is_some_and(|s| s.file == name && !r.h.state().loading())
+        });
+        self.h.step();
+    }
+}
+
+/// AC 1, 2: Play from cursor shows the cursor as its sub-line and in its
+/// tooltip, and streams the song compiled from the cursor (exactly
+/// `song::from_cursor`'s wire events, with the profile's lead); the line
+/// names the start position and the trigger.
+#[test]
+fn g46_play_from_cursor_streams_from_the_cursor() {
+    use ocb_app::play::PLAY_CURSOR_LABEL;
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    let c = r.set_cursor(150.0);
+    assert!(c > 0, "the ruler click moved the cursor");
+    let song = r.h.state().song().unwrap().clone();
+    assert_eq!(ocb_app::song::play_start_us(&song, c), c);
+    let clock = ocb_app::song::clock(c);
+    assert_eq!(
+        r.button_of(PLAY_CURSOR_LABEL),
+        (
+            true,
+            Some(format!("Play the song on the Switch from {clock}."))
+        )
+    );
+    let profile = ocb_services::profiles::bundled_only().profile;
+    let want = ocb_app::song::from_cursor(&song, c, &profile).unwrap();
+    let (wire, lead) = (want.timeline.wire(), want.timeline.lead_us);
+    assert_ne!(wire, song.compiled.timeline.wire(), "a later start");
+    r.h.get_by_role_and_label(Role::Button, PLAY_CURSOR_LABEL)
+        .click();
+    r.h.step();
+    r.until_idle("the end of the song from the cursor");
+    r.ctrl(|ctl| {
+        assert_eq!(ctl.log().starts, vec![lead]);
+        assert_eq!(
+            ctl.log().enqueued,
+            wire,
+            "the song from the cursor, exactly"
+        );
+    });
+    let play = r.kind("play");
+    let n = wire.len();
+    assert!(
+        play.contains(&format!(
+            "requested id=1 from=cursor from_us={c} trigger=button events={n} lead_us={lead} command=queued"
+        )),
+        "{play:?}"
+    );
+    assert!(
+        play.iter().any(|l| l.starts_with("idle id=1 reason=done")),
+        "{play:?}"
+    );
+}
+
+/// AC 4: Cmd+Enter plays from the cursor and Cmd+Shift+Enter from the
+/// start (`trigger=shortcut`), also with a Play button focused (consumed:
+/// no fake click) and while the gamepad panel has focus (no pad press
+/// reaches the controller); Esc stops each.
+#[test]
+fn g46_shortcuts_play_from_cursor_and_from_start() {
+    use egui::{PointerButton, Pos2};
+    use ocb_app::ui::gamepad::{GROUP_KEYS_ACTIVE, GROUP_KEYS_OFF};
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    let c = r.set_cursor(150.0);
+    assert!(c > 0);
+    r.shortcut(false);
+    r.pump("playing 1", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Playing { id: 1 })
+    });
+    r.esc();
+    r.until_idle("stopped 1");
+    r.shortcut(true);
+    r.pump("playing 2", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Playing { id: 2 })
+    });
+    r.esc();
+    r.until_idle("stopped 2");
+    // Play from start focused: Cmd+Enter is consumed at frame start, so it
+    // never fake-clicks the focused button (one Play, from the cursor).
+    r.h.get_by_role_and_label(Role::Button, PLAY_START_LABEL)
+        .focus();
+    r.h.step();
+    r.h.step();
+    r.shortcut(false);
+    r.pump("playing 3", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Playing { id: 3 })
+    });
+    r.esc();
+    r.until_idle("stopped 3");
+    // The gamepad panel focused: Cmd+Enter still plays and presses nothing.
+    let region =
+        r.h.query_all_by_role(Role::Group)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l == GROUP_KEYS_OFF || l == GROUP_KEYS_ACTIVE)
+            })
+            .expect("the gamepad panel")
+            .rect();
+    let spot = Pos2::new(region.right() - 15.0, region.top() + 15.0);
+    for pressed in [true, false] {
+        r.h.event(Event::PointerButton {
+            pos: spot,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    r.h.step();
+    r.h.step();
+    assert!(
+        r.h.query_by_label(GROUP_KEYS_ACTIVE).is_some(),
+        "the panel has focus"
+    );
+    let direct_before = r.ctrl(|ctl| ctl.log().direct.len());
+    r.shortcut(false);
+    r.pump("playing 4", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Playing { id: 4 })
+    });
+    r.ctrl(|ctl| {
+        assert!(
+            ctl.log().direct[direct_before..]
+                .iter()
+                .all(|s| s.buttons == 0),
+            "no pad press"
+        );
+    });
+    r.esc();
+    r.until_idle("stopped 4");
+    let play = r.kind("play");
+    for (id, from) in [(1, "cursor"), (2, "start"), (3, "cursor"), (4, "cursor")] {
+        let from_us = if from == "cursor" { c } else { 0 };
+        assert!(
+            play.iter().any(|l| l.starts_with(&format!(
+                "requested id={id} from={from} from_us={from_us} trigger=shortcut "
+            ))),
+            "{id}: {play:?}"
+        );
+    }
+    assert!(!play.iter().any(|l| l.starts_with("refused ")), "{play:?}");
+    assert!(
+        !r.kind("pad").iter().any(|l| l.contains("enter")),
+        "{:?}",
+        r.kind("pad")
+    );
+}
+
+/// AC 3, 4: a blocked shortcut is refused with the first reason and sends
+/// nothing: the LEDs not ok yet, then no song, then a dialog open.
+#[test]
+fn g46_blocked_shortcut_is_refused() {
+    let mut r = rig();
+    r.h.step();
+    assert!(r.h.state().gate().play.is_some(), "not ready yet");
+    r.shortcut(false);
+    r.until_ready();
+    r.shortcut(true);
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=blocked from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        play.contains(&"refused reason=no_song from=start trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        !play.iter().any(|l| l.starts_with("requested ")),
+        "{play:?}"
+    );
+    // With a dialog open (Settings) a shortcut is refused `dialog`, even
+    // with a song and the gate open.
+    r.load_example(0);
+    r.h.get_by_role_and_label(Role::Button, ocb_app::ui::status_strip::SETTINGS)
+        .click();
+    r.h.step();
+    r.h.step();
+    assert!(r.h.state().settings_open());
+    r.shortcut(false);
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=dialog from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        !play.iter().any(|l| l.starts_with("requested ")),
+        "{play:?}"
+    );
+    r.ctrl(|c| assert!(c.log().starts.is_empty()));
+}
+
+/// AC 3: too-short notes and an invalid text score disable both Play
+/// buttons with the same tooltip, Listen stays enabled; the shortcut is
+/// refused with the reason.
+#[test]
+fn g46_too_short_and_invalid_score_disable_play() {
+    use ocb_app::play::{PLAY_CURSOR_LABEL, PLAY_OFF_INVALID_SCORE};
+    let mut r = rig();
+    r.until_ready();
+    r.open_text(
+        "fast.txt",
+        "tempo 300\nC5/16 D5/16 C5/16 D5/16 C5/16 D5/16 C5/16 D5/16 C5/16 D5/16\n",
+    );
+    let n = r.h.state().song().unwrap().too_short_count();
+    assert!(n > 0, "a fast score has too-short notes");
+    let tip = format!(
+        "{} \u{2013} slow down to play.",
+        ocb_app::song::too_short_text(n)
+    );
+    assert_eq!(r.button_of(PLAY_CURSOR_LABEL), (false, Some(tip.clone())));
+    assert_eq!(r.button_of(PLAY_START_LABEL), (false, Some(tip)));
+    assert!(
+        r.button_of(ocb_app::preview::LISTEN_LABEL).0,
+        "Listen stays"
+    );
+    r.shortcut(false);
+    r.open_text("bad.txt", "C5/4 D5/4 E5/4 Q5/4 F5/4\n");
+    assert!(r.h.state().song().unwrap().score_errors > 0);
+    let tip = Some(PLAY_OFF_INVALID_SCORE.to_owned());
+    assert_eq!(r.button_of(PLAY_CURSOR_LABEL), (false, tip.clone()));
+    assert_eq!(r.button_of(PLAY_START_LABEL), (false, tip));
+    assert!(
+        r.button_of(ocb_app::preview::LISTEN_LABEL).0,
+        "Listen stays"
+    );
+    r.shortcut(true);
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=too_short from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        play.contains(&"refused reason=invalid_score from=start trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    r.ctrl(|c| assert!(c.log().starts.is_empty()));
+}
+
+/// AC 3, 5 (OQ-4): STATUS `console_ready` 0 disables both with the Switch
+/// reason and its fix line (the Switch LED's own fix); Listen stays; back
+/// to enabled when the console is ready again.
+#[test]
+fn g46_switch_not_ready_names_the_switch() {
+    use ocb_app::gating::Block;
+    use ocb_app::play::PLAY_CURSOR_LABEL;
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    r.ctrl_mut(|c| c.set_console_ready(false));
+    r.pump("the Switch not ready", 1_000, |r| {
+        r.h.state().gate().play == Some(Block::SwitchNotReady)
+    });
+    r.h.step();
+    let tip = Some(
+        "Play needs all three lights on.\nSwitch: turn on Pro Controller Wired Communication, wake the Switch, check the cable."
+            .to_owned(),
+    );
+    assert_eq!(r.button_of(PLAY_CURSOR_LABEL), (false, tip.clone()));
+    assert_eq!(r.button_of(PLAY_START_LABEL), (false, tip));
+    assert!(
+        r.button_of(ocb_app::preview::LISTEN_LABEL).0,
+        "Listen stays"
+    );
+    r.ctrl_mut(|c| c.set_console_ready(true));
+    r.pump("ready again", 1_000, |r| r.h.state().gate().play.is_none());
+    r.h.step();
+    assert!(r.button_of(PLAY_CURSOR_LABEL).0);
+    assert!(r.button_of(PLAY_START_LABEL).0);
 }

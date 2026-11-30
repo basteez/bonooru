@@ -256,7 +256,7 @@ fn c37_text_and_lines() {
     assert_eq!(s.display_name(), "err.txt");
     assert_eq!(
         s.opened_line(),
-        "opened file=\"err.txt\" kind=text rows=0 track=- notes=2 played=2 too_short=0"
+        "opened file=\"err.txt\" kind=text rows=0 track=- notes=2 played=2 too_short=0 errors=1"
     );
     assert_eq!(s.track_line(), "track file=\"err.txt\" track=-");
     assert_eq!(
@@ -614,4 +614,125 @@ fn c40_bpm_commit() {
         Some(SongEdit::Tempo { from: 100, to: 150 })
     );
     assert_eq!(bpm_commit(true, true, false, d("1050"), 700, 150), None);
+}
+
+/// The presses of `c` as `(fit index, pitch)`, in order.
+fn presses(c: &ocb_core::pipeline::Compiled) -> Vec<(usize, u8)> {
+    c.timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note.map(|n| (n.index, n.pitch)))
+        .collect()
+}
+
+/// C.47 (Story 6.2 AC 2, D3): Play from cursor compiles the fit's notes from
+/// the cursor on. Cursor 0 is the song's own timeline; for every example
+/// and cursors at an onset, mid-note, between notes and on the last onset,
+/// the slice presses exactly the full timeline's presses of the notes that
+/// start at or after the cursor, with no too-short note, time 0 at the
+/// cursor (the first press `lead` after 0, as the full song's first press),
+/// increasing times, `NEUTRAL|END` last; after the last onset nothing is
+/// left (`None`, and `play_start_us` falls back to 0).
+#[test]
+fn c47_from_cursor() {
+    use ocb_core::protocol::NEUTRAL;
+    use ocb_core::protocol::consts::STATE_FLAG_END;
+    let p = profile();
+    for e in &EXAMPLES {
+        let s = song::example(e, &p);
+        // Cursor 0: the song's own timeline.
+        let zero = song::from_cursor(&s, 0, &p).unwrap();
+        assert_eq!(
+            zero.timeline.wire(),
+            s.compiled.timeline.wire(),
+            "{}",
+            e.title
+        );
+        assert_eq!(song::play_start_us(&s, 0), 0);
+        let notes: Vec<_> = s.fit.notes.iter().filter(|n| n.pitch.is_some()).collect();
+        assert!(notes.len() > 8, "{}", e.title);
+        let start_of = |i: usize| s.fit.notes.iter().find(|n| n.index == i).unwrap().start_us;
+        let k = notes.len() / 2;
+        let mid = notes[k];
+        let last = notes.last().unwrap().start_us;
+        let cursors = [
+            mid.start_us,
+            mid.start_us + mid.duration_us / 2,
+            mid.start_us + 1,
+            notes[2].start_us,
+            last,
+        ];
+        let full = presses(&s.compiled);
+        let first_full = s
+            .compiled
+            .timeline
+            .events
+            .iter()
+            .find(|e| e.note.is_some())
+            .unwrap()
+            .t_us;
+        for c in cursors {
+            let sliced = song::from_cursor(&s, c, &p).unwrap();
+            let want: Vec<(usize, u8)> = full
+                .iter()
+                .copied()
+                .filter(|(i, _)| start_of(*i) >= c)
+                .collect();
+            assert!(!want.is_empty());
+            assert_eq!(presses(&sliced), want, "{} from {c}", e.title);
+            assert!(sliced.report.too_short.is_empty(), "{} from {c}", e.title);
+            assert_eq!(sliced.timeline.lead_us, s.compiled.timeline.lead_us);
+            let ev = &sliced.timeline.events;
+            assert!(ev.windows(2).all(|w| w[0].t_us < w[1].t_us));
+            let end = ev.last().unwrap().state;
+            assert_eq!(
+                end,
+                ocb_core::protocol::State {
+                    flags: STATE_FLAG_END,
+                    ..NEUTRAL
+                }
+            );
+            // Time 0 is the cursor: the first press sits at the first
+            // played note's offset from the cursor, plus the same lead as
+            // the full song's first press (its note starts at 0 there).
+            let first = ev.iter().find(|e| e.note.is_some()).unwrap();
+            let offset = start_of(first.note.unwrap().index) - c;
+            let first_note_full = start_of(full[0].0);
+            let expect = u64::from(first_full) - first_note_full + offset;
+            assert!(
+                u64::from(first.t_us).abs_diff(expect) <= 20_000,
+                "{} from {c}: first press at {} µs, want ~{expect}",
+                e.title,
+                first.t_us
+            );
+            assert_eq!(song::play_start_us(&s, c), c);
+        }
+        // After the last onset: nothing to play.
+        assert!(song::from_cursor(&s, last + 1, &p).is_none());
+        assert_eq!(song::play_start_us(&s, last + 1), 0);
+        assert_eq!(song::play_start_us(&s, u64::MAX), 0);
+    }
+}
+
+/// C.47 (Story 6.2 D5): a text score's parser errors are counted (Play is
+/// blocked by them); a clean score, MIDI and the examples have none, and a
+/// settings recompile keeps the count.
+#[test]
+fn c47_score_errors() {
+    let p = profile();
+    let s = song::from_bytes("err.txt", b"C5/4 D5/4 Q5/4 E5/4 Z5/4", &p).unwrap();
+    assert_eq!(s.score_errors, 2);
+    let t = s.with_settings(
+        song::Settings {
+            tempo_pct: 90,
+            ..s.settings
+        },
+        &p,
+    );
+    assert_eq!(t.score_errors, 2);
+    let s = song::from_bytes("ok.txt", b"C5/4 D5/4 E5/4", &p).unwrap();
+    assert_eq!(s.score_errors, 0);
+    for e in &EXAMPLES {
+        assert_eq!(song::example(e, &p).score_errors, 0, "{}", e.title);
+    }
 }

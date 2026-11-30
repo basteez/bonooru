@@ -976,8 +976,9 @@ fn has_key_event(r: &Rig, k: Key) -> bool {
     })
 }
 
-/// AC 5, 8: Cmd+L, Ctrl+L and Cmd+Enter press nothing and stay in the
-/// input; a release is honoured whatever the modifiers; a release of a key
+/// AC 5, 8: Cmd+L and Ctrl+L press nothing and stay in the input; Cmd+Enter
+/// presses nothing and is consumed at frame start (Play from cursor, Story
+/// 6.2); a release is honoured whatever the modifiers; a release of a key
 /// never pressed does nothing; a plain mapped key is consumed while the
 /// panel has focus.
 #[test]
@@ -993,7 +994,12 @@ fn g25_modifiers_and_consumption() {
     for (k, m) in [(Key::L, CMD), (Key::L, ctrl), (Key::Enter, CMD)] {
         r.key(k, true, m);
         r.frame(0);
-        assert!(has_key_event(&r, k), "{k:?} {m:?} stays in the input");
+        let play = k == Key::Enter;
+        assert_eq!(
+            has_key_event(&r, k),
+            !play,
+            "{k:?} {m:?} stays in the input (Cmd+Enter: consumed)"
+        );
         r.key(k, false, m);
         r.frame(FRAME_US);
     }

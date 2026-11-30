@@ -1564,6 +1564,22 @@ fn g3_listen_tokens() {
         );
         assert!((bp::DISABLED_OPACITY - bl::DISABLED_OPACITY).abs() < f32::EPSILON);
     }
+    // Story 6.2: `components.button-play-primary` (Play from cursor).
+    {
+        use theme::components::button_play_primary as bp;
+        assert_eq!(
+            colour(&field("button-play-primary", "background")),
+            bp::FILL
+        );
+        assert_eq!(colour(&field("button-play-primary", "foreground")), bp::FG);
+        assert_eq!(rounded(&field("button-play-primary", "radius")), bp::RADIUS);
+        let glow = field("button-play-primary", "glow");
+        assert_eq!(
+            colour(glow.split_whitespace().last().unwrap()),
+            bp::GLOW_COLOR
+        );
+        assert!((bp::DISABLED_OPACITY - bl::DISABLED_OPACITY).abs() < f32::EPSILON);
+    }
     assert_eq!(colour(&field("button-listen", "background")), bl::FILL);
     assert_eq!(
         border(&field("button-listen", "border")),

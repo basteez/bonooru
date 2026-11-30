@@ -1003,6 +1003,19 @@ pub mod components {
         pub const DISABLED_OPACITY: f32 = 0.45;
     }
 
+    /// `components.button-play-primary` (Story 6.2, UX-DR39): Play from
+    /// cursor, the primary big button (`.big.primary` in the mocks).
+    pub mod button_play_primary {
+        pub const FILL: egui::Color32 = super::super::AMBER;
+        pub const FG: egui::Color32 = super::super::INK;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        /// `components.button-play-primary.glow` colour (blur:
+        /// `glow::PLAY_PRIMARY`).
+        pub const GLOW_COLOR: egui::Color32 = super::super::AMBER_GLOW;
+        /// `button-disabled`: drawn at this opacity, no glow.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+    }
+
     /// `components.button-play-secondary` (Story 6.1, UX-DR39): Play from
     /// start, the secondary big button (`.big.secondary` in the mocks).
     pub mod button_play_secondary {

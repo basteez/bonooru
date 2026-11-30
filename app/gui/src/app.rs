@@ -25,13 +25,13 @@ use crate::leds::{self, LedTracker, Leds};
 use crate::loader::{
     self, Dialog, FilePicker, Job, Loader, NativePicker, NoPicker, Outcome, Request,
 };
-use crate::play::{self, Playback, Refused};
+use crate::play::{self, PlayButton, PlayFrom, PlayTrigger, Playback, Refused};
 use crate::preview::{self, Preview, StopReason, Trigger};
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
 use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
-use crate::ui::bottom_bar::PlayStartView;
+use crate::ui::bottom_bar::PlayButtonView;
 use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
@@ -1215,6 +1215,8 @@ impl App {
             gate: gate.play,
             song: self.song.is_some(),
             current: self.song_current(),
+            too_short: self.song.as_ref().map_or(0, Song::too_short_count),
+            score_errors: self.song.as_ref().map_or(0, |s| s.score_errors),
             active: self.playback.active(),
             pad: self.pad.is_active(),
             // A STOP still to be resent would stop the new play (review
@@ -1223,27 +1225,52 @@ impl App {
         })
     }
 
-    /// What Play from start shows with `gate` (AC 2, D7).
-    fn play_start_view(&self, gate: &Gate) -> PlayStartView {
-        let (enabled, tooltip) = play::start_view(gate.play, self.play_refusal(gate));
-        PlayStartView { enabled, tooltip }
+    /// Where Play from cursor starts now (Story 6.2 D3).
+    fn play_cursor_start_us(&self) -> u64 {
+        self.song
+            .as_ref()
+            .map_or(0, |s| song::play_start_us(s, self.cursor_us))
     }
 
-    /// Play from start (Story 6.1 AC 1–3): re-checks the guards, stops a
-    /// preview, then sends `WorkerCommand::Play` with the song's wire events
-    /// and lead (an immutable copy, D9) under a new id; one `play requested`
-    /// or `play refused` line.
-    fn play_from_start(&mut self) {
+    /// What Play from cursor and Play from start show with `gate` and
+    /// `leds` (Story 6.2 D6, D7): the same state and disabled tooltip.
+    fn play_buttons(&self, gate: &Gate, leds: &Leds) -> (PlayButton, PlayButton) {
+        let refusal = self.play_refusal(gate);
+        let too_short = self.song.as_ref().map_or(0, Song::too_short_count);
+        let start_us = self.play_cursor_start_us();
+        let b = |from| play::button(from, refusal, gate.play, leds, start_us, too_short);
+        (b(PlayFrom::Cursor), b(PlayFrom::Start))
+    }
+
+    /// Play from cursor or from start (Story 6.1 AC 1–3, 6.2 D1): re-checks
+    /// the guards, builds the events (from the cursor: compiled from that
+    /// offset, D3), stops a preview, then sends `WorkerCommand::Play` with
+    /// the wire events and lead (an immutable copy, D9 of 6.1) under a new
+    /// id; one `play requested` or `play refused` line.
+    fn play(&mut self, from: PlayFrom, trigger: PlayTrigger) {
         let gate = self.gate();
         if let Some(r) = self.play_refusal(&gate) {
-            self.log.log("play", play::refused_line(r));
+            self.log.log("play", play::refused_line(r, from, trigger));
             return;
         }
+        let from_us = match from {
+            PlayFrom::Cursor => self.play_cursor_start_us(),
+            PlayFrom::Start => 0,
+        };
         let Some(song) = self.song.as_ref() else {
             return;
         };
-        let events: Arc<[(u32, ocb_core::protocol::State)]> = song.compiled.timeline.wire().into();
-        let lead_us = song.compiled.timeline.lead_us;
+        let sliced = (from_us > 0)
+            .then(|| song::from_cursor(song, from_us, &self.profile.profile))
+            .flatten();
+        // `None` (nothing left to play after the cursor; `play_start_us`
+        // rules it out): from the start.
+        let from_us = if sliced.is_some() { from_us } else { 0 };
+        let timeline = sliced
+            .as_ref()
+            .map_or(&song.compiled.timeline, |c| &c.timeline);
+        let events: Arc<[(u32, ocb_core::protocol::State)]> = timeline.wire().into();
+        let lead_us = timeline.lead_us;
         self.play_seq += 1;
         let id = self.play_seq;
         let n = events.len();
@@ -1263,7 +1290,7 @@ impl App {
         };
         self.log.log(
             "play",
-            play::requested_line(id, n, lead_us, result.as_str()),
+            play::requested_line(id, from, from_us, trigger, n, lead_us, result.as_str()),
         );
         if result == CommandResult::Queued {
             // Only a Play on its way stops the preview (review 2026-11-30).
@@ -2277,6 +2304,7 @@ impl eframe::App for App {
                 } else {
                     None
                 };
+                let (play_cursor, play_start) = self.play_buttons(&gate, &leds);
                 let song_view = SongView {
                     song: self.song.as_ref(),
                     banner: self.banner.as_deref(),
@@ -2294,7 +2322,16 @@ impl eframe::App for App {
                         playhead_us: self.preview_position_us(),
                         error: self.audio_error.as_deref(),
                     },
-                    play_start: self.play_start_view(&gate),
+                    play_cursor: PlayButtonView {
+                        enabled: play_cursor.enabled,
+                        tooltip: &play_cursor.tooltip,
+                        sub: &play_cursor.sub,
+                    },
+                    play_start: PlayButtonView {
+                        enabled: play_start.enabled,
+                        tooltip: &play_start.tooltip,
+                        sub: &play_start.sub,
+                    },
                     rail_collapsed: self.rail_collapsed,
                     focus,
                 };
@@ -2401,17 +2438,37 @@ impl eframe::App for App {
                     let ctx = ui.ctx().clone();
                     self.pad_input(&ctx, &out.pad, result, &gate);
                     self.last_pad_wake = self.pad_flush();
-                    // Play from start (Story 6.1), after the pad's input and
-                    // send (review 2026-11-30): a click that took the focus
-                    // from the panel has released its hold by now. Never in
-                    // a STOP frame.
-                    if out.play_start_clicked {
+                    // Play (Story 6.1, 6.2), after the pad's input and send
+                    // (review 2026-11-30): a click that took the focus from
+                    // the panel has released its hold by now. Never in a
+                    // STOP frame. At most one Play per frame: a click first,
+                    // else the first Play shortcut (D2).
+                    let click = if out.play_cursor_clicked {
+                        Some(PlayFrom::Cursor)
+                    } else if out.play_start_clicked {
+                        Some(PlayFrom::Start)
+                    } else {
+                        None
+                    };
+                    let shortcut = keys.shortcuts.iter().find_map(|s| match s {
+                        Shortcut::PlayFromCursor => Some(PlayFrom::Cursor),
+                        Shortcut::PlayFromStart => Some(PlayFrom::Start),
+                        _ => None,
+                    });
+                    let request = click
+                        .map(|f| (f, PlayTrigger::Button))
+                        .or(shortcut.map(|f| (f, PlayTrigger::Shortcut)));
+                    if let Some((from, trigger)) = request {
                         // (`out.stop_clicked` made `stop` Some, so
                         // `stop_done` covers it; kept as a guard.)
                         if stop_done || out.stop_clicked {
-                            self.log.log("play", play::refused_line(Refused::Stop));
+                            self.log
+                                .log("play", play::refused_line(Refused::Stop, from, trigger));
+                        } else if trigger == PlayTrigger::Shortcut && self.any_dialog_open() {
+                            self.log
+                                .log("play", play::refused_line(Refused::Dialog, from, trigger));
                         } else {
-                            self.play_from_start();
+                            self.play(from, trigger);
                         }
                     }
                 }
