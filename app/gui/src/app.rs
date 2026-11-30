@@ -25,11 +25,13 @@ use crate::leds::{self, LedTracker, Leds};
 use crate::loader::{
     self, Dialog, FilePicker, Job, Loader, NativePicker, NoPicker, Outcome, Request,
 };
+use crate::play::{self, Playback, Refused};
 use crate::preview::{self, Preview, StopReason, Trigger};
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
 use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
+use crate::ui::bottom_bar::PlayStartView;
 use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
@@ -369,6 +371,13 @@ pub struct App {
     song_jobs: VecDeque<(u64, Option<u64>)>,
     /// A volume change the audio queue refused, sent again next frame.
     volume_retry: bool,
+    /// The play the app asked the worker for (Story 6.1).
+    playback: Playback,
+    /// The last play id given to the worker.
+    play_seq: u64,
+    /// A STOP for a play that the worker's full queue refused: resent from
+    /// `logic` every frame until it is queued (D13), with its source.
+    play_stop_retry: Option<StopSource>,
 }
 
 impl App {
@@ -513,6 +522,9 @@ impl App {
             song_profile_gen: 0,
             song_jobs: VecDeque::new(),
             volume_retry: false,
+            playback: Playback::Idle,
+            play_seq: 0,
+            play_stop_retry: None,
         }
     }
 
@@ -1171,11 +1183,140 @@ impl App {
         }
     }
 
-    /// Whether a preview can start now: a song is loaded (Epic 6 adds the
-    /// countdown and Play to this gate).
+    /// Whether a preview can start now: a song is loaded and nothing plays
+    /// on the Switch (Story 6.1 D12; Story 6.4 adds the countdown).
     #[must_use]
     pub fn preview_allowed(&self) -> bool {
-        self.song.is_some()
+        self.song.is_some() && !self.playback.active()
+    }
+
+    // ------------------------------------------------------------ play
+
+    /// The app's playback state (Story 6.1; test hook, read only).
+    #[must_use]
+    pub fn playback(&self) -> Playback {
+        self.playback
+    }
+
+    /// The loaded song is what the settings and the profile ask for: no
+    /// load or recompile on its way (D8).
+    fn song_current(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| {
+            self.pending == 0
+                && self.song_profile_gen == self.profile_gen
+                && s.settings == self.target_settings
+        })
+    }
+
+    /// Why Play cannot start now with `gate` (first match), `None` when it
+    /// can (D8; the order of AC 2).
+    fn play_refusal(&self, gate: &Gate) -> Option<Refused> {
+        play::first_refusal(play::Facts {
+            gate: gate.play,
+            song: self.song.is_some(),
+            current: self.song_current(),
+            active: self.playback.active(),
+            pad: self.pad.is_active(),
+            // A STOP still to be resent would stop the new play (review
+            // 2026-11-30: `WorkerCommand::Stop` carries no id).
+            stop_pending: self.pad_stop_retry || self.play_stop_retry.is_some(),
+        })
+    }
+
+    /// What Play from start shows with `gate` (AC 2, D7).
+    fn play_start_view(&self, gate: &Gate) -> PlayStartView {
+        let (enabled, tooltip) = play::start_view(gate.play, self.play_refusal(gate));
+        PlayStartView { enabled, tooltip }
+    }
+
+    /// Play from start (Story 6.1 AC 1–3): re-checks the guards, stops a
+    /// preview, then sends `WorkerCommand::Play` with the song's wire events
+    /// and lead (an immutable copy, D9) under a new id; one `play requested`
+    /// or `play refused` line.
+    fn play_from_start(&mut self) {
+        let gate = self.gate();
+        if let Some(r) = self.play_refusal(&gate) {
+            self.log.log("play", play::refused_line(r));
+            return;
+        }
+        let Some(song) = self.song.as_ref() else {
+            return;
+        };
+        let events: Arc<[(u32, ocb_core::protocol::State)]> = song.compiled.timeline.wire().into();
+        let lead_us = song.compiled.timeline.lead_us;
+        self.play_seq += 1;
+        let id = self.play_seq;
+        let n = events.len();
+        let now = self.clock.now();
+        let result = match self.link.as_ref() {
+            None => CommandResult::NoWorker,
+            Some(l) if l.health(now) == WorkerHealth::Ended => CommandResult::WorkerGone,
+            Some(l) => match l.handle.commands.try_send(WorkerCommand::Play {
+                id,
+                events,
+                lead_us,
+            }) {
+                Ok(()) => CommandResult::Queued,
+                Err(TrySendError::Full(_)) => CommandResult::QueueFull,
+                Err(TrySendError::Disconnected(_)) => CommandResult::WorkerGone,
+            },
+        };
+        self.log.log(
+            "play",
+            play::requested_line(id, n, lead_us, result.as_str()),
+        );
+        if result == CommandResult::Queued {
+            // Only a Play on its way stops the preview (review 2026-11-30).
+            self.preview_stop(StopReason::Play);
+            self.playback = Playback::Requested { id };
+        }
+    }
+
+    /// The worker's news about the play (first pass of `logic`, so a hidden
+    /// window still returns to idle; E4-A5): the state follows the
+    /// snapshot by id; a gone worker ends it; a refused STOP is resent.
+    fn play_drain(&mut self) {
+        if let Some(source) = self.play_stop_retry {
+            match self.send_stop() {
+                CommandResult::QueueFull => {}
+                result => {
+                    self.play_stop_retry = None;
+                    self.log.log(
+                        "stop",
+                        stop::requested_line(source, self.any_dialog_open(), result),
+                    );
+                    if result != CommandResult::Queued {
+                        self.play_worker_gone();
+                    }
+                }
+            }
+        }
+        let Some(id) = self.playback.id() else {
+            return;
+        };
+        if self.worker_health() == WorkerHealth::Ended {
+            self.play_worker_gone();
+            return;
+        }
+        let Some(view) = self.link_snapshot().map(|s| s.play) else {
+            return;
+        };
+        let (next, end) = self.playback.observe(&view);
+        self.playback = next;
+        if let Some(end) = end {
+            debug_assert_eq!(end.id, id);
+            self.play_stop_retry = None;
+            self.log.log("play", play::idle_line(&end));
+        }
+    }
+
+    /// The worker cannot answer: the play is over for the app.
+    fn play_worker_gone(&mut self) {
+        if let Some(id) = self.playback.id() {
+            self.playback = Playback::Idle;
+            self.play_stop_retry = None;
+            self.log.log("play", play::worker_gone_line(id));
+        }
     }
 
     /// The preview's state (Story 5.11).
@@ -1481,7 +1622,13 @@ impl App {
     /// the three LEDs and a required firmware update.
     #[must_use]
     pub fn gate(&self) -> Gate {
-        gating::evaluate(self.link_snapshot().map(AsRef::as_ref), &self.leds())
+        let mut g = gating::evaluate(self.link_snapshot().map(AsRef::as_ref), &self.leds());
+        // Story 6.1 D10: a play blocks both, after every link reason.
+        if self.playback.active() {
+            g.gamepad.get_or_insert(gating::Block::Playing);
+            g.play.get_or_insert(gating::Block::Playing);
+        }
+        g
     }
 
     /// The three LEDs now (Story 4.5): the latest snapshot, the UI clock's
@@ -1582,6 +1729,17 @@ impl App {
             "stop",
             stop::requested_line(source, self.any_dialog_open(), result),
         );
+        // A play waits for the worker's end of its id (Story 6.1 D13).
+        if let Playback::Requested { id } | Playback::Playing { id } = self.playback {
+            self.playback = Playback::Stopping { id };
+        }
+        if self.playback.active() {
+            match result {
+                CommandResult::Queued => {}
+                CommandResult::QueueFull => self.play_stop_retry = Some(source),
+                CommandResult::NoWorker | CommandResult::WorkerGone => self.play_worker_gone(),
+            }
+        }
         result
     }
 
@@ -2029,6 +2187,8 @@ impl eframe::App for App {
             self.audio_drain();
             self.settings_drain();
             self.profile_drain();
+            // The play follows the snapshot just drained (Story 6.1, E4-A5).
+            self.play_drain();
         }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
@@ -2134,6 +2294,7 @@ impl eframe::App for App {
                         playhead_us: self.preview_position_us(),
                         error: self.audio_error.as_deref(),
                     },
+                    play_start: self.play_start_view(&gate),
                     rail_collapsed: self.rail_collapsed,
                     focus,
                 };
@@ -2240,6 +2401,19 @@ impl eframe::App for App {
                     let ctx = ui.ctx().clone();
                     self.pad_input(&ctx, &out.pad, result, &gate);
                     self.last_pad_wake = self.pad_flush();
+                    // Play from start (Story 6.1), after the pad's input and
+                    // send (review 2026-11-30): a click that took the focus
+                    // from the panel has released its hold by now. Never in
+                    // a STOP frame.
+                    if out.play_start_clicked {
+                        // (`out.stop_clicked` made `stop` Some, so
+                        // `stop_done` covers it; kept as a guard.)
+                        if stop_done || out.stop_clicked {
+                            self.log.log("play", play::refused_line(Refused::Stop));
+                        } else {
+                            self.play_from_start();
+                        }
+                    }
                 }
                 // A staleness or grace boundary, or a silent worker turning
                 // stalled, changes an LED with no new snapshot: draw that

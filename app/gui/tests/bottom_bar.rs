@@ -203,9 +203,10 @@ fn g19_drawn_geometry() {
                 (block.center().y - b.center().y).abs() <= 1.0,
                 "{ctx}: block {block:?}"
             );
-            // Nothing drawn in the Play slots, no node there either (Listen
-            // fills the third slot since Story 5.11).
-            for slot in [l.play_cursor, l.play_start] {
+            // Nothing drawn in the Play from cursor slot, no node there
+            // either (Listen fills the third slot since Story 5.11, Play
+            // from start the second since Story 6.1).
+            for slot in [l.play_cursor] {
                 for f in &flat {
                     let r = f.shape.visual_bounding_rect();
                     if !r.is_positive()
@@ -477,6 +478,9 @@ fn g19_accesskit() {
             ocb_app::preview::PLAY_PREVIEW,
             ocb_app::preview::STOP_PREVIEW,
         ]);
+        // Story 6.1: Play from start (disabled with no song, still a
+        // Button, on purpose).
+        pad.push(ocb_app::play::PLAY_START_LABEL);
         // Story 5.12: the song panel's collapse chevron (this harness's
         // content is compact at both sizes).
         pad.push(ocb_app::ui::song_rail::COLLAPSE);

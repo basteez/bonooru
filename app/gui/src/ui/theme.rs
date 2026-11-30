@@ -1003,6 +1003,18 @@ pub mod components {
         pub const DISABLED_OPACITY: f32 = 0.45;
     }
 
+    /// `components.button-play-secondary` (Story 6.1, UX-DR39): Play from
+    /// start, the secondary big button (`.big.secondary` in the mocks).
+    pub mod button_play_secondary {
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const FG: egui::Color32 = super::super::TEXT;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        /// `button-disabled`: drawn at this opacity, no glow.
+        pub const DISABLED_OPACITY: f32 = 0.45;
+    }
+
     /// The Listen icon (`components.fairy-orb-icon`, `DESIGN.md:420–425,
     /// 734`), in its 22 pt box: the geometry of
     /// `mockups/key-editor-staff.html:348`.

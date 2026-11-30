@@ -264,7 +264,13 @@ fn g18_modal_on_mismatch() {
         "Open\u{2026}".to_owned(),
     ];
     want.extend(ocb_app::song::EXAMPLES.iter().map(|e| e.title.to_owned()));
-    want.extend(["Listen".to_owned(), "Stop".to_owned(), "OK".to_owned()]);
+    // Story 6.1: Play from start before Listen (disabled, on purpose).
+    want.extend([
+        "Play from start".to_owned(),
+        "Listen".to_owned(),
+        "Stop".to_owned(),
+        "OK".to_owned(),
+    ]);
     assert_eq!(buttons, want);
     let spec = firmware::required_update_dialog();
     assert_eq!(spec.secondary, None);

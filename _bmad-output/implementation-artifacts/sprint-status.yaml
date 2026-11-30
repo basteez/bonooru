@@ -92,8 +92,8 @@ development_status:
   5-13-settings-modal: done
   epic-5-retrospective: done
 
-  epic-6: backlog
-  6-1-play-from-start-streams-the-song-to-the-switch: backlog
+  epic-6: in-progress
+  6-1-play-from-start-streams-the-song-to-the-switch: done
   6-2-play-from-cursor-and-full-play-gating: backlog
   6-3-readiness-confirm: backlog
   6-4-countdown: backlog
@@ -228,7 +228,7 @@ action_items:
   - id: E4-A5
     source: epic-4-retrospective
     action: Release and STOP logic lives in App::logic, never only in ui (eframe skips ui for hidden or occluded windows); applies to Epic 6 Resume and STOP
-    status: open
+    status: in-progress # applied in 6.1 (playback transitions and the STOP retry in App::logic via play_drain); open for 6.4 countdown and 6.6 Resume
   - id: E4-A6
     source: epic-4-retrospective
     action: Before the story that adds them, verify the Epic 5 dependencies online - midly licence against deny.toml, libasound2-dev in Linux CI for rodio/cpal, rfd's Linux backend
@@ -240,23 +240,23 @@ action_items:
   - id: E5-A2
     source: epic-5-retrospective
     action: E4-A6 sharpened - for each new crate check /crates/<name>/<exact version>/dependencies and the Cargo.lock diff (new entries), recorded in the Dev Notes
-    status: open
+    status: in-progress # 6.1: no new crate, Cargo.lock unchanged (recorded in the story); kept as a rule for Epic 6
   - id: E5-A3
     source: epic-5-retrospective
     action: A red proof that cannot go red (race, unobservable order) is declared with its reason and an alternative (deterministic seam or source assertion); the review accepts it explicitly
-    status: open
+    status: in-progress # 6.1: declared bad_event/start_refused/local: and the STOP-retry test with reasons; G.44 logic check as a declared alternative
   - id: E5-A4
     source: epic-5-retrospective
     action: Every async result carries a generation or sequence id naming the request it answers; review checklist item for Epic 6 (streamer, STATUS, countdown, Resume)
-    status: open
+    status: in-progress # 6.1: play id in WorkerCommand::Play and LinkSnapshot.play (active, last_end), app compares ids; checked in both 6.1 reviews
   - id: E5-A5
     source: epic-5-retrospective
     action: Review decisions that change an AC or D-note are listed in an 'AC changed' section of the PR body
-    status: open
+    status: in-progress # 6.1: PR body has an 'AC changed' section (D2, D8, D11, D12, AC 8)
   - id: E5-A6
     source: epic-5-retrospective
     action: Bookkeeping at story close - tasks ticked, retro action statuses updated in sprint-status
-    status: open
+    status: in-progress # 6.1: tasks ticked, sprint-status and retro statuses updated at story close
   - id: E5-A7
     source: epic-5-retrospective
     action: Bench session - H.41 step 2 (Bluetooth/wired headphones) on macOS, then H.29-H.31 in the Linux VM (H.30 first); after Epic 6 or during it

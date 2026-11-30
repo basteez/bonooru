@@ -65,6 +65,9 @@ pub struct ControllerLog {
     pub stops: u32,
     /// `lead_us` of every START accepted.
     pub starts: Vec<u32>,
+    /// The queue length when each START was accepted (Story 6.1: the
+    /// streamer's prefill).
+    pub start_fill: Vec<usize>,
     /// HELLOs answered.
     pub hellos: u32,
     /// PINGs ACKed.
@@ -582,6 +585,7 @@ impl FakeController {
                     self.published = NEUTRAL;
                     self.t0 = now_us + u64::from(m.lead_us);
                     self.log.starts.push(m.lead_us);
+                    self.log.start_fill.push(self.queue.len());
                     Reply::Ack(seq)
                 }
             }

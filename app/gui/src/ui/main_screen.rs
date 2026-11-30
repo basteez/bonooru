@@ -50,6 +50,8 @@ pub struct SongView<'a> {
     pub bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
     /// The PC preview (Story 5.11).
     pub preview: PreviewView<'a>,
+    /// Play from start (Story 6.1).
+    pub play_start: bottom_bar::PlayStartView,
     /// The owner collapsed the song panel (Story 5.12): the rail shows
     /// below 1280 pt, the full panel from 1280 pt up.
     pub rail_collapsed: bool,
@@ -150,12 +152,14 @@ pub fn show_with(
                     ui,
                     rect,
                     &bottom_bar::BarView {
+                        play_start: song.play_start,
                         listen_enabled: song.preview.allowed,
                         listen_playing: song.preview.playing,
                     },
                 );
                 out.stop_clicked = bar.stop_clicked;
                 out.listen_clicked = bar.listen_clicked;
+                out.play_start_clicked = bar.play_start_clicked;
             }
         });
     }
@@ -169,6 +173,8 @@ pub struct MainOutput {
     pub stop_clicked: bool,
     /// Listen was activated (Story 5.11).
     pub listen_clicked: bool,
+    /// Play from start was activated (Story 6.1).
+    pub play_start_clicked: bool,
     /// What the pointer did on the gamepad.
     pub pad: PadInput,
     /// The song panel's Open… and track choice (Story 5.7).

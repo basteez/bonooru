@@ -781,6 +781,62 @@ pub fn listen_button(ui: &mut Ui, rect: Rect, enabled: bool, playing: bool) -> R
     resp.on_hover_text(tip)
 }
 
+/// Play from start (Story 6.1, UX-DR39, `components.button-play-secondary`):
+/// the secondary big button over `rect`: `well` fill, 1 pt `rim` border,
+/// `rounded.xl`, the painted ⏮ (16 pt box, no node) at 22 pt from the left,
+/// 12 pt gap, then "Play from start" (`button-lg`) over "0:00"
+/// (`button-lg-sub` at 85 %). Disabled: `button-disabled` at 45 %, no
+/// click, not focusable. One `Role::Button` node "Play from start" with
+/// `tooltip` as its description and hover text.
+pub fn play_start_button(ui: &mut Ui, rect: Rect, enabled: bool, tooltip: &str) -> Response {
+    use crate::play::{PLAY_START_LABEL, PLAY_START_SUB};
+    use theme::components::{big_button as bb, button_play_secondary as bp};
+    let id = super::bottom_bar::play_start_id();
+    let resp = ui.interact(rect, id, button_sense(ui, id, enabled));
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, enabled);
+        let mut painter = ui.painter().clone();
+        let (fill, border) = if enabled {
+            (bp::FILL, bp::BORDER_COLOR)
+        } else {
+            painter.set_opacity(bp::DISABLED_OPACITY);
+            (theme::PANEL_RAISED, theme::RULE_STRONG)
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let corner = theme::corner(bp::RADIUS);
+        painter.rect_filled(rect, corner, state.tint(fill));
+        painter.rect_stroke(
+            rect,
+            corner,
+            paint::stroke(bp::BORDER, state.tint(border), ppp),
+            StrokeKind::Inside,
+        );
+        let fg = if enabled { bp::FG } else { theme::TEXT_MUTED };
+        let icon = Rect::from_min_size(
+            egui::pos2(
+                rect.left() + bb::PADDING_X,
+                rect.center().y - bb::ICON_SIZE / 2.0,
+            ),
+            vec2(bb::ICON_SIZE, bb::ICON_SIZE),
+        );
+        symbols::paint_symbol(&painter, icon, Symbol::ToStart, fg, ppp);
+        let sub_color = fg.gamma_multiply(bb::SUB_OPACITY);
+        let label = paint::layout_line(ui.ctx(), &theme::BUTTON_LG, PLAY_START_LABEL, fg);
+        let sub = paint::layout_line(ui.ctx(), &theme::BUTTON_LG_SUB, PLAY_START_SUB, sub_color);
+        let x = icon.right() + bb::ICON_GAP;
+        let label_h = label.rect.height();
+        let top = rect.center().y - (label_h + sub.rect.height()) / 2.0;
+        painter.galley(egui::pos2(x, top), label, fg);
+        painter.galley(egui::pos2(x, top + label_h), sub, sub_color);
+    }
+    paint::paint_focus_ring(ui, &resp, bp::RADIUS, false);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, PLAY_START_LABEL));
+    let tip = tooltip.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_description(tip));
+    resp.on_hover_text(tooltip)
+}
+
 /// A header transport button (Story 5.11, `components.transport-button`):
 /// a 26 pt ink-outline circle at `rect` with the painted `symbol`. Enabled:
 /// the parchment state tints and focus ring. Disabled: 45 %, no click, not
