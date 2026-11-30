@@ -55,6 +55,24 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// one (LATE).
 const TICK_US: u64 = 25_000;
 
+/// A file picker that never answers (G.46: the picker stays open). The
+/// reply senders are kept so the dialog does not see a disconnect.
+#[derive(Debug, Default)]
+struct HoldPicker {
+    held: Vec<std::sync::mpsc::SyncSender<ocb_app::loader::Picked>>,
+}
+
+impl ocb_app::loader::FilePicker for HoldPicker {
+    fn open(
+        &mut self,
+        _: &eframe::Frame,
+        reply: std::sync::mpsc::SyncSender<ocb_app::loader::Picked>,
+        _: Box<dyn Fn() + Send>,
+    ) {
+        self.held.push(reply);
+    }
+}
+
 struct Rig {
     h: Harness<'static, App>,
     clock: FakeClock,
@@ -98,6 +116,7 @@ fn rig() -> Rig {
                 .ui_clock(ui.ui_clock())
                 .led_log(log.clone())
                 .audio_backend(audio.backend())
+                .file_picker(Box::new(HoldPicker::default()))
         });
     h.step();
     Rig {
@@ -556,15 +575,19 @@ impl Rig {
         }
     }
 
+    /// A fresh Esc press and its release (a held Esc would make the next
+    /// press a repeat, which is no STOP).
     fn esc(&mut self) {
-        self.h.event(Event::Key {
-            key: Key::Escape,
-            physical_key: Some(Key::Escape),
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
-        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            self.h.step();
+        }
     }
 
     /// Opens a text score from a temporary file and waits for it.
@@ -731,7 +754,8 @@ fn g46_shortcuts_play_from_cursor_and_from_start() {
 }
 
 /// AC 3, 4: a blocked shortcut is refused with the first reason and sends
-/// nothing: the LEDs not ok yet, then no song, then a dialog open.
+/// nothing: the LEDs not ok yet, then no song, then a dialog open (the
+/// Settings modal, then the file picker).
 #[test]
 fn g46_blocked_shortcut_is_refused() {
     let mut r = rig();
@@ -765,6 +789,28 @@ fn g46_blocked_shortcut_is_refused() {
     let play = r.kind("play");
     assert!(
         play.contains(&"refused reason=dialog from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    // Settings closed (Esc), then the file picker open (Cmd+O, it never
+    // answers): a dialog too (review 2026-11-30).
+    r.esc();
+    r.h.step();
+    assert!(!r.h.state().settings_open());
+    for pressed in [true, false] {
+        r.h.event(Event::Key {
+            key: Key::O,
+            physical_key: Some(Key::O),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        r.h.step();
+    }
+    assert!(r.h.state().dialog_open(), "the picker is open");
+    r.shortcut(true);
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=dialog from=start trigger=shortcut".to_owned()),
         "{play:?}"
     );
     assert!(
@@ -851,4 +897,55 @@ fn g46_switch_not_ready_names_the_switch() {
     r.h.step();
     assert!(r.button_of(PLAY_CURSOR_LABEL).0);
     assert!(r.button_of(PLAY_START_LABEL).0);
+}
+
+/// AC 4 (review 2026-11-30): Cmd+Enter in the focused BPM field with a typed
+/// value not yet committed is refused `updating` (the field shows another
+/// tempo than the song); Esc and Cmd+Enter in one frame: STOP wins, the
+/// Play is refused `stop`.
+#[test]
+fn g46_shortcut_in_the_bpm_field_and_with_esc() {
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    r.h.get_by_role(Role::TextInput).click();
+    r.h.step();
+    r.h.event(Event::Text("7".to_owned()));
+    r.h.step();
+    r.h.step();
+    r.shortcut(false);
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=updating from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    // Leave the field with Esc (STOP, no commit), then Esc and Cmd+Enter in
+    // the same frame.
+    r.esc();
+    r.h.step();
+    for (key, modifiers) in [
+        (Key::Escape, Modifiers::NONE),
+        (Key::Enter, Modifiers::COMMAND),
+    ] {
+        // `input_mut` puts both in one frame (`Harness::event` runs a frame
+        // per event).
+        r.h.input_mut().events.push(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+    r.h.step();
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=stop from=cursor trigger=shortcut".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        !play.iter().any(|l| l.starts_with("requested ")),
+        "{play:?}"
+    );
+    r.ctrl(|c| assert!(c.log().starts.is_empty()));
 }

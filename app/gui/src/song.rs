@@ -696,15 +696,21 @@ pub fn warning_text(n: usize) -> String {
 }
 
 /// Where Play from cursor starts (Story 6.2 D3): `cursor_us` when a played
-/// note (a pitch, not dropped by the fit) starts at or after it, else 0
-/// (the preview's "cursor at the end → from the start" rule, generalised).
+/// note (a pitch, not dropped by the fit) starts at or after it and one
+/// starts before it, else 0: from the start when no note is left (the
+/// preview's "cursor at the end" rule, generalised) and when the cursor is
+/// at or before the first note (the song's own timeline, AC 2).
 #[must_use]
 pub fn play_start_us(song: &Song, cursor_us: u64) -> u64 {
-    let any =
-        song.fit.notes.iter().any(|n| {
-            n.pitch.is_some() && n.status != FitStatus::Dropped && n.start_us >= cursor_us
-        });
-    if any { cursor_us } else { 0 }
+    let played = || {
+        song.fit
+            .notes
+            .iter()
+            .filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
+    };
+    let after = played().any(|n| n.start_us >= cursor_us);
+    let before = played().any(|n| n.start_us < cursor_us);
+    if after && before { cursor_us } else { 0 }
 }
 
 /// The song compiled from `from_us` (song time, Story 6.2 D3): the fit's

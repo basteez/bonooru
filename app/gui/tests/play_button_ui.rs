@@ -471,7 +471,8 @@ fn leds_with_fixes() -> leds::Leds {
 }
 
 /// AC 3, D4, D6: the first refusal in the order link/firmware › playing ›
-/// no song › updating › too-short › invalid score › the gamepad's hold,
+/// no song › updating › too-short › invalid score › a STOP still to be
+/// resent › the gamepad's hold,
 /// each later fact set too (so the earlier one wins), and the shared
 /// tooltip of both buttons with its fix line.
 #[test]
@@ -559,16 +560,6 @@ fn g45_gating_order_and_tooltips() {
             Facts {
                 gate: None,
                 active: false,
-                stop_pending: true,
-                ..all_bad
-            },
-            Some(Refused::Busy),
-            Some(PLAY_OFF_PLAYING.to_owned()),
-        ),
-        (
-            Facts {
-                gate: None,
-                active: false,
                 stop_pending: false,
                 ..all_bad
             },
@@ -610,6 +601,17 @@ fn g45_gating_order_and_tooltips() {
             },
             Some(Refused::InvalidScore),
             Some(PLAY_OFF_INVALID_SCORE.to_owned()),
+        ),
+        // A STOP still to be resent: after the song reasons (nothing
+        // plays), before the pad's hold (review 2026-11-30).
+        (
+            Facts {
+                stop_pending: true,
+                pad: true,
+                ..ok
+            },
+            Some(Refused::Busy),
+            Some(PLAY_OFF_PLAYING.to_owned()),
         ),
         // The gamepad's hold leaves both enabled (6.1 D8).
         (Facts { pad: true, ..ok }, Some(Refused::Pad), None),

@@ -177,7 +177,7 @@ pub enum Refused {
     Pad,
     /// STOP was asked for in the same frame.
     Stop,
-    /// A dialog is open (a shortcut; the scrim takes clicks).
+    /// A dialog, the Settings modal or the file picker is open.
     Dialog,
 }
 
@@ -268,16 +268,16 @@ pub struct Facts {
 }
 
 /// The first reason Play cannot start (Story 6.2 D4): the gate's link or
-/// firmware block (Bridge › Controller › Switch › firmware, ordered by
-/// `gating::evaluate`) › playing (or a STOP still to be resent) › no song
-/// › updating › too-short notes › invalid score › the gamepad's hold;
-/// `None` when it can.
+/// firmware block (Bridge › firmware › Controller › Switch, ordered by
+/// `gating::evaluate`) › playing › no song › updating (also a typed BPM not
+/// yet committed) › too-short notes › invalid score › a STOP still to be
+/// resent (as playing) › the gamepad's hold; `None` when it can.
 #[must_use]
 pub fn first_refusal(f: Facts) -> Option<Refused> {
     let link = f.gate.filter(|b| *b != Block::Playing);
     if link.is_some() {
         Some(Refused::Blocked)
-    } else if f.active || f.gate == Some(Block::Playing) || f.stop_pending {
+    } else if f.active || f.gate == Some(Block::Playing) {
         Some(Refused::Busy)
     } else if !f.song {
         Some(Refused::NoSong)
@@ -287,6 +287,9 @@ pub fn first_refusal(f: Facts) -> Option<Refused> {
         Some(Refused::TooShort)
     } else if f.score_errors > 0 {
         Some(Refused::InvalidScore)
+    } else if f.stop_pending {
+        // Nothing plays: a STOP still to be resent would stop the new play.
+        Some(Refused::Busy)
     } else if f.pad {
         Some(Refused::Pad)
     } else {

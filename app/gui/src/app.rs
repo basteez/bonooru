@@ -1214,7 +1214,9 @@ impl App {
         play::first_refusal(play::Facts {
             gate: gate.play,
             song: self.song.is_some(),
-            current: self.song_current(),
+            // A typed BPM not yet committed is a recompile on its way
+            // (review 2026-11-30: a shortcut in the focused field).
+            current: self.song_current() && !self.bpm_draft_pending(),
             too_short: self.song.as_ref().map_or(0, Song::too_short_count),
             score_errors: self.song.as_ref().map_or(0, |s| s.score_errors),
             active: self.playback.active(),
@@ -1223,6 +1225,15 @@ impl App {
             // 2026-11-30: `WorkerCommand::Stop` carries no id).
             stop_pending: self.pad_stop_retry || self.play_stop_retry.is_some(),
         })
+    }
+
+    /// The BPM field holds a value other than the song's BPM (an edit not
+    /// yet committed, Story 5.10 D6).
+    fn bpm_draft_pending(&self) -> bool {
+        match (self.bpm_draft, self.song.as_ref()) {
+            (Some(d), Some(s)) => d.value.map(u32::from) != Some(s.bpm()),
+            _ => false,
+        }
     }
 
     /// Where Play from cursor starts now (Story 6.2 D3).
@@ -1266,6 +1277,17 @@ impl App {
         // `None` (nothing left to play after the cursor; `play_start_us`
         // rules it out): from the start.
         let from_us = if sliced.is_some() { from_us } else { 0 };
+        // The recompile rounds onsets to frames from the new time 0, so a
+        // gap can lose a frame; a note it would drop is never sent silently
+        // (review 2026-11-30): refused like the song's own too-short notes.
+        if sliced
+            .as_ref()
+            .is_some_and(|c| !c.report.too_short.is_empty())
+        {
+            self.log
+                .log("play", play::refused_line(Refused::TooShort, from, trigger));
+            return;
+        }
         let timeline = sliced
             .as_ref()
             .map_or(&song.compiled.timeline, |c| &c.timeline);
@@ -1295,6 +1317,9 @@ impl App {
         if result == CommandResult::Queued {
             // Only a Play on its way stops the preview (review 2026-11-30).
             self.preview_stop(StopReason::Play);
+            // A preview stop already on its way must not move the cursor
+            // after the play started from it (review 2026-11-30).
+            self.cursor_taken();
             self.playback = Playback::Requested { id };
         }
     }
@@ -2464,7 +2489,7 @@ impl eframe::App for App {
                         if stop_done || out.stop_clicked {
                             self.log
                                 .log("play", play::refused_line(Refused::Stop, from, trigger));
-                        } else if trigger == PlayTrigger::Shortcut && self.any_dialog_open() {
+                        } else if self.any_dialog_open() || self.dialog.is_open() {
                             self.log
                                 .log("play", play::refused_line(Refused::Dialog, from, trigger));
                         } else {

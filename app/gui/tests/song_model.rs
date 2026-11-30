@@ -714,6 +714,26 @@ fn c47_from_cursor() {
     }
 }
 
+/// C.47 (review 2026-11-30, AC 2): a cursor at or before the first note
+/// (here after a leading rest) plays the song's own timeline: start 0.
+#[test]
+fn c47_cursor_before_the_first_note() {
+    let p = profile();
+    let s = song::from_bytes("rest.txt", b"tempo 120\nr:2000 C5/4 D5/4 E5/4", &p).unwrap();
+    let first = s
+        .fit
+        .notes
+        .iter()
+        .find(|n| n.pitch.is_some())
+        .unwrap()
+        .start_us;
+    assert!(first >= 1_000_000, "{first}");
+    for c in [0, 1, first / 2, first] {
+        assert_eq!(song::play_start_us(&s, c), 0, "cursor {c}");
+    }
+    assert_eq!(song::play_start_us(&s, first + 1), first + 1);
+}
+
 /// C.47 (Story 6.2 D5): a text score's parser errors are counted (Play is
 /// blocked by them); a clean score, MIDI and the examples have none, and a
 /// settings recompile keeps the count.
