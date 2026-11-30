@@ -813,6 +813,14 @@ fn g46_blocked_shortcut_is_refused() {
         play.contains(&"refused reason=dialog from=start trigger=shortcut".to_owned()),
         "{play:?}"
     );
+    // A click with the picker open is refused the same way (the scrim does
+    // not cover a native picker).
+    r.click_play();
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"refused reason=dialog from=start trigger=button".to_owned()),
+        "{play:?}"
+    );
     assert!(
         !play.iter().any(|l| l.starts_with("requested ")),
         "{play:?}"

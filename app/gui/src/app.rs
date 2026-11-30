@@ -1318,8 +1318,10 @@ impl App {
             // Only a Play on its way stops the preview (review 2026-11-30).
             self.preview_stop(StopReason::Play);
             // A preview stop already on its way must not move the cursor
-            // after the play started from it (review 2026-11-30).
-            self.cursor_taken();
+            // after a play started from it (review 2026-11-30).
+            if from == PlayFrom::Cursor {
+                self.cursor_taken();
+            }
             self.playback = Playback::Requested { id };
         }
     }
