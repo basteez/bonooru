@@ -125,6 +125,7 @@ tmp=""
 lock_dir=""
 child_pid=""
 in_exit=0
+pending_sig=""
 backup_seq=0
 keep_tmp=0
 integrity_failed=0
@@ -141,8 +142,14 @@ report_rows=()
 
 restore_all() {
     local i path backup written
-    # No signal may cut a restore short; restore in reverse order.
-    trap '' INT TERM HUP QUIT
+    # No signal may cut a restore short (it is remembered and acted on
+    # after the restore); restore in reverse order.
+    if [ "$in_exit" -eq 0 ]; then
+        trap 'pending_sig=130' INT
+        trap 'pending_sig=143' TERM
+        trap 'pending_sig=129' HUP
+        trap 'pending_sig=131' QUIT
+    fi
     i=$((${#r_path[@]} - 1))
     while [ "$i" -ge 0 ]; do
         path="${r_path[$i]}"
@@ -179,6 +186,7 @@ restore_all() {
         trap 'exit 143' TERM
         trap 'exit 129' HUP
         trap 'exit 131' QUIT
+        [ -z "$pending_sig" ] || exit "$pending_sig"
     fi
 }
 
@@ -726,7 +734,7 @@ if [ -n "$spec" ]; then
     if grep -q "$(printf '\r')" "$spec"; then
         die "spec has CR line endings: $spec"
     fi
-    bash -n "$spec" || die "spec has a syntax error: $spec"
+    "$BASH" -n "$spec" || die "spec has a syntax error: $spec"
     spec_proofs=$(grep -c -E '^[[:space:]]*proof([[:space:]]|$)' "$spec")
 fi
 
