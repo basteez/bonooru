@@ -182,9 +182,28 @@ impl Rig {
                 self.all_now().join("\n")
             );
             self.clock.advance(tick);
+            self.catch_up();
             std::thread::sleep(Duration::from_millis(1));
             self.h.step();
         }
+    }
+
+    /// Applies every event of a playing piece that is due at the fake
+    /// clock's time, as the worker's next port service would (CI, Story
+    /// 6.2): the fake controller applies one event per tick, so on a slow
+    /// runner the worker's few services per 25 ms jump let events go later
+    /// than one report period and the piece aborted LATE. Nothing is sent
+    /// here; the worker still carries every frame.
+    fn catch_up(&self) {
+        use ocb_services::worker::Clock as _;
+        let now = self.clock.now_us();
+        self.ctrl_mut(|c| {
+            for _ in 0..8 {
+                if c.mode() == CtrlMode::Playing {
+                    c.tick(now);
+                }
+            }
+        });
     }
 
     /// Connected, a STATUS after INFO, the three LEDs ok.
