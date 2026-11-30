@@ -81,9 +81,21 @@ struct Rig {
     log: LogHandle,
     fake_audio: FakeControl,
     _logger: Logger,
+    /// Held for the whole test: the tests of this file run one at a time.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
+/// One rig at a time (CI, Story 6.2): the fake controller plays in fake
+/// time driven by the test while the worker thread runs in real time; with
+/// several rigs streaming in parallel on a slow runner the worker fell
+/// behind the fake clock, events went late and the controller aborted the
+/// piece (`ControllerAborted`).
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn rig() -> Rig {
+    let serial = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let clock = FakeClock::at(0);
     let backend = FakeBackend::new(clock.clone()).with(
         FakePort::bridge(CU, SERIAL, Some("Bonooru Bridge")).controller(ControllerConfig {
@@ -127,6 +139,7 @@ fn rig() -> Rig {
         log: app_log,
         fake_audio,
         _logger: logger,
+        _serial: serial,
     }
 }
 
