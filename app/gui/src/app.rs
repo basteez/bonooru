@@ -1209,39 +1209,20 @@ impl App {
     }
 
     /// Why Play cannot start now with `gate` (first match), `None` when it
-    /// can (D8).
+    /// can (D8; the order of AC 2).
     fn play_refusal(&self, gate: &Gate) -> Option<Refused> {
-        match gate.play {
-            Some(gating::Block::Playing) => return Some(Refused::Busy),
-            Some(_) => return Some(Refused::Blocked),
-            None => {}
-        }
-        if self.playback.active() {
-            Some(Refused::Busy)
-        } else if self.song.is_none() {
-            Some(Refused::NoSong)
-        } else if !self.song_current() {
-            Some(Refused::Updating)
-        } else if self.pad.is_active() {
-            Some(Refused::Pad)
-        } else {
-            None
-        }
+        play::first_refusal(play::Facts {
+            gate: gate.play,
+            song: self.song.is_some(),
+            current: self.song_current(),
+            active: self.playback.active(),
+            pad: self.pad.is_active(),
+        })
     }
 
     /// What Play from start shows with `gate` (AC 2, D7).
     fn play_start_view(&self, gate: &Gate) -> PlayStartView {
-        let tooltip = match (gate.play, self.play_refusal(gate)) {
-            (_, None) => play::PLAY_START_TOOLTIP,
-            (Some(gating::Block::FirmwareUpdate { .. }), _) => play::PLAY_OFF_FIRMWARE,
-            (Some(gating::Block::Playing), _) | (_, Some(Refused::Busy)) => play::PLAY_OFF_PLAYING,
-            (Some(_), _) => play::PLAY_OFF_LINKS,
-            (None, Some(Refused::NoSong)) => play::PLAY_OFF_NO_SONG,
-            (None, Some(Refused::Updating | Refused::Pad | Refused::Blocked)) => {
-                play::PLAY_OFF_UPDATING
-            }
-        };
-        let enabled = matches!(self.play_refusal(gate), None | Some(Refused::Pad));
+        let (enabled, tooltip) = play::start_view(gate.play, self.play_refusal(gate));
         PlayStartView { enabled, tooltip }
     }
 
@@ -1260,7 +1241,6 @@ impl App {
         };
         let events: Arc<[(u32, ocb_core::protocol::State)]> = song.compiled.timeline.wire().into();
         let lead_us = song.compiled.timeline.lead_us;
-        self.preview_stop(StopReason::Play);
         self.play_seq += 1;
         let id = self.play_seq;
         let n = events.len();
@@ -1283,6 +1263,8 @@ impl App {
             play::requested_line(id, n, lead_us, result.as_str()),
         );
         if result == CommandResult::Queued {
+            // Only a Play on its way stops the preview (review 2026-11-30).
+            self.preview_stop(StopReason::Play);
             self.playback = Playback::Requested { id };
         }
     }

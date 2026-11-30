@@ -252,3 +252,111 @@ fn g43_copy_and_purity() {
         .collect();
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+/// AC 2, D8 (review 2026-11-30): the first refusal in the order link or
+/// firmware › no song › updating › playing › the gamepad's hold, and the
+/// enabled state and tooltip for each.
+#[test]
+fn g43_play_start_reasons_and_tooltips() {
+    use ocb_app::gating::Block;
+    use ocb_app::play::{
+        Facts, PLAY_OFF_FIRMWARE, PLAY_OFF_PLAYING, PLAY_OFF_UPDATING, Refused, first_refusal,
+        start_view,
+    };
+    let ok = Facts {
+        gate: None,
+        song: true,
+        current: true,
+        active: false,
+        pad: false,
+    };
+    let fw = Block::FirmwareUpdate {
+        controller_proto: 2,
+        app_proto: 1,
+    };
+    let rows: [(Facts, Option<Refused>, bool, &str); 9] = [
+        (ok, None, true, PLAY_START_TOOLTIP),
+        (
+            Facts {
+                gate: Some(Block::SwitchNotReady),
+                song: false,
+                active: true,
+                ..ok
+            },
+            Some(Refused::Blocked),
+            false,
+            PLAY_OFF_LINKS,
+        ),
+        (
+            Facts {
+                gate: Some(fw),
+                song: false,
+                ..ok
+            },
+            Some(Refused::Blocked),
+            false,
+            PLAY_OFF_FIRMWARE,
+        ),
+        (
+            Facts {
+                song: false,
+                current: false,
+                active: true,
+                ..ok
+            },
+            Some(Refused::NoSong),
+            false,
+            PLAY_OFF_NO_SONG,
+        ),
+        (
+            Facts {
+                current: false,
+                active: true,
+                gate: Some(Block::Playing),
+                ..ok
+            },
+            Some(Refused::Updating),
+            false,
+            PLAY_OFF_UPDATING,
+        ),
+        (
+            Facts {
+                active: true,
+                pad: true,
+                ..ok
+            },
+            Some(Refused::Busy),
+            false,
+            PLAY_OFF_PLAYING,
+        ),
+        (
+            Facts {
+                gate: Some(Block::Playing),
+                ..ok
+            },
+            Some(Refused::Busy),
+            false,
+            PLAY_OFF_PLAYING,
+        ),
+        (
+            Facts { pad: true, ..ok },
+            Some(Refused::Pad),
+            true,
+            PLAY_START_TOOLTIP,
+        ),
+        (
+            Facts {
+                gate: Some(Block::Worker),
+                ..ok
+            },
+            Some(Refused::Blocked),
+            false,
+            PLAY_OFF_LINKS,
+        ),
+    ];
+    for (f, want, enabled, tip) in rows {
+        let r = first_refusal(f);
+        assert_eq!(r, want, "{f:?}");
+        assert_eq!(start_view(f.gate, r), (enabled, tip), "{f:?}");
+    }
+}

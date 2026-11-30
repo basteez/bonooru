@@ -17,12 +17,13 @@ use std::sync::Arc;
 use ocb_core::device::Rules;
 use ocb_core::link::{AbandonReason, Phase};
 use ocb_core::protocol::consts::{
-    BTN_A, BTN_L, BTN_R, BTN_X, BTN_Y, MSG_QUEUE_EVENT, MSG_START, STATE_FLAG_END,
+    BTN_A, BTN_L, BTN_R, BTN_X, BTN_Y, MSG_QUEUE_EVENT, MSG_START, PROTO_VERSION, STATE_FLAG_END,
 };
 use ocb_core::protocol::{Mode, NEUTRAL, NakReason, State};
 use ocb_services::log::{Logger, MemorySink};
 use ocb_services::sim::{Device, FakeBackend, FakePort, SimRig};
 use ocb_services::stream::{PlayEnd, PlayEndReason, Refusal};
+use ocb_services::worker::PLAY_WAIT_US;
 use ocb_services::worker::{Clock as _, FakeClock, WorkerCommand};
 use ocb_sim::{ControllerConfig, FakeController};
 
@@ -333,6 +334,13 @@ fn c46_semantic_nak_on_start() {
         assert!(c.log().stops >= 1, "no STOP");
         assert!(c.log().applied.is_empty());
     });
+    let lines = g.play_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("end id=5 reason=abandoned detail=Nak(NotReady) queued=")),
+        "{lines:?}"
+    );
 }
 
 fn refused(g: &mut Rig, id: u64, events: &Arc<[(u32, State)]>) -> PlayEndReason {
@@ -341,7 +349,10 @@ fn refused(g: &mut Rig, id: u64, events: &Arc<[(u32, State)]>) -> PlayEndReason 
 }
 
 /// The refusals: each one ends the play at once with its id and reason and
-/// writes one `play refused` line; nothing reaches the controller.
+/// writes one `play refused` line; nothing reaches the controller
+/// (`stopping` and `no_credit` wait first: see the next test; `bad_event`,
+/// `start_refused` and a mid-feed local error need an invalid timeline the
+/// pipeline never produces: declared untested, E5-A3).
 #[test]
 fn c46_refusals() {
     // No port at all.
@@ -392,15 +403,45 @@ fn c46_refusals() {
         );
     }
 
-    // No credit: connected, but no STATUS since INFO (the session has no
-    // credit base yet).
+    // Incompatible: a controller of another protocol version.
+    let mut g = Rig::new(vec![
+        FakePort::bridge(CU, S, Some("Bonooru Bridge")).controller(ControllerConfig {
+            proto_ver: PROTO_VERSION.wrapping_add(1),
+            ..ControllerConfig::default()
+        }),
+    ]);
+    let limit = g.r.clock.now_us() + 2_000_000;
+    while g
+        .r
+        .snapshot
+        .as_ref()
+        .is_none_or(|s| s.phase != Phase::Incompatible)
+    {
+        assert!(g.r.clock.now_us() < limit, "never incompatible");
+        g.r.step();
+    }
+    assert_eq!(
+        refused(&mut g, 8, &piece(4)),
+        PlayEndReason::Refused(Refusal::Incompatible)
+    );
+}
+
+/// Review 2026-11-30: a Play right after INFO (no STATUS yet, so no credit
+/// base) or while a STOP waits for its ACK waits (one `play waiting` line)
+/// and then plays; it is refused only when the wait runs out
+/// (`PLAY_WAIT_US`); a STOP while it waits ends it `stopped`.
+#[test]
+fn c46_play_waits_for_credit_and_stop_ack() {
+    // No credit yet: connected, no STATUS since INFO.
     let mut g = Rig::new(vec![bridge()]);
+    let limit = g.r.clock.now_us() + 2_000_000;
     while g
         .r
         .snapshot
         .as_ref()
         .is_none_or(|s| s.phase != Phase::Connected)
     {
+        assert!(g.r.clock.now_us() < limit, "never connected");
         g.r.step();
     }
     let snap = g.r.snapshot.clone().unwrap();
@@ -410,18 +451,94 @@ fn c46_refusals() {
             .is_none_or(|((_, rx), c)| rx <= c),
         "a STATUS after INFO already arrived"
     );
-    assert_eq!(
-        refused(&mut g, 7, &piece(4)),
-        PlayEndReason::Refused(Refusal::NoCredit)
+    let events = piece(6);
+    g.play(7, &events);
+    assert_eq!(g.until_end(7, 3_000_000).reason, PlayEndReason::Done);
+    g.ctrl(|c| assert_eq!(c.log().applied, events.to_vec()));
+    let lines = g.play_lines();
+    assert!(
+        lines.contains(&format!("waiting id=7 reason=no_credit port={CU}")),
+        "{lines:?}"
     );
 
-    // Stopping: a Stop and a Play in the same pass.
+    // A Stop and a Play in the same pass: the Play waits for the ACK.
     let mut g = Rig::new(vec![bridge()]);
     g.ready();
     g.send(WorkerCommand::Stop);
+    g.play(6, &events);
+    assert_eq!(g.until_end(6, 3_000_000).reason, PlayEndReason::Done);
+    let lines = g.play_lines();
+    assert!(
+        lines.contains(&format!("waiting id=6 reason=stopping port={CU}")),
+        "{lines:?}"
+    );
+
+    // No ACK ever (the controller cut off): refused when the wait ends.
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let now = g.r.clock.now_us();
+    g.r.backend.state().ports[0].mutes.push((now, None));
+    g.send(WorkerCommand::Stop);
+    g.play(9, &events);
+    let t0 = g.r.clock.now_us();
     assert_eq!(
-        refused(&mut g, 6, &piece(4)),
+        g.until_end(9, 2_000_000).reason,
         PlayEndReason::Refused(Refusal::Stopping)
+    );
+    assert!(g.r.clock.now_us() - t0 >= PLAY_WAIT_US);
+
+    // A STOP while it waits ends it `stopped`.
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let now = g.r.clock.now_us();
+    g.r.backend.state().ports[0].mutes.push((now, None));
+    g.send(WorkerCommand::Stop);
+    g.play(10, &events);
+    g.r.run_until(g.r.clock.now_us() + 50_000);
+    g.send(WorkerCommand::Stop);
+    assert_eq!(g.until_end(10, 100_000).reason, PlayEndReason::Stopped);
+}
+
+/// A shutdown mid-piece ends the play `closed` in the last snapshot.
+#[test]
+fn c46_shutdown_mid_piece_is_closed() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(12, &piece(100));
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.send(WorkerCommand::Shutdown);
+    let end = g.until_end(12, 100_000);
+    assert_eq!(end.reason, PlayEndReason::Closed);
+}
+
+/// Review 2026-11-30 (D11 widened): a gamepad NEUTRAL refused `not_ready`
+/// during a play (console_ready dropped) is dropped, never a STOP that
+/// would leave the play without an end; the piece plays to the end.
+#[test]
+fn c46_pad_refusal_during_play_is_never_a_stop() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let events = piece(40);
+    g.play(13, &events);
+    g.r.run_until(g.r.clock.now_us() + 100_000);
+    g.ctrl_mut(|c| c.set_console_ready(false));
+    g.r.run_until(g.r.clock.now_us() + 120_000);
+    assert!(
+        g.r.snapshot
+            .as_ref()
+            .and_then(|s| s.status)
+            .is_some_and(|(v, _)| !v.console_ready),
+        "the STATUS flag did not drop"
+    );
+    g.send(WorkerCommand::SetState(NEUTRAL));
+    g.r.run_until(g.r.clock.now_us() + 100_000);
+    g.ctrl(|c| assert_eq!(c.log().stops, 0, "a gamepad refusal stopped the piece"));
+    g.ctrl_mut(|c| c.set_console_ready(true));
+    assert_eq!(g.until_end(13, 5_000_000).reason, PlayEndReason::Done);
+    let pad = g.lines("pad");
+    assert!(
+        pad.contains(&format!("dropped reason=not_ready port={CU}")),
+        "{pad:?}"
     );
 }
 

@@ -169,7 +169,8 @@ impl Streamer {
     ) -> Result<Self, Refusal> {
         match session.phase() {
             Phase::Connected => {}
-            Phase::Opening | Phase::Closed => return Err(Refusal::Opening),
+            Phase::Opening => return Err(Refusal::Opening),
+            Phase::Closed => return Err(Refusal::NoPort),
             Phase::Incompatible => return Err(Refusal::Incompatible),
             Phase::Stopping => return Err(Refusal::Stopping),
         }

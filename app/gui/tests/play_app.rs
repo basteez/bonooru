@@ -393,11 +393,14 @@ fn g44_preview_stops_on_play() {
     let _ = &r.fake_audio;
 }
 
-/// E4-A5 (E5-A3 alternative: a hidden window cannot be emulated in the
-/// kittest harness, which always runs `ui`): the playback state is moved
-/// by `play_drain`, called from `logic`'s first pass, never from `ui`.
+/// E4-A5 (a declared E5-A3 alternative: a hidden window cannot be
+/// emulated in the kittest harness, which always runs `ui`): user input
+/// (a click, Esc) starts or stops a play from `ui`, but every change the
+/// worker's snapshot drives (Requested → Playing → Idle, worker gone) and
+/// the STOP retry happen in `play_drain`, which only `logic`'s first pass
+/// calls, and only `play_drain` calls `Playback::observe`.
 #[test]
-fn g44_play_state_moves_in_logic() {
+fn g44_snapshot_transitions_live_in_logic() {
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app.rs"),
     )
@@ -406,14 +409,20 @@ fn g44_play_state_moves_in_logic() {
     let logic = code.find("fn logic(").expect("fn logic");
     let ui = code.find("fn ui(").expect("fn ui");
     assert!(logic < ui);
-    let logic_body = &code[logic..ui];
     assert!(
-        logic_body.contains("self.play_drain();"),
+        code[logic..ui].contains("self.play_drain();"),
         "play_drain in logic"
     );
     assert_eq!(code.matches("self.play_drain();").count(), 1, "only there");
+    let drain = code.find("fn play_drain(").expect("fn play_drain");
+    let drain_end = drain + code[drain..].find("\n    }\n").expect("end of play_drain");
+    assert_eq!(code.matches(".observe(&view)").count(), 1);
     assert!(
-        code.matches("self.playback = ").count() >= 1 && !code[ui..].contains("self.playback = "),
-        "ui never sets the playback state"
+        code[drain..drain_end].contains("self.playback.observe(&view)"),
+        "only play_drain observes the snapshot"
+    );
+    assert!(
+        code[drain..drain_end].contains("self.play_stop_retry"),
+        "the STOP retry is in play_drain"
     );
 }

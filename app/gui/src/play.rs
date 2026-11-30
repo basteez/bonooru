@@ -6,6 +6,8 @@
 
 use ocb_services::stream::{PlayEnd, PlayView};
 
+use crate::gating::Block;
+
 /// The app's playback state. `id` is the id of the `WorkerCommand::Play`
 /// the app sent; the worker's snapshot names the same id.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,4 +154,59 @@ pub fn idle_line(end: &PlayEnd) -> String {
 #[must_use]
 pub fn worker_gone_line(id: u64) -> String {
     format!("idle id={id} reason=worker_gone detail=-")
+}
+
+/// What decides whether Play from start can start (D8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The gate's Play block (a link reason, a firmware update, or
+    /// `Block::Playing` while a play is not idle).
+    pub gate: Option<Block>,
+    /// A song is loaded.
+    pub song: bool,
+    /// The song is current: no load or recompile on its way.
+    pub current: bool,
+    /// A play is requested, playing or stopping.
+    pub active: bool,
+    /// The gamepad holds an input.
+    pub pad: bool,
+}
+
+/// The first reason Play cannot start, in the order of AC 2: a link or
+/// firmware block › no song › updating › playing › the gamepad's hold;
+/// `None` when it can.
+#[must_use]
+pub fn first_refusal(f: Facts) -> Option<Refused> {
+    let link = f.gate.filter(|b| *b != Block::Playing);
+    if link.is_some() {
+        Some(Refused::Blocked)
+    } else if !f.song {
+        Some(Refused::NoSong)
+    } else if !f.current {
+        Some(Refused::Updating)
+    } else if f.active || f.gate == Some(Block::Playing) {
+        Some(Refused::Busy)
+    } else if f.pad {
+        Some(Refused::Pad)
+    } else {
+        None
+    }
+}
+
+/// Play from start's `(enabled, tooltip)` for the gate's Play block and the
+/// first refusal (AC 2, D7, D8). A gamepad hold leaves it enabled with its
+/// own tooltip: the click takes the focus from the panel, which releases
+/// the hold first (the click is still refused if the hold remains).
+#[must_use]
+pub fn start_view(gate: Option<Block>, refusal: Option<Refused>) -> (bool, &'static str) {
+    match refusal {
+        None | Some(Refused::Pad) => (true, PLAY_START_TOOLTIP),
+        Some(Refused::Blocked) => match gate {
+            Some(Block::FirmwareUpdate { .. }) => (false, PLAY_OFF_FIRMWARE),
+            _ => (false, PLAY_OFF_LINKS),
+        },
+        Some(Refused::NoSong) => (false, PLAY_OFF_NO_SONG),
+        Some(Refused::Updating) => (false, PLAY_OFF_UPDATING),
+        Some(Refused::Busy) => (false, PLAY_OFF_PLAYING),
+    }
 }
