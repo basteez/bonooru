@@ -339,6 +339,16 @@ proof --id C26 --test-target play --test c46_shutdown_mid_piece_is_closed --exac
 proof --id C27 --test-target play --test c46_play_waits_for_credit_and_stop_ack --exact --file $W --old 'self.refuse_play(id, r, &port);' --new 'self.refuse_play(id, if r == Refusal::NoCredit { Refusal::Stopping } else { r }, &port);'
 ```
 
+CI fix (2026-11-30): G.44 failed on CI (Windows: the source check did not normalise CRLF; macOS: the slow-tempo piece outran the 20 s wait bound). The source read now normalises CRLF, the fake controller's report period is 60 ms with 25 ms fake ticks, the tempo change is to 80 % and the wait bound is 90 s for stuck waits only (E4-A4). G.44 proofs rerun on that code (5 of 5 as expected, same mutations as P1, P4, P6, P8b, P9):
+
+| Proof | Expected | Result | As expected | Detail |
+|---|---|---|---|---|
+| P8b-ci | red | RED | ok | failed: g44_snapshot_transitions_live_in_logic; assertion `left == right` failed: only there (at gui/tests/play_app.rs:420:5) |
+| P9-ci | red | RED | ok | failed: g44_snapshot_transitions_live_in_logic; assertion `left == right` failed (at gui/tests/play_app.rs:423:5) |
+| P1-ci | red | RED | ok | failed: g44_play_from_start_streams_the_song; assertion `left == right` failed (at gui/tests/play_app.rs:232:9) |
+| P4-ci | red | RED | ok | failed: g44_esc_stops_and_returns_to_idle; idle after Esc not reached: (at gui/tests/play_app.rs:141:13) |
+| P6-ci | red | RED | ok | failed: g44_tempo_recompiles_and_the_piece_is_immutable; assertion `left == right` failed (at gui/tests/play_app.rs:367:9) |
+
 Declared untested (E5-A3), third review: the waiting-Play half of D11 (`|| self.pending_play.is_some()`): a gamepad refusal while a Play waits turns into a STOP only in `Connected` with the STATUS flags dropped after the Play passed its own STATUS checks and before the next STATUS gives the credit (a window under 50 ms the fake controller cannot open deterministically; in `Stopping` no refusal ever becomes a STOP); the waiting Play marking the snapshot dirty only on a change (a publish-rate property with no observable result besides wake-ups). Earlier: the `play refused reason=stop` line (a Play click and a STOP in the same frame: a log line only, the Play is never sent); `Closed` → `no_port` in `Streamer::start` (the worker always opens the session with the port, so a `Closed` session with a port is unreachable); the `bad_event` and `start_refused` refusals and the mid-feed `local:` end need a timeline the session refuses locally, which the pipeline never produces (it validates order, `t_us < 2^31`, states and END); the STOP retry on a full worker queue (see AC 8 amendment).
 
 Gates: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace` (853 passed, 0 failed) on macOS.
@@ -392,4 +402,5 @@ Gates: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targe
 - 2026-11-30: Story 6.1 implemented (streamer, Play from start, STOP/NAK/tempo paths, C.46, G.43, G.44, H.44 row); status review.
 - 2026-11-30: Code review fixes (D2, D8, D11, D12, AC 8 amended; see Completion Notes).
 - 2026-11-30: Second review fixes (D14 added; D8, D11, AC 6 amended).
+- 2026-11-30: CI fix for G.44 (CRLF-safe source check, faster fake ticks, 90 s stuck-wait bound).
 - 2026-11-30: Third review (fix commit only): 0 high, 2 medium, 5 low; fixed the shutdown STOP log and flush (D14 amended), the shutdown batch end order, the `Stopping` flush, two comments; red proofs C25–C27 added; the rest declared (E5-A3).

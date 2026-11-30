@@ -5,7 +5,7 @@
 //! `play` lines of the app and the worker in one log, Esc mid-piece back to
 //! idle, a semantic NAK, the tempo recompile, the gamepad gate and the
 //! preview while playing, and the E4-A5 source rule. Waits are bounded
-//! polls on real time (20 s); the worker's clock is fake and moved by the
+//! polls on real time (a 90 s bound for stuck waits); the worker's clock is fake and moved by the
 //! test. Never the real backend, device or log (G.13).
 
 #![allow(
@@ -42,10 +42,12 @@ use ocb_sim::{ControllerConfig, FakeController};
 
 const CU: &str = "/dev/cu.usbmodem2101";
 const SERIAL: &str = "53032847189C2E9C";
-const LIMIT: Duration = Duration::from_secs(20);
+/// A bound for stuck waits only (E4-A4: never a timing check).
+const LIMIT: Duration = Duration::from_secs(90);
 /// Fake µs per frame while a piece plays: under the fake controller's
-/// report period, so no event is ever overdue by more than one (LATE).
-const TICK_US: u64 = 10_000;
+/// report period (60 ms here), so no event is ever overdue by more than
+/// one (LATE).
+const TICK_US: u64 = 25_000;
 
 struct Rig {
     h: Harness<'static, App>,
@@ -61,7 +63,7 @@ fn rig() -> Rig {
     let clock = FakeClock::at(0);
     let backend = FakeBackend::new(clock.clone()).with(
         FakePort::bridge(CU, SERIAL, Some("Bonooru Bridge")).controller(ControllerConfig {
-            report_period_us: 30_000,
+            report_period_us: 60_000,
             ..ControllerConfig::default()
         }),
     );
@@ -339,12 +341,12 @@ fn g44_tempo_recompiles_and_the_piece_is_immutable() {
     let tempo = r.h.state().song().unwrap().settings.tempo_pct;
     r.h.state_mut().apply_edit(SongEdit::Tempo {
         from: tempo,
-        to: tempo / 2,
+        to: tempo * 4 / 5,
     });
     r.pump("the recompile", 1_000, |r| {
         r.h.state()
             .song()
-            .is_some_and(|s| s.settings.tempo_pct == tempo / 2)
+            .is_some_and(|s| s.settings.tempo_pct == tempo * 4 / 5)
             && !r.h.state().loading()
     });
     r.h.step();
@@ -357,7 +359,7 @@ fn g44_tempo_recompiles_and_the_piece_is_immutable() {
     });
     // An edit during the play: the song recompiles, the piece does not.
     r.h.state_mut().apply_edit(SongEdit::Tempo {
-        from: tempo / 2,
+        from: tempo * 4 / 5,
         to: tempo,
     });
     r.until_idle("the end of the slow song");
@@ -401,10 +403,12 @@ fn g44_preview_stops_on_play() {
 /// calls, and only `play_drain` calls `Playback::observe`.
 #[test]
 fn g44_snapshot_transitions_live_in_logic() {
+    // CRLF on a Windows checkout: normalised.
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app.rs"),
     )
-    .unwrap();
+    .unwrap()
+    .replace("\r\n", "\n");
     let code = common::code_only(&src);
     let logic = code.find("fn logic(").expect("fn logic");
     let ui = code.find("fn ui(").expect("fn ui");
