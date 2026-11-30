@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Self-test of tools/red-proof.sh (E5-A1) on a throwaway crate in a
 # temporary git repository: a real red proof, a proof that stays green, a
-# compile error, no matching test, a non-assertion panic (refused, then
-# accepted), an "-old" row with --swap, a pattern that matches twice or not
-# at all, a baseline that is not green, the restore (same bytes, fresh
-# mtime, the next run is green) and the lock.
+# compile error, no matching test, a mistyped filter next to a good one, a
+# non-assertion panic (unwrap, expect(); refused, then accepted), a
+# #[should_panic] test, an "-old" row with --swap, a pattern that matches
+# twice or not at all, a bad path, a spec file, the restore (same bytes,
+# fresh mtime, the next run is green), a hung test (--timeout), TERM during
+# a run, and the lock. The timeout and TERM checks are skipped on Windows
+# (Git Bash cannot kill a native process group).
+# The script runs under the same bash as this self-test ("$BASH"), so
+# `/bin/bash tools/red-proof-selftest.sh` checks macOS bash 3.2.
 #
 # Usage: tools/red-proof-selftest.sh
 # Exit:  0 every check passed, 1 otherwise. Needs cargo, git, perl.
 set -u
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+toolchain="$here/../app/rust-toolchain.toml"
 rp="$here/red-proof.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/red-proof-selftest.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -24,6 +30,8 @@ git init -q .
 git config user.email selftest@example.invalid
 git config user.name selftest
 git config core.autocrlf false
+# The pinned toolchain of app/, whose panic message format the script reads.
+[ -f "$toolchain" ] && cp "$toolchain" rust-toolchain.toml
 
 cat >Cargo.toml <<'EOF'
 [package]
@@ -47,6 +55,17 @@ pub fn lookup(i: usize) -> Option<u32> {
     [10, 20, 30].get(i).copied()
 }
 
+pub fn checked_div(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        panic!("division by zero");
+    }
+    a / b
+}
+
+pub fn nap_ms() -> u64 {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -68,6 +87,24 @@ mod tests {
     fn lookup_second() {
         assert_eq!(super::lookup(1).unwrap(), 20);
     }
+
+    #[test]
+    fn lookup_third() {
+        let v = super::lookup(2).expect("third entry");
+        assert!(v > 0, "positive");
+    }
+
+    #[test]
+    #[should_panic(expected = "division by zero")]
+    fn div_by_zero_panics() {
+        super::checked_div(1, 0);
+    }
+
+    #[test]
+    fn naps() {
+        std::thread::sleep(std::time::Duration::from_millis(super::nap_ms()));
+        assert!(super::nap_ms() < 1_000_000);
+    }
 }
 EOF
 # Committed version of the integration test: weak (misses the mutation).
@@ -78,7 +115,9 @@ fn it_half() {
 }
 EOF
 printf 'target\n' >.gitignore
-git add -A && git commit -q -m init
+git add -A
+git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --no-verify -q -m init ||
+    { echo "selftest: cannot commit the fixture" >&2; exit 1; }
 # Working-tree version: strong.
 cat >tests/it.rs <<'EOF'
 #[test]
@@ -94,7 +133,7 @@ check() {
     local name="$1" want="$2" pattern="$3"
     shift 4
     local out rc
-    out=$("$rp" --repo "$repo" --cargo-dir . --log "$work/log" "$@" 2>&1)
+    out=$("$BASH" "$rp" --repo "$repo" --cargo-dir . --log "$work/log" "$@" 2>&1)
     rc=$?
     if [ "$rc" -eq "$want" ] && printf '%s\n' "$out" | grep -q -- "$pattern"; then
         echo "ok   $name"
@@ -133,6 +172,12 @@ check "no matching test without baseline" 1 '^\[N2\] NOTESTS (expected red) NO' 
     --no-baseline --id N2 --test no_such_test --file src/lib.rs --old 'x / 2' --new 'x / 3'
 check "an unwrap panic is not red" 1 '^\[P1\] PANIC (expected red) NO' -- \
     --id P1 --test lookup_second --file src/lib.rs --old '[10, 20, 30]' --new '[10]'
+check "an expect() panic is not red" 1 '^\[P3\] PANIC (expected red) NO.*third entry' -- \
+    --id P3 --test lookup_third --file src/lib.rs --old '[10, 20, 30]' --new '[10, 20]'
+check "should_panic test that no longer panics is red" 0 '^\[SP\] RED (expected red) ok - failed: tests::div_by_zero_panics;' -- \
+    --id SP --test div_by_zero_panics --file src/lib.rs --old 'if b == 0 {' --new 'if b == 99 {'
+check "a mistyped filter next to a good one" 1 '^\[T1\] ERROR (expected red) NO - baseline is NOTESTS.*--test saturatez matched no test' -- \
+    --id T1 --test saturates --test saturatez --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)'
 check "--accept-panic" 0 '^\[P2\] PANIC (expected red) ok.*panic accepted' -- \
     --id P2 --accept-panic --test lookup_second --file src/lib.rs --old '[10, 20, 30]' --new '[10]'
 check "pattern not found" 1 '^\[E1\] ERROR (expected red) NO - --old text not found' -- \
@@ -167,7 +212,52 @@ mkdir "$git_dir/red-proof.lock"
 check "lock refuses a second run" 2 'another red-proof run holds' -- \
     --id L1 --test adds --file src/lib.rs --old 'x / 2' --new 'x / 3'
 rmdir "$git_dir/red-proof.lock"
-check "usage error" 2 'unknown proof option' -- --id U1 --bogus x --test adds
+check "usage error" 2 'unknown option: --bogus' -- --id U1 --bogus x --test adds
+cat >"$work/bad-spec.sh" <<'EOF'
+proof --id G1 --test saturates --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)'
+proof --id G2 --tset adds --file src/lib.rs --old 'x / 2' --new 'x / 3'
+EOF
+check "a bad proof in a spec is an ERROR row, the rest runs" 1 '| G2 | red | ERROR | NO | unknown proof option: --tset' -- \
+    --spec "$work/bad-spec.sh"
+
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*)
+        echo "skip timeout and TERM checks on Windows"
+        ;;
+    *)
+        start=$(date +%s)
+        check "a hung test is TIMEOUT, not red" 1 '^\[H1\] TIMEOUT (expected red) NO' -- \
+            --timeout 5 --id H1 --test naps --file src/lib.rs --old $'u64 {\n    0\n}' --new $'u64 {\n    600_000\n}'
+        if [ $(($(date +%s) - start)) -lt 60 ] && [ "$lib_before" = "$(cat src/lib.rs; printf x)" ]; then
+            echo "ok   timeout: killed in time, file restored"
+        else
+            echo "FAIL timeout: too slow or file not restored"
+            fails=$((fails + 1))
+        fi
+
+        "$BASH" "$rp" --repo "$repo" --cargo-dir . --log "$work/log" --id K1 --test naps \
+            --file src/lib.rs --old $'u64 {\n    0\n}' --new $'u64 {\n    600_000\n}' >"$work/k1.out" 2>&1 &
+        k1=$!
+        n=0
+        until grep -q '600_000' src/lib.rs 2>/dev/null || [ "$n" -ge 120 ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+        sleep 3
+        start=$(date +%s)
+        kill -TERM "$k1"
+        wait "$k1"
+        k1_rc=$?
+        if [ "$k1_rc" -eq 143 ] && [ $(($(date +%s) - start)) -lt 20 ] &&
+            [ "$lib_before" = "$(cat src/lib.rs; printf x)" ] && [ ! -d "$(git rev-parse --absolute-git-dir)/red-proof.lock" ]; then
+            echo "ok   TERM during a run: stopped at once, file restored, lock removed"
+        else
+            echo "FAIL TERM during a run (exit $k1_rc)"
+            sed 's/^/     /' "$work/k1.out"
+            fails=$((fails + 1))
+        fi
+        ;;
+esac
 
 if [ -n "$(git status --porcelain -- src)" ] || [ -d "$git_dir/red-proof.lock" ]; then
     echo "FAIL tree: src changed or lock left behind"

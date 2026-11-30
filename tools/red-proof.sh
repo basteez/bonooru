@@ -8,21 +8,27 @@
 #     (a pattern copied from unformatted source matches nothing and is an
 #     error, not a silent no-op);
 #   - the named tests must be green before the mutation (baseline), so a red
-#     result means something;
-#   - only a test failure counts as red. A compile error, no matching test,
-#     a crashed test binary, or a panic that is not an assertion (unwrap on
-#     None, index out of bounds, overflow, unreachable!, todo!) does not
-#     (5.12). A panic can be accepted on purpose with --accept-panic;
+#     result means something; every --test filter must match a test;
+#   - only an assertion failure counts as red (5.12): a panic whose source
+#     line is an assert!/assert_eq!/assert_ne! (debug_ and prop_ forms
+#     too), a proptest "Test failed:", or a #[should_panic] test that no
+#     longer panics. A compile error, no matching test, a crashed or hung
+#     test binary, a known std panic (unwrap on None/Err, index out of
+#     bounds, overflow, unreachable!, todo!) or any other panic (expect(),
+#     panic! in a helper, a panic in the code under test) is not. Such a
+#     panic can be accepted on purpose with --accept-panic;
 #   - every touched file is restored byte for byte with a fresh mtime, so
 #     cargo rebuilds it and the next run never reuses the mutated build
-#     (5.11); the restore also runs on Ctrl-C or any error;
+#     (5.11); the restore also runs on Ctrl-C, TERM, HUP or any error, and
+#     a hung test run is killed after --timeout;
 #   - every .rs file of the repo (tracked or untracked, not ignored) is
 #     checksummed before and after the run; a difference means the tree
 #     changed during the run (an edit by hand) and the run is not trusted
 #     (5.13);
 #   - "-old" rows: --swap REV:PATH puts an older version of a file (usually
-#     the test file at HEAD) in place during the run, to show that the old
-#     test missed the mutation (expect green) or also caught it.
+#     the test file at HEAD) in place during the run (baseline included),
+#     to show that the old test missed the mutation (--expect green) or
+#     also caught it (--expect red).
 # A red proof that cannot go red (a race, an unobservable order) is not
 # forced through this script: declare it with its reason and an alternative
 # (E5-A3).
@@ -51,12 +57,15 @@
 #                        expected result with the mutation (default red);
 #                        green is for "-old" rows that show a missed mutation
 #   --accept-panic       count a non-assertion panic as red for this proof
+#                        (say why in the Debug Log)
 # GLOBAL options:
 #   --cargo-dir DIR      Cargo workspace, relative to the repo root (default
 #                        app)
 #   --repo DIR           repository root (default: the git top level of the
 #                        current directory)
 #   --no-baseline        skip the green run before each mutation
+#   --timeout SECS       kill a test run after SECS seconds, result TIMEOUT
+#                        (default 900; 0 = none)
 #   --log FILE           full cargo output (default: a new file in $TMPDIR,
 #                        printed at the end)
 #   -h, --help           this text
@@ -66,16 +75,18 @@
 #     --file app/core/src/timing.rs --old 'if min_press_ms == 0 {' \
 #     --new 'if false {'
 #   tools/red-proof.sh --id R1-old --swap HEAD:app/core/tests/timing.rs \
-#     --expect any ...same mutation...
+#     --expect green ...same mutation...
 #
 # The tree may be dirty (red proofs run before the story is committed); the
 # script only touches the files named by --file and --swap, and restores
-# them. Only one run per repository at a time (a lock in the git directory).
+# them. cargo runs with --locked. Paths must be regular files inside the
+# repo (not under .git, not symlinks). Only one run per repository at a time (a lock in the git directory).
 #
 # Output: one line per proof, then a Markdown table for the story's Debug
 # Log. Results: RED, GREEN, PANIC (failed at a non-assertion panic), COMPILE
-# (build error), NOTESTS (no test matched), CRASH (test binary died), ERROR
-# (bad spec, baseline not green, ...).
+# (build error), NOTESTS (a filter matched no test), CRASH (test binary
+# died), TIMEOUT, ERROR (bad proof options, pattern not found, baseline not
+# green, ...). A bad proof in a spec file is an ERROR row; the others run.
 # Exit: 0 every proof gave its expected result; 1 at least one did not;
 #       2 usage or setup error; 3 the tree did not come back as it was
 #       (restore failed or a .rs file changed during the run).
@@ -99,12 +110,14 @@ die() {
 repo=""
 cargo_dir="app"
 baseline=1
+timeout_s=900
 log_file=""
 spec=""
 proof_args=()
 
 tmp=""
 lock_dir=""
+child_pid=""
 keep_tmp=0
 integrity_failed=0
 # Files currently replaced; parallel arrays (bash 3.2 has no maps).
@@ -126,12 +139,18 @@ restore_all() {
         backup="${r_backup[$i]}"
         written="${r_written[$i]}"
         if [ -n "$written" ] && [ -f "$written" ] && ! cmp -s "$written" "$repo/$path"; then
-            # Someone edited the file during the run: keep their version.
+            # Someone edited the file during the run: save their version
+            # before the original goes back; if that fails, leave the file.
             local saved="$tmp/edited-during-run.$i"
-            cp "$repo/$path" "$saved" 2>/dev/null
             keep_tmp=1
             integrity_failed=1
-            echo "red-proof: $path was edited during the run; that version is saved as $saved" >&2
+            if cp "$repo/$path" "$saved"; then
+                echo "red-proof: $path was edited during the run; that version is saved as $saved" >&2
+            else
+                echo "red-proof: $path was edited during the run and could not be saved; left as it is, the original is in $backup" >&2
+                i=$((i + 1))
+                continue
+            fi
         fi
         if cat "$backup" >"$repo/$path" && touch "$repo/$path" && cmp -s "$backup" "$repo/$path"; then
             :
@@ -149,6 +168,13 @@ restore_all() {
 
 on_exit() {
     local rc=$?
+    trap '' INT TERM HUP
+    if [ -n "$child_pid" ]; then
+        # The test run is still going (Ctrl-C, TERM): stop it first.
+        kill -TERM "$child_pid" 2>/dev/null
+        wait "$child_pid" 2>/dev/null
+        child_pid=""
+    fi
     restore_all
     [ -n "$lock_dir" ] && rmdir "$lock_dir" 2>/dev/null
     if [ -n "$tmp" ]; then
@@ -158,9 +184,8 @@ on_exit() {
             rm -rf "$tmp"
         fi
     fi
-    if [ "$integrity_failed" -eq 1 ] && [ "$rc" -ne 2 ] && [ "$rc" -lt 128 ]; then
-        rc=3
-    fi
+    # A tree that did not come back wins over every other exit code.
+    [ "$integrity_failed" -eq 1 ] && rc=3
     exit "$rc"
 }
 
@@ -194,6 +219,7 @@ note_written() {
 # exists on disk; one "hash  path" line each, sorted by path.
 checksum_tree() {
     (
+        set -o pipefail
         cd "$repo" || exit 1
         git ls-files -z -co --exclude-standard -- '*.rs' |
             while IFS= read -r -d '' f; do
@@ -207,74 +233,178 @@ checksum_tree() {
 # ----------------------------------------------------------------- cargo --
 
 # run_tests LABEL: runs the current proof's tests; sets res_status,
-# res_failed (failed test names) and res_msg (panic messages).
+# res_failed (failed test names) and res_msg (the first relevant message).
+# Called before the restore, so panic locations point at the files as run.
 run_tests() {
     local label="$1" out="$tmp/out"
-    local cmd=(cargo test --color never --no-fail-fast)
+    local cmd=(cargo test --locked --color never --no-fail-fast)
     [ -n "$p_package" ] && cmd+=(-p "$p_package")
     [ -n "$p_target" ] && cmd+=(--test "$p_target")
     [ "$p_lib" -eq 1 ] && cmd+=(--lib)
-    cmd+=(--)
+    cmd+=(-- --format pretty)
     [ "$p_exact" -eq 1 ] && cmd+=(--exact)
     cmd+=("${p_tests[@]}")
 
-    {
-        echo "===== [$p_id] $label: (cd $cargo_dir && ${cmd[*]})"
-    } >>"$log_file"
-    (cd "$repo/$cargo_dir" && "${cmd[@]}") >"$out" 2>&1
+    echo "===== [$p_id] $label: (cd $cargo_dir && ${cmd[*]})" >>"$log_file"
+    # In the background with `wait`, so a signal reaches the trap at once;
+    # the perl wrapper puts the run in its own process group, kills the whole
+    # group on timeout or TERM, and exits 124 on timeout (macOS has no
+    # `timeout`).
+    (
+        cd "$repo/$cargo_dir" || exit 2
+        exec perl -e '
+            my $t = shift;
+            my $pid = fork();
+            exit 2 unless defined $pid;
+            if ($pid == 0) {
+                setpgrp(0, 0);
+                $SIG{INT} = $SIG{TERM} = "DEFAULT";
+                exec(@ARGV) or exit 127;
+            }
+            my $stop = sub { kill("KILL", -$pid); kill("KILL", $pid); waitpid($pid, 0); exit($_[0]); };
+            $SIG{TERM} = sub { $stop->(143) };
+            $SIG{INT} = sub { $stop->(130) };
+            $SIG{ALRM} = sub { $stop->(124) };
+            alarm($t) if $t > 0;
+            waitpid($pid, 0);
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+        ' "$timeout_s" "${cmd[@]}"
+    ) >"$out" 2>&1 &
+    child_pid=$!
+    wait "$child_pid"
     local rc=$?
+    child_pid=""
     cat "$out" >>"$log_file"
     echo "===== exit $rc" >>"$log_file"
 
-    res_failed=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$out" | tr '\n' ' ' | sed 's/ $//')
-    # The message is the line after "panicked at ...:" (Rust 1.73+ format).
-    res_msg=$(awk '/panicked at /{getline m; print m}' "$out" | LC_ALL=C sort -u)
-    local passed failed ran
+    # Test names as run; " - should panic" is libtest's suffix, not the name.
+    sed -n -E 's/^test (.*) \.\.\. (ok|FAILED|ignored.*)$/\1/p' "$out" | sed 's/ - should panic$//' >"$tmp/names"
+    res_failed=$(sed -n -E 's/^test (.*) \.\.\. FAILED$/\1/p' "$out" | sed 's/ - should panic$//' | tr '\n' ' ' | sed 's/ $//')
+    res_msg=""
+    local passed failed ran running results
     passed=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed; \([0-9][0-9]*\) failed;.*/\1/p' "$out" |
         awk '{s+=$1} END {print s+0}')
     failed=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed; \([0-9][0-9]*\) failed;.*/\2/p' "$out" |
         awk '{s+=$1} END {print s+0}')
     ran=$((passed + failed))
+    running=$(grep -c -E '^running [0-9]+ tests?$' "$out")
+    results=$(grep -c '^test result: ' "$out")
 
-    if grep -q 'could not compile\|^error\[E[0-9]*\]' "$out"; then
+    # Every --test filter must match at least one test: a typo next to a
+    # good filter must not pass unnoticed.
+    local f unmatched=""
+    for f in "${p_tests[@]}"; do
+        if [ "$p_exact" -eq 1 ]; then
+            grep -q -x -F -e "$f" "$tmp/names" || unmatched="$f"
+        else
+            grep -q -F -e "$f" "$tmp/names" || unmatched="$f"
+        fi
+        [ -n "$unmatched" ] && break
+    done
+
+    if [ "$rc" -eq 124 ]; then
+        res_status=TIMEOUT
+        res_msg="no result after ${timeout_s} s (--timeout)"
+    elif grep -q -e '^error: could not compile' -e '^error\[E[0-9]*\]' "$out"; then
         res_status=COMPILE
-    elif grep -q "process didn't exit successfully" "$out" && ! grep -q '^test result: FAILED' "$out"; then
-        res_status=CRASH
-    elif ! grep -q '^running [0-9][0-9]* tests\{0,1\}$' "$out"; then
+        res_msg=$(grep -m 1 -e '^error\[E[0-9]*\]' -e '^error: could not compile' "$out")
+    elif [ "$running" -eq 0 ]; then
         res_status=ERROR
-        res_msg=$(grep '^error' "$out" | head -3)
+        res_msg=$(grep -m 1 '^error' "$out")
+    elif [ "$results" -lt "$running" ]; then
+        # A test binary started and never printed its result: it died.
+        res_status=CRASH
+        res_msg=$(grep -m 1 "process didn't exit successfully" "$out")
     elif [ "$ran" -eq 0 ]; then
         res_status=NOTESTS
+    elif [ -n "$unmatched" ]; then
+        res_status=NOTESTS
+        res_msg="--test $unmatched matched no test"
     elif [ "$failed" -eq 0 ] && [ "$rc" -eq 0 ]; then
         res_status=GREEN
     elif [ "$failed" -eq 0 ]; then
         res_status=CRASH
-    elif [ -z "$res_msg" ]; then
-        # A test that returned Err fails without a panic message.
-        res_status=PANIC
-    elif printf '%s\n' "$res_msg" | grep -v -q \
-        -e 'called `Option::unwrap()` on a `None` value' \
-        -e 'called `Result::unwrap()` on an `Err` value' \
-        -e 'called `Option::unwrap_err' \
-        -e 'called `Result::unwrap_err()` on an `Ok` value' \
-        -e 'index out of bounds' \
-        -e 'out of range for slice' \
-        -e 'byte index .* is not a char boundary' \
-        -e '^attempt to .* with overflow' \
-        -e '^attempt to divide by zero' \
-        -e '^attempt to calculate the remainder with a divisor of zero' \
-        -e 'internal error: entered unreachable code' \
-        -e '^not yet implemented' \
-        -e '^not implemented' \
-        -e 'already borrowed' \
-        -e 'already mutably borrowed'; then
-        # At least one message is not a known non-assertion panic: an
-        # assert!/assert_eq!/assert_ne! (with or without a custom message),
-        # a panic!, or an expect() message written by the test.
+    elif grep -q -e 'did not panic as expected' -e 'panic did not contain expected string' "$out"; then
+        # A #[should_panic] test whose expected panic the mutation removed.
         res_status=RED
+        res_msg="should_panic test did not panic as expected"
     else
-        res_status=PANIC
+        classify_panics "$out"
     fi
+}
+
+# classify_panics OUT: RED when at least one panic is an assertion, i.e. its
+# message is not a known std panic (unwrap on None/Err, index out of
+# bounds, overflow, unreachable!, todo!, ...) and the source line it points
+# at is an assert!/assert_eq!/assert_ne!/debug_assert*/prop_assert* call, or
+# it is proptest's "Test failed:" report. Anything else (an unwrap or
+# expect() in the test, a panic! in a helper, a panic in the code under
+# test) is PANIC. Message format of Rust 1.73+: the line after
+# "thread '...' panicked at <file>:<line>:<col>:".
+classify_panics() {
+    local out="$1" loc msg file rest ln src text
+    res_status=PANIC
+    awk '/panicked at /{ loc = $0; sub(/.*panicked at /, "", loc); sub(/:$/, "", loc); m = ""; getline m; print loc "\t" m }' "$out" >"$tmp/panics"
+    if [ ! -s "$tmp/panics" ]; then
+        res_msg="failed without a panic (a test returning Err?)"
+        return
+    fi
+    while IFS="$(printf '\t')" read -r loc msg; do
+        [ -n "$res_msg" ] || res_msg="$msg (at $loc)"
+        if printf '%s\n' "$msg" | grep -q \
+            -e 'called `Option::unwrap()` on a `None` value' \
+            -e 'called `Option::unwrap_err' \
+            -e 'called `Result::unwrap()` on an `Err` value' \
+            -e 'called `Result::unwrap_err()` on an `Ok` value' \
+            -e 'index out of bounds' \
+            -e 'out of range for slice' \
+            -e 'slice index starts at' \
+            -e 'range start index' \
+            -e 'range end index' \
+            -e 'byte index .* is not a char boundary' \
+            -e 'removal index (is' \
+            -e 'insertion index (is' \
+            -e 'swap_remove index (is' \
+            -e 'capacity overflow' \
+            -e 'overflow when .* durations' \
+            -e '^attempt to .* with overflow' \
+            -e '^attempt to divide by zero' \
+            -e '^attempt to calculate the remainder with a divisor of zero' \
+            -e 'internal error: entered unreachable code' \
+            -e '^not yet implemented' \
+            -e '^not implemented' \
+            -e 'already borrowed' \
+            -e 'already mutably borrowed'; then
+            continue
+        fi
+        if printf '%s\n' "$msg" | grep -q '^Test failed: '; then
+            res_status=RED
+            res_msg="$msg (at $loc)"
+            return
+        fi
+        file="${loc%:*:*}"
+        rest="${loc#"$file":}"
+        ln="${rest%%:*}"
+        case "$ln" in '' | *[!0-9]*) continue ;; esac
+        src=""
+        case "$file" in
+            /*) src="$file" ;;
+            *)
+                if [ -f "$repo/$cargo_dir/$file" ]; then
+                    src="$repo/$cargo_dir/$file"
+                elif [ -f "$repo/$file" ]; then
+                    src="$repo/$file"
+                fi
+                ;;
+        esac
+        [ -n "$src" ] && [ -f "$src" ] || continue
+        text=$(sed -n "${ln}p" "$src")
+        if printf '%s\n' "$text" | grep -q -E '(^|[^A-Za-z0-9_])(debug_)?(prop_)?assert(_eq|_ne)?!'; then
+            res_status=RED
+            res_msg="$msg (at $loc)"
+            return
+        fi
+    done <"$tmp/panics"
 }
 
 # ---------------------------------------------------------------- proofs --
@@ -294,43 +424,49 @@ run_proof() {
     p_expect=red
     p_accept_panic=0
     local m_file=() m_old=() m_new=() m_has_old=() m_has_new=() swaps=()
-    local n=-1
+    local n=-1 err=""
 
-    while [ "$#" -gt 0 ]; do
+    while [ "$#" -gt 0 ] && [ -z "$err" ]; do
         case "$1" in
-            --id) [ "$#" -ge 2 ] || die "--id needs a value"; p_id="$2"; shift 2 ;;
-            --file)
-                [ "$#" -ge 2 ] || die "--file needs a value"
-                n=$((n + 1)); m_file[$n]="$2"; m_old[$n]=""; m_new[$n]=""
-                m_has_old[$n]=0; m_has_new[$n]=0; shift 2 ;;
-            --old)
-                [ "$#" -ge 2 ] || die "--old needs a value"
-                [ "$n" -ge 0 ] || die "--old before any --file"
-                m_old[$n]="$2"; m_has_old[$n]=1; shift 2 ;;
-            --new)
-                [ "$#" -ge 2 ] || die "--new needs a value"
-                [ "$n" -ge 0 ] || die "--new before any --file"
-                m_new[$n]="$2"; m_has_new[$n]=1; shift 2 ;;
-            --swap) [ "$#" -ge 2 ] || die "--swap needs a value"; swaps+=("$2"); shift 2 ;;
-            --test) [ "$#" -ge 2 ] || die "--test needs a value"; p_tests+=("$2"); shift 2 ;;
+            --id | --file | --old | --new | --swap | --test | -p | --package | --test-target | --expect)
+                if [ "$#" -lt 2 ]; then
+                    err="$1 needs a value"
+                    break
+                fi
+                case "$1" in
+                    --id) p_id="$2" ;;
+                    --file)
+                        n=$((n + 1)); m_file[n]="$2"; m_old[n]=""; m_new[n]=""
+                        m_has_old[n]=0; m_has_new[n]=0 ;;
+                    --old | --new)
+                        if [ "$n" -lt 0 ]; then
+                            err="$1 before any --file"
+                        elif [ "$1" = --old ]; then
+                            m_old[n]="$2"; m_has_old[n]=1
+                        else
+                            m_new[n]="$2"; m_has_new[n]=1
+                        fi ;;
+                    --swap) swaps+=("$2") ;;
+                    --test) p_tests+=("$2") ;;
+                    -p | --package) p_package="$2" ;;
+                    --test-target) p_target="$2" ;;
+                    --expect) p_expect="$2" ;;
+                esac
+                shift 2 ;;
             --exact) p_exact=1; shift ;;
-            -p | --package) [ "$#" -ge 2 ] || die "$1 needs a value"; p_package="$2"; shift 2 ;;
-            --test-target) [ "$#" -ge 2 ] || die "--test-target needs a value"; p_target="$2"; shift 2 ;;
             --lib) p_lib=1; shift ;;
-            --expect) [ "$#" -ge 2 ] || die "--expect needs a value"; p_expect="$2"; shift 2 ;;
             --accept-panic) p_accept_panic=1; shift ;;
-            *) die "unknown proof option: $1 (see --help)" ;;
+            *) err="unknown proof option: $1 (see --help)" ;;
         esac
     done
 
     total=$((total + 1))
     [ -n "$p_id" ] || p_id="#$total"
 
-    local err=""
-    case "$p_expect" in red | green | any) ;; *) err="--expect must be red, green or any" ;; esac
-    [ "${#p_tests[@]}" -gt 0 ] || err="no --test given"
-    [ "$n" -ge 0 ] || [ "${#swaps[@]}" -gt 0 ] || err="nothing to change (no --file or --swap)"
-    [ -n "$p_target" ] && [ "$p_lib" -eq 1 ] && err="--test-target and --lib exclude each other"
+    [ -n "$err" ] || case "$p_expect" in red | green | any) ;; *) err="--expect must be red, green or any" ;; esac
+    [ -n "$err" ] || [ "${#p_tests[@]}" -gt 0 ] || err="no --test given"
+    [ -n "$err" ] || [ "$n" -ge 0 ] || [ "${#swaps[@]}" -gt 0 ] || err="nothing to change (no --file or --swap)"
+    [ -z "$err" ] && [ -n "$p_target" ] && [ "$p_lib" -eq 1 ] && err="--test-target and --lib exclude each other"
     local i=0 path
     while [ -z "$err" ] && [ "$i" -le "$n" ]; do
         path="${m_file[$i]}"
@@ -369,26 +505,29 @@ run_proof() {
         return
     fi
 
-    if [ "$baseline" -eq 1 ]; then
-        run_tests baseline
-        if [ "$res_status" != GREEN ]; then
-            report "$p_expect" ERROR "baseline is $res_status, not GREEN, before the mutation${res_failed:+ (failed: $res_failed)}"
-            return
-        fi
-    fi
-
-    # Apply: swaps first, then the mutations in order.
+    # Swaps first ("-old" rows), so the baseline runs the swapped test
+    # against the unmutated code; then the mutations in order.
     for s in ${swaps[@]+"${swaps[@]}"}; do
         rev="${s%%:*}"
         spath="${s#*:}"
         backup_file "$spath" || { restore_all; report "$p_expect" ERROR "cannot back up $spath"; return; }
-        if ! git -C "$repo" show "$rev:$spath" >"$tmp/swap" || ! cat "$tmp/swap" >"$repo/$spath"; then
+        if ! git -C "$repo" cat-file --filters "$rev:$spath" >"$tmp/swap" || ! cat "$tmp/swap" >"$repo/$spath"; then
             restore_all
             report "$p_expect" ERROR "cannot swap in $rev:$spath"
             return
         fi
         note_written "$b_idx"
     done
+
+    if [ "$baseline" -eq 1 ]; then
+        run_tests baseline
+        if [ "$res_status" != GREEN ]; then
+            restore_all
+            report "$p_expect" ERROR "baseline is $res_status, not GREEN, before the mutation${res_failed:+ (failed: $res_failed)}${res_msg:+ - $res_msg}"
+            return
+        fi
+    fi
+
     i=0
     local prc
     while [ "$i" -le "$n" ]; do
@@ -413,7 +552,7 @@ run_proof() {
         if [ "$prc" -ne 0 ]; then
             restore_all
             case "$prc" in
-                3) err="--old text not found in $path (copy it from the formatted source)" ;;
+                3) err="--old text not found in $path (copy it from the formatted source; line endings must match)" ;;
                 4) err="--old text occurs more than once in $path (add context)" ;;
                 *) err="cannot mutate $path (perl exit $prc)" ;;
             esac
@@ -430,19 +569,23 @@ run_proof() {
     local result="$res_status" detail=""
     [ -n "$res_failed" ] && detail="failed: $res_failed"
     if [ -n "$res_msg" ] && [ "$result" != GREEN ]; then
-        local first
-        first=$(printf '%s\n' "$res_msg" | head -1 | cut -c 1-160)
-        detail="${detail:+$detail; }${first}"
+        detail="${detail:+$detail; }$(printf '%s\n' "$res_msg" | head -1 | cut -c 1-200)"
     fi
     [ "$result" = PANIC ] && [ "$p_accept_panic" -eq 1 ] && detail="${detail:+$detail; }panic accepted"
     report "$p_expect" "$result" "$detail"
 }
 
+# A regular file (not a symlink) inside the repo, outside .git.
 check_path() {
+    local dir
     case "$1" in
         /* | ../* | */../* | *..) return 1 ;;
+        .git/* | */.git/*) return 1 ;;
     esac
-    [ -f "$repo/$1" ] && [ ! -L "$repo/$1" ]
+    [ -f "$repo/$1" ] && [ ! -L "$repo/$1" ] || return 1
+    dir=$(cd "$repo/$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+    case "$dir/" in "$repo"/*) return 0 ;; esac
+    return 1
 }
 
 # report EXPECTED RESULT DETAIL (uses p_id, p_accept_panic)
@@ -454,7 +597,7 @@ report() {
     esac
     [ "$verdict" = ok ] && as_expected=$((as_expected + 1))
     printf '[%s] %s (expected %s) %s%s\n' "$p_id" "$result" "$expect" "$verdict" "${detail:+ - $detail}"
-    add_row "$p_id" "$expect" "$result" "$verdict" "$(printf '%s' "$detail" | sed 's/|/\\|/g')"
+    add_row "$(printf '%s' "$p_id" | sed 's/|/\\|/g')" "$expect" "$result" "$verdict" "$(printf '%s' "$detail" | sed 's/|/\\|/g')"
 }
 
 proof() {
@@ -469,17 +612,17 @@ while [ "$#" -gt 0 ]; do
         --cargo-dir) [ "$#" -ge 2 ] || die "--cargo-dir needs a value"; cargo_dir="$2"; shift 2 ;;
         --repo) [ "$#" -ge 2 ] || die "--repo needs a value"; repo="$2"; shift 2 ;;
         --no-baseline) baseline=0; shift ;;
+        --timeout)
+            [ "$#" -ge 2 ] || die "--timeout needs a value"
+            case "$2" in '' | *[!0-9]*) die "--timeout takes whole seconds" ;; esac
+            timeout_s="$2"; shift 2 ;;
         --log) [ "$#" -ge 2 ] || die "--log needs a value"; log_file="$2"; shift 2 ;;
         --spec) [ "$#" -ge 2 ] || die "--spec needs a value"; spec="$2"; shift 2 ;;
-        *)
-            # Proof options; values are taken as they are.
-            case "$1" in
-                --exact | --lib | --accept-panic) proof_args+=("$1"); shift ;;
-                *)
-                    [ "$#" -ge 2 ] || die "$1 needs a value (or unknown option; see --help)"
-                    proof_args+=("$1" "$2"); shift 2 ;;
-            esac
-            ;;
+        --exact | --lib | --accept-panic) proof_args+=("$1"); shift ;;
+        --id | --file | --old | --new | --swap | --test | -p | --package | --test-target | --expect)
+            [ "$#" -ge 2 ] || die "$1 needs a value"
+            proof_args+=("$1" "$2"); shift 2 ;;
+        *) die "unknown option: $1 (see --help)" ;;
     esac
 done
 
@@ -498,9 +641,10 @@ command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || die
 if [ -z "$repo" ]; then
     repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository (or use --repo)"
 fi
-repo=$(cd "$repo" 2>/dev/null && pwd) || die "repo not found: $repo"
+repo=$(cd "$repo" 2>/dev/null && pwd -P) || die "repo not found: $repo"
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || die "$repo is not a git repository"
-[ -d "$repo/$cargo_dir" ] || die "cargo dir not found: $repo/$cargo_dir"
+cargo_real=$(cd "$repo/$cargo_dir" 2>/dev/null && pwd -P) || die "cargo dir not found: $repo/$cargo_dir"
+case "$cargo_real/" in "$repo"/*) ;; *) die "cargo dir is outside the repo: $cargo_dir" ;; esac
 
 git_dir=$(git -C "$repo" rev-parse --absolute-git-dir) || die "cannot find the git directory"
 if ! mkdir "$git_dir/red-proof.lock" 2>/dev/null; then
@@ -510,6 +654,7 @@ lock_dir="$git_dir/red-proof.lock"
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 tmp_root="${TMPDIR:-/tmp}"
 tmp_root="${tmp_root%/}"
@@ -520,6 +665,9 @@ fi
 : >"$log_file" || die "cannot write the log $log_file"
 
 checksum_tree >"$tmp/before.sum" || die "checksum before the run failed"
+[ -s "$tmp/before.sum" ] || die "no .rs file found to checksum in $repo"
+# The spec is sourced into this shell: it must not move what on_exit uses.
+readonly repo cargo_dir tmp lock_dir log_file baseline timeout_s
 
 if [ -n "$spec" ]; then
     # shellcheck source=/dev/null
@@ -529,12 +677,15 @@ else
 fi
 
 restore_all
-checksum_tree >"$tmp/after.sum" || integrity_failed=1
+if ! checksum_tree >"$tmp/after.sum"; then
+    integrity_failed=1
+    echo "red-proof: checksum after the run failed" >&2
+fi
 if ! cmp -s "$tmp/before.sum" "$tmp/after.sum"; then
     integrity_failed=1
     keep_tmp=1
     echo "red-proof: .rs files changed during the run (results not trusted):" >&2
-    diff "$tmp/before.sum" "$tmp/after.sum" | sed -n 's/^[<>] [0-9a-f]*  /  /p' | LC_ALL=C sort -u >&2
+    diff "$tmp/before.sum" "$tmp/after.sum" | sed -n 's/^[<>] [0-9a-f]* [ *]/  /p' | LC_ALL=C sort -u >&2
 fi
 
 echo

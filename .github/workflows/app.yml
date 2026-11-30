@@ -8,8 +8,9 @@
 # window with the serial worker (G.7, `worker=`) and the cargo-deny licence
 # and network-crate gate (G.9), plus the red-proof script self-test
 # (E5-A1). The `probe-artifacts` job builds the dev-only `ocb-probe` bench
-# tool in release mode for Windows x64, Linux x64 and arm64 and macOS arm64 and uploads it, so the owner needs no toolchain
-# on the bench machines (Story 4.4 AC 9).
+# tool in release mode for Windows x64, Linux x64 and arm64 and macOS arm64
+# and uploads it, so the owner needs no toolchain on the bench machines
+# (Story 4.4 AC 9).
 # No path filter, like firmware.yml: the vectors are shared, so a firmware
 # change must run the app job too.
 name: app
@@ -81,8 +82,15 @@ jobs:
       # E5-A1: the red-proof script on a throwaway crate (real red, stays
       # green, compile error, no test, unwrap panic, "-old" swap, restore
       # with a fresh mtime, lock).
+      # On macOS it runs under /bin/bash (3.2), the shell the owner uses.
       - name: Red-proof script self-test (E5-A1)
-        run: bash ../tools/red-proof-selftest.sh
+        timeout-minutes: 15
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            /bin/bash ../tools/red-proof-selftest.sh
+          else
+            bash ../tools/red-proof-selftest.sh
+          fi
 
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
