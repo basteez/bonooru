@@ -17,9 +17,10 @@ use std::sync::Arc;
 use ocb_core::device::Rules;
 use ocb_core::link::{AbandonReason, Phase};
 use ocb_core::protocol::consts::{
-    BTN_A, BTN_L, BTN_R, BTN_X, BTN_Y, MSG_QUEUE_EVENT, MSG_START, PROTO_VERSION, STATE_FLAG_END,
+    BTN_A, BTN_L, BTN_R, BTN_X, BTN_Y, MSG_QUEUE_EVENT, MSG_START, MSG_STOP, PROTO_VERSION,
+    STATE_FLAG_END,
 };
-use ocb_core::protocol::{Mode, NEUTRAL, NakReason, State};
+use ocb_core::protocol::{Mode, NEUTRAL, NakReason, RxSide, State, decode_frame};
 use ocb_services::log::{Logger, MemorySink};
 use ocb_services::sim::{Device, FakeBackend, FakePort, SimRig};
 use ocb_services::stream::{PlayEnd, PlayEndReason, Refusal};
@@ -487,6 +488,33 @@ fn c46_play_waits_for_credit_and_stop_ack() {
     );
     assert!(g.r.clock.now_us() - t0 >= PLAY_WAIT_US);
 
+    // No credit for the whole wait (the controller cut off right after
+    // INFO): refused `no_credit`; a second Play while one waits: `busy`.
+    let mut g = Rig::new(vec![bridge()]);
+    let limit = g.r.clock.now_us() + 2_000_000;
+    while g
+        .r
+        .snapshot
+        .as_ref()
+        .is_none_or(|s| s.phase != Phase::Connected)
+    {
+        assert!(g.r.clock.now_us() < limit, "never connected");
+        g.r.step();
+    }
+    let now = g.r.clock.now_us();
+    g.r.backend.state().ports[0].mutes.push((now, None));
+    g.play(15, &events);
+    g.r.step();
+    g.play(16, &events);
+    assert_eq!(
+        g.until_end(16, 100_000).reason,
+        PlayEndReason::Refused(Refusal::Busy)
+    );
+    assert_eq!(
+        g.until_end(15, 2_000_000).reason,
+        PlayEndReason::Refused(Refusal::NoCredit)
+    );
+
     // A STOP while it waits ends it `stopped`.
     let mut g = Rig::new(vec![bridge()]);
     g.ready();
@@ -499,16 +527,45 @@ fn c46_play_waits_for_credit_and_stop_ack() {
     assert_eq!(g.until_end(10, 100_000).reason, PlayEndReason::Stopped);
 }
 
-/// A shutdown mid-piece ends the play `closed` in the last snapshot.
+/// The STOP frames written to the bridge, with their times.
+fn stop_writes(g: &Rig) -> Vec<u64> {
+    let st = g.r.backend.state();
+    let mut out = Vec::new();
+    for (t, _, bytes) in &st.writes {
+        for enc in bytes.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+            if decode_frame(RxSide::Controller, enc).is_ok_and(|f| f.ty == MSG_STOP) {
+                out.push(*t);
+            }
+        }
+    }
+    out
+}
+
+/// A shutdown mid-piece ends the play `closed` in the last snapshot and
+/// writes a STOP before the port closes (review 2026-11-30: a PLAYING
+/// controller does not abort on the DTR edge); a Play in the shutdown's
+/// batch ends `closed` under its id.
 #[test]
 fn c46_shutdown_mid_piece_is_closed() {
     let mut g = Rig::new(vec![bridge()]);
     g.ready();
     g.play(12, &piece(100));
     g.r.run_until(g.r.clock.now_us() + 200_000);
+    assert!(stop_writes(&g).is_empty());
+    let t = g.r.clock.now_us();
     g.send(WorkerCommand::Shutdown);
     let end = g.until_end(12, 100_000);
     assert_eq!(end.reason, PlayEndReason::Closed);
+    assert!(
+        stop_writes(&g).iter().any(|&w| w >= t),
+        "no STOP before the close"
+    );
+
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(14, &piece(10));
+    g.send(WorkerCommand::Shutdown);
+    assert_eq!(g.until_end(14, 100_000).reason, PlayEndReason::Closed);
 }
 
 /// Review 2026-11-30 (D11 widened): a gamepad NEUTRAL refused `not_ready`

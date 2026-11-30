@@ -598,6 +598,16 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         }
         if disconnected || commands.contains(&WorkerCommand::Shutdown) {
             let now = self.clock.now_us();
+            // Review 2026-11-30: a PLAYING controller does not abort on the
+            // DTR edge or the app timeout (those abort DIRECT only), so a
+            // running play gets a STOP before the port closes; a Play in
+            // this batch gets its end (E5-A4).
+            self.stop_before_close();
+            for cmd in &commands {
+                if let WorkerCommand::Play { id, .. } = cmd {
+                    self.refuse_closed(*id);
+                }
+            }
             self.close(now);
             self.shutdown = true;
             self.dirty = true;
@@ -1143,7 +1153,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         // owns the report (START put the real-time state to NEUTRAL): a
         // refused gamepad state is only dropped, never a STOP (a STOP here
         // would end the piece with no end for the play).
-        let playing = self.stream.is_some();
+        let playing = self.stream.is_some() || self.pending_play.is_some();
         if state.is_neutral() && c.session.phase() == Phase::Connected && !playing {
             // `stop()` cannot fail in `Connected`.
             let _ = c.session.stop();
@@ -1173,7 +1183,6 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         lead_us: u32,
         waiting_until: Option<u64>,
     ) {
-        self.dirty = true;
         let total = events.len();
         let busy = self.stream.is_some() || self.pending_play.is_some();
         let started = match (busy, self.conn.as_mut()) {
@@ -1194,11 +1203,13 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                     ),
                 );
                 self.stream = Some(stream);
+                self.dirty = true;
             }
             Err((r @ (Refusal::Stopping | Refusal::NoCredit), port))
                 if waiting_until.is_none_or(|t| now < t) =>
             {
                 let until_us = waiting_until.unwrap_or_else(|| {
+                    self.dirty = true;
                     self.log.log(
                         "play",
                         format!("waiting id={id} reason={} port={port}", r.as_str()),
@@ -1238,6 +1249,42 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             self.last_end = Some(PlayEnd { id: p.id, reason });
             self.dirty = true;
         }
+    }
+
+    /// A STOP for the running (or waiting) play, written and flushed before
+    /// the port closes (shutdown).
+    fn stop_before_close(&mut self) {
+        if self.stream.is_none() {
+            return;
+        }
+        let Some(c) = self.conn.as_mut() else {
+            return;
+        };
+        if c.session.phase() != Phase::Connected {
+            return;
+        }
+        let _ = c.session.stop();
+        let now = self.clock.now_us();
+        while let Some(bytes) = c.session.poll_transmit(now) {
+            if c.port.queue(&bytes) {
+                self.counters.frames_written += 1;
+            }
+        }
+        let _ = c.port.flush(&self.clock);
+        self.log.log("stop", format!("sent port={}", c.name));
+    }
+
+    /// A Play of a shutdown batch: ended `closed` with its id.
+    fn refuse_closed(&mut self, id: u64) {
+        self.log.log(
+            "play",
+            format!("end id={id} reason=closed detail=- queued=0 total=0"),
+        );
+        self.last_end = Some(PlayEnd {
+            id,
+            reason: PlayEndReason::Closed,
+        });
+        self.dirty = true;
     }
 
     fn refuse_play(&mut self, id: u64, r: Refusal, port: &str) {

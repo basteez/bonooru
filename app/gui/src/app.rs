@@ -1217,6 +1217,9 @@ impl App {
             current: self.song_current(),
             active: self.playback.active(),
             pad: self.pad.is_active(),
+            // A STOP still to be resent would stop the new play (review
+            // 2026-11-30: `WorkerCommand::Stop` carries no id).
+            stop_pending: self.pad_stop_retry || self.play_stop_retry.is_some(),
         })
     }
 
@@ -2362,11 +2365,6 @@ impl eframe::App for App {
                     if out.listen_clicked {
                         self.preview_toggle(Trigger::Listen, StopReason::Listen);
                     }
-                    // Play from start (Story 6.1): not when STOP was asked
-                    // for in the same frame.
-                    if out.play_start_clicked && stop.is_none() && !out.stop_clicked {
-                        self.play_from_start();
-                    }
                     if out.note_view.play && !self.preview.active() {
                         self.preview_start(Trigger::Header);
                     }
@@ -2403,6 +2401,17 @@ impl eframe::App for App {
                     let ctx = ui.ctx().clone();
                     self.pad_input(&ctx, &out.pad, result, &gate);
                     self.last_pad_wake = self.pad_flush();
+                    // Play from start (Story 6.1), after the pad's input and
+                    // send (review 2026-11-30): a click that took the focus
+                    // from the panel has released its hold by now. Never in
+                    // a STOP frame.
+                    if out.play_start_clicked {
+                        if stop_done || out.stop_clicked {
+                            self.log.log("play", play::refused_line(Refused::Stop));
+                        } else {
+                            self.play_from_start();
+                        }
+                    }
                 }
                 // A staleness or grace boundary, or a silent worker turning
                 // stalled, changes an LED with no new snapshot: draw that

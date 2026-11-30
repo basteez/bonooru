@@ -426,3 +426,63 @@ fn g44_snapshot_transitions_live_in_logic() {
         "the STOP retry is in play_drain"
     );
 }
+
+/// D8 (review 2026-11-30): a click on Play from start while a gamepad key
+/// is held on the focused panel: the click takes the focus from the panel,
+/// the hold is released (NEUTRAL sent) and the Play is accepted in the same
+/// frame, never refused `pad`.
+#[test]
+fn g44_play_click_releases_a_gamepad_hold_first() {
+    use egui::{PointerButton, Pos2};
+    use ocb_app::ui::gamepad::{GROUP_KEYS_ACTIVE, GROUP_KEYS_OFF};
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    let region =
+        r.h.query_all_by_role(Role::Group)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l == GROUP_KEYS_OFF || l == GROUP_KEYS_ACTIVE)
+            })
+            .expect("the gamepad panel")
+            .rect();
+    let spot = Pos2::new(region.right() - 15.0, region.top() + 15.0);
+    for pressed in [true, false] {
+        r.h.event(Event::PointerButton {
+            pos: spot,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    r.h.step();
+    r.h.step();
+    r.h.event(Event::Key {
+        key: Key::L,
+        physical_key: Some(Key::L),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    r.h.step();
+    r.pump("the hold reached the controller", 1_000, |r| {
+        r.ctrl(|c| c.log().direct.iter().any(|s| s.buttons != 0))
+    });
+    assert!(r.h.state().pad().is_active());
+    r.click_play();
+    let play = r.kind("play");
+    assert!(
+        play.iter().any(|l| l.starts_with("requested id=1 ")),
+        "{play:?}"
+    );
+    assert!(!play.iter().any(|l| l.starts_with("refused ")), "{play:?}");
+    r.pump("playing", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Playing { id: 1 })
+    });
+    r.pump("START reached the controller", 1_000, |r| {
+        r.ctrl(|c| !c.log().starts.is_empty())
+    });
+    // The release went out before the START.
+    r.ctrl(|c| assert_eq!(c.log().direct.last(), Some(&NEUTRAL)));
+}

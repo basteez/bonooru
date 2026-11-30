@@ -269,12 +269,23 @@ fn g43_play_start_reasons_and_tooltips() {
         current: true,
         active: false,
         pad: false,
+        stop_pending: false,
     };
     let fw = Block::FirmwareUpdate {
         controller_proto: 2,
         app_proto: 1,
     };
-    let rows: [(Facts, Option<Refused>, bool, &str); 9] = [
+    let rows: [(Facts, Option<Refused>, bool, &str); 10] = [
+        (
+            Facts {
+                stop_pending: true,
+                pad: true,
+                ..ok
+            },
+            Some(Refused::Busy),
+            false,
+            PLAY_OFF_PLAYING,
+        ),
         (ok, None, true, PLAY_START_TOOLTIP),
         (
             Facts {

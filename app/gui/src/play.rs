@@ -111,6 +111,8 @@ pub enum Refused {
     Pad,
     /// A load or recompile is on its way.
     Updating,
+    /// STOP was asked for in the same frame as the click.
+    Stop,
 }
 
 impl Refused {
@@ -123,6 +125,7 @@ impl Refused {
             Self::Busy => "busy",
             Self::Pad => "pad",
             Self::Updating => "updating",
+            Self::Stop => "stop",
         }
     }
 }
@@ -170,10 +173,13 @@ pub struct Facts {
     pub active: bool,
     /// The gamepad holds an input.
     pub pad: bool,
+    /// A STOP the worker's queue refused is still to be resent.
+    pub stop_pending: bool,
 }
 
 /// The first reason Play cannot start, in the order of AC 2: a link or
-/// firmware block › no song › updating › playing › the gamepad's hold;
+/// firmware block › no song › updating › playing (or a STOP still to be
+/// resent) › the gamepad's hold;
 /// `None` when it can.
 #[must_use]
 pub fn first_refusal(f: Facts) -> Option<Refused> {
@@ -184,7 +190,7 @@ pub fn first_refusal(f: Facts) -> Option<Refused> {
         Some(Refused::NoSong)
     } else if !f.current {
         Some(Refused::Updating)
-    } else if f.active || f.gate == Some(Block::Playing) {
+    } else if f.active || f.gate == Some(Block::Playing) || f.stop_pending {
         Some(Refused::Busy)
     } else if f.pad {
         Some(Refused::Pad)
@@ -208,5 +214,7 @@ pub fn start_view(gate: Option<Block>, refusal: Option<Refused>) -> (bool, &'sta
         Some(Refused::NoSong) => (false, PLAY_OFF_NO_SONG),
         Some(Refused::Updating) => (false, PLAY_OFF_UPDATING),
         Some(Refused::Busy) => (false, PLAY_OFF_PLAYING),
+        // Never a refusal of `first_refusal` (a frame's STOP).
+        Some(Refused::Stop) => (true, PLAY_START_TOOLTIP),
     }
 }
