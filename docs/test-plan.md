@@ -6,6 +6,10 @@ Topic: Bonooru (author's notes)
 
 Spikes first, all with **existing** firmware (no code of ours yet). Record for every run: Switch 2 system version, game version, port/cable, firmware + version, result.
 
+## Red proofs (E4-A3, E5-A1)
+
+Every new or changed test gets a red proof: break the code it guards, run it, see it fail at an assertion, restore the code. For the Rust tests of `app/` use `tools/red-proof.sh` (usage in its header; one `proof ...` line per Debug Log row in a spec file, `--swap HEAD:<test file>` for the "-old" rows). It refuses a pattern that does not match exactly once, checks the tests are green first, counts only an assertion failure as red (not a compile error, no matching test, a crash or timeout, an unwrap or other non-assertion panic), restores every file it touched with a fresh mtime, checksums every `.rs` file before and after, and prints a Markdown table for the Debug Log. A red proof that cannot go red (a race, an unobservable order) is declared with its reason and an alternative instead (E5-A3). The script's own self-test, `tools/red-proof-selftest.sh`, runs in app CI.
+
 ## Hardware safety (before every session)
 
 - Wiring = RiiDraw's (ADR-001 (author's notes)): only GP0, GP1, GND; nothing on 5V or 3V3

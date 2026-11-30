@@ -236,7 +236,7 @@ action_items:
   - id: E5-A1
     source: epic-5-retrospective
     action: Red-proof script in the repo (tools/) - mutate, run the named test, restore with a fresh mtime, checksum every .rs file before and after, only an assertion failure counts as red; before Story 6.1
-    status: open
+    status: done # 2026-11-30, PR #72: tools/red-proof.sh plus its self-test in app CI; use in Epic 6 stories checked in each story review
   - id: E5-A2
     source: epic-5-retrospective
     action: E4-A6 sharpened - for each new crate check /crates/<name>/<exact version>/dependencies and the Cargo.lock diff (new entries), recorded in the Dev Notes

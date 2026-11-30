@@ -6,3 +6,6 @@ firmware/common/proto/vectors/*.txt text eol=lf
 app/core/tests/fixtures/midi/*.mid binary
 # Text score fixtures and golden timelines: LF everywhere (Story 5.5).
 app/core/tests/fixtures/scores/* text eol=lf
+
+# Repo-wide dev scripts run with bash on every OS, Windows CI included (E5-A1).
+tools/*.sh text eol=lf
