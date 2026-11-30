@@ -25,7 +25,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, bounded};
+use crossbeam_channel::{Receiver, unbounded};
 use ocb_core::profile::{self, ProfileEvent, Resolved, Source, TimingField, UserFile};
 
 use crate::atomic;
@@ -360,12 +360,15 @@ pub enum Change {
 }
 
 /// A write of the user copy: the new text (built by the core from the text
-/// in use) for the profile from `source`.
+/// in use) for the profile from `source`. `seq` comes back in the outcome,
+/// so the app knows whether it is the newest write it asked for (review
+/// 2026-11-30).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileWrite {
     pub source: Source,
     pub text: String,
     pub change: Change,
+    pub seq: u64,
 }
 
 /// A request to the profile thread besides a write.
@@ -382,19 +385,28 @@ pub enum ProfileRequest {
 pub enum ProfileOutcome {
     /// The profile re-read.
     Loaded(Resolved),
-    /// A write succeeded; the profile re-read after it.
+    /// The write `seq` succeeded; the profile re-read after it.
     Saved {
         file: String,
         change: Change,
         resolved: Resolved,
+        seq: u64,
     },
-    /// A write failed (after its retries) or was refused ([`BLOCKED_MESSAGE`]).
-    WriteFailed { change: Change, reason: String },
+    /// The write `seq` failed (after its retries, or cut short by a newer
+    /// write) or was refused ([`BLOCKED_MESSAGE`]).
+    WriteFailed {
+        change: Change,
+        reason: String,
+        seq: u64,
+    },
     /// "Open profile file": what opened, the reason the file did not, and
-    /// the profile re-read when the copy was created first.
+    /// the profile re-read when the copy was created first. `blocked`: a
+    /// file with the bundled name exists but is not in use, so the
+    /// `profiles` folder was opened instead (review 2026-11-30).
     Opened {
         opened: Result<Opened, String>,
         created: Option<Resolved>,
+        blocked: bool,
     },
 }
 
@@ -404,13 +416,17 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+/// Writes a user copy's text to a path (the real one: [`write_user_copy`];
+/// tests inject a fake that fails, counts or holds).
+pub type Writer = Box<dyn FnMut(&Path, &str) -> Result<(), String> + Send>;
+
 /// Runs one write in `dir`.
-fn run_write(dir: &Path, w: &ProfileWrite) -> Result<String, String> {
+fn run_write(dir: &Path, w: &ProfileWrite, write: &mut Writer) -> Result<String, String> {
     let path = match user_copy_target(&w.source, dir) {
         Target::InUse(p) | Target::Create(p) => p,
         Target::Blocked(_) => return Err(BLOCKED_MESSAGE.to_owned()),
     };
-    write_user_copy(&path, &w.text)?;
+    write(&path, &w.text)?;
     Ok(file_name(&path))
 }
 
@@ -419,27 +435,55 @@ fn run_request(
     dir: &Path,
     r: &ProfileRequest,
     open: &dyn Fn(&Path) -> Result<(), String>,
+    write: &mut Writer,
 ) -> ProfileOutcome {
     match r {
         ProfileRequest::Reload => ProfileOutcome::Loaded(load_from(dir)),
         ProfileRequest::Open(OpenTarget::File(path)) => ProfileOutcome::Opened {
             opened: open_in_system(path, open),
             created: None,
+            blocked: false,
         },
         ProfileRequest::Open(OpenTarget::CreateFromBundled(path)) => {
-            let mut created = None;
-            if fs::symlink_metadata(path).is_err() {
-                if let Err(reason) = write_user_copy(path, BUNDLED) {
+            if fs::symlink_metadata(path).is_ok() {
+                // The bundled name exists. In use after all (the app's view
+                // was older): open it. Else it is not in use (refused, or
+                // another identity): the folder, with the inline message
+                // (review 2026-11-30, owner decision).
+                let in_use = Source::User {
+                    file: file_name(path),
+                };
+                if load_from(dir).source == in_use {
                     return ProfileOutcome::Opened {
-                        opened: Err(format!("cannot create the copy: {reason}")),
+                        opened: open_in_system(path, open),
                         created: None,
+                        blocked: false,
                     };
                 }
-                created = Some(load_from(dir));
+                let folder = path.parent().unwrap_or(path);
+                return ProfileOutcome::Opened {
+                    opened: match open(folder) {
+                        Ok(()) => Ok(Opened::Folder {
+                            path: folder.to_path_buf(),
+                            reason: BLOCKED_MESSAGE.to_owned(),
+                        }),
+                        Err(e) => Err(format!("{BLOCKED_MESSAGE}; the folder: {e}")),
+                    },
+                    created: None,
+                    blocked: true,
+                };
+            }
+            if let Err(reason) = write(path, BUNDLED) {
+                return ProfileOutcome::Opened {
+                    opened: Err(format!("cannot create the copy: {reason}")),
+                    created: None,
+                    blocked: false,
+                };
             }
             ProfileOutcome::Opened {
+                created: Some(load_from(dir)),
                 opened: open_in_system(path, open),
-                created,
+                blocked: false,
             }
         }
     }
@@ -448,7 +492,9 @@ fn run_request(
 /// The waits before each retry of a failed write (as the settings file).
 pub const WRITE_RETRY_DELAYS: [Duration; 2] = crate::settings::RETRY_DELAYS;
 
-/// Results waiting for the UI; more are dropped.
+/// Reloads and opens waiting for the thread; more are refused. (Results
+/// are never dropped: their channel is unbounded, and at most one result
+/// comes per request or write accepted; review 2026-11-30.)
 pub const RESULTS: usize = 16;
 
 #[derive(Default)]
@@ -468,10 +514,11 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
 }
 
 /// The profile thread (`bonooru-profiles`, Story 5.13 D2): writes the user
-/// copy (the newest pending write wins, a failed one is retried), re-reads
-/// the copies and opens the file. A pending write always runs before the
-/// reloads and opens asked after it. At shutdown the pending write is
-/// still done; reloads and opens left are dropped.
+/// copy (the newest pending write wins, a failed one is retried; a newer
+/// write cuts the retries short), re-reads the copies and opens the file. A
+/// pending write always runs before the reloads and opens asked after it.
+/// At shutdown the pending write is still done, with its retries (within
+/// the caller's exit limit); reloads and opens left are dropped.
 pub struct ProfileWorker {
     shared: Shared,
     results: Receiver<ProfileOutcome>,
@@ -497,15 +544,31 @@ impl ProfileWorker {
         retry_delays: Vec<Duration>,
         waker: Box<dyn Fn() + Send>,
     ) -> std::io::Result<Self> {
+        let write: Writer = Box::new(|path: &Path, text: &str| write_user_copy(path, text));
+        Self::spawn_with(dir, open, write, retry_delays, waker)
+    }
+
+    /// [`Self::spawn`] with the file writes done by `write` (tests).
+    ///
+    /// # Errors
+    ///
+    /// When the OS cannot start a thread.
+    pub fn spawn_with(
+        dir: PathBuf,
+        open: Opener,
+        mut write: Writer,
+        retry_delays: Vec<Duration>,
+        waker: Box<dyn Fn() + Send>,
+    ) -> std::io::Result<Self> {
         let shared: Shared = Arc::default();
-        let (out_tx, out_rx) = bounded::<ProfileOutcome>(RESULTS);
+        let (out_tx, out_rx) = unbounded::<ProfileOutcome>();
         let thread_shared = Arc::clone(&shared);
         let join = std::thread::Builder::new()
             .name("bonooru-profiles".to_owned())
             .spawn(move || {
                 let cv = &thread_shared.1;
                 loop {
-                    let (write, request) = {
+                    let (pending, request) = {
                         let mut slot = lock(&thread_shared);
                         while slot.write.is_none() && slot.requests.is_empty() && !slot.closed {
                             slot = cv.wait(slot).unwrap_or_else(PoisonError::into_inner);
@@ -518,8 +581,8 @@ impl ProfileWorker {
                             (None, slot.requests.pop_front())
                         }
                     };
-                    let out = if let Some(w) = write {
-                        let mut result = run_write(&dir, &w);
+                    let out = if let Some(w) = pending {
+                        let mut result = run_write(&dir, &w, &mut write);
                         for delay in &retry_delays {
                             // Done, or refused for good (not retried).
                             if result
@@ -528,35 +591,39 @@ impl ProfileWorker {
                             {
                                 break;
                             }
+                            // Only a newer write ends the wait early: at
+                            // shutdown the retries go on (review
+                            // 2026-11-30), within the exit limit.
                             let slot = lock(&thread_shared);
                             let (slot, _) = cv
-                                .wait_timeout_while(slot, *delay, |s| {
-                                    s.write.is_none() && !s.closed
-                                })
+                                .wait_timeout_while(slot, *delay, |s| s.write.is_none())
                                 .unwrap_or_else(PoisonError::into_inner);
-                            if slot.write.is_some() || slot.closed {
+                            if slot.write.is_some() {
                                 break;
                             }
                             drop(slot);
-                            result = run_write(&dir, &w);
+                            result = run_write(&dir, &w, &mut write);
                         }
                         match result {
                             Ok(file) => ProfileOutcome::Saved {
                                 file,
                                 change: w.change,
                                 resolved: load_from(&dir),
+                                seq: w.seq,
                             },
                             Err(reason) => ProfileOutcome::WriteFailed {
                                 change: w.change,
                                 reason,
+                                seq: w.seq,
                             },
                         }
                     } else if let Some(r) = request {
-                        run_request(&dir, &r, &open)
+                        run_request(&dir, &r, &open, &mut write)
                     } else {
                         continue;
                     };
-                    let _ = out_tx.try_send(out);
+                    // Unbounded: never dropped (the UI drains every frame).
+                    let _ = out_tx.send(out);
                     waker();
                 }
             })?;
@@ -569,6 +636,13 @@ impl ProfileWorker {
 
     fn alive(&self) -> bool {
         self.join.as_ref().is_some_and(|j| !j.is_finished())
+    }
+
+    /// Whether the thread still runs (false after a panic in it, or after
+    /// [`Self::shut_down`]): the app then stops waiting for results.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.alive()
     }
 
     /// Hands a write to the thread, replacing a pending one not done yet.

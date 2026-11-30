@@ -802,3 +802,42 @@ fn g18_gallery_logs_nothing() {
         Vec::<String>::new()
     );
 }
+
+/// Story 5.13 review 2026-11-30 (R12): requested while the Settings modal
+/// is open, the firmware dialog waits behind it (not drawn, not logged);
+/// closing Settings with × draws it in that very frame (its sizing pass
+/// discarded) and writes `dialog shown` then.
+#[test]
+fn g18_behind_settings_shows_in_the_closing_frame() {
+    let mut r = rig(vec![bridge(mismatched())]);
+    r.h.step();
+    r.h.get_by_role_and_label(Role::Button, "Settings").click();
+    for _ in 0..3 {
+        r.h.step();
+    }
+    assert!(r.h.state().settings_open());
+    r.advance_until(1_000, |h| h.state().gate() == blocked());
+    for _ in 0..3 {
+        r.h.step();
+    }
+    assert!(r.h.state().settings_open());
+    assert!(!r.dialog_drawn(), "waits behind Settings");
+    assert!(
+        r.lines_now("dialog").is_empty(),
+        "logged while not on screen"
+    );
+    // One frame: the click on × closes Settings and the dialog is drawn.
+    r.h.get_by_role_and_label(Role::Button, "Close").click();
+    r.h.step();
+    assert!(!r.h.state().settings_open());
+    let flat = common::shapes_flat(&r.h.output().shapes);
+    assert!(
+        flat.iter()
+            .any(|f| matches!(&f.shape, Shape::Text(t) if t.galley.text() == MODAL_TITLE)),
+        "the title drawn in the frame Settings closes"
+    );
+    assert!(r.dialog_drawn());
+    let dialog = r.lines("dialog");
+    assert_eq!(dialog.len(), 1, "{dialog:?}");
+    assert!(common::is_dialog_shown_line(&dialog[0]), "{dialog:?}");
+}

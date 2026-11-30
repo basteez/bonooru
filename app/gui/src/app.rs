@@ -356,6 +356,19 @@ pub struct App {
     /// Frames left to put the focus back on the gear after the modal
     /// closed (egui refuses focus while the modal is the top layer).
     focus_gear: u8,
+    /// The `seq` of the newest profile write handed to the profile thread:
+    /// only its outcome ends `profile_pending` (review 2026-11-30).
+    profile_seq: u64,
+    /// Bumped each time the profile in use changes (review 2026-11-30).
+    profile_gen: u64,
+    /// The `profile_gen` the loaded song was compiled with.
+    song_profile_gen: u64,
+    /// Each loader request in flight, in order: the `profile_gen` it
+    /// compiles with, and the song generation it recompiles (`None` for a
+    /// file or example load, which brings a new song).
+    song_jobs: VecDeque<(u64, Option<u64>)>,
+    /// A volume change the audio queue refused, sent again next frame.
+    volume_retry: bool,
 }
 
 impl App {
@@ -495,6 +508,11 @@ impl App {
                 profiles::bundled_only().profile.timing,
             ),
             focus_gear: 0,
+            profile_seq: 0,
+            profile_gen: 0,
+            song_profile_gen: 0,
+            song_jobs: VecDeque::new(),
+            volume_retry: false,
         }
     }
 
@@ -505,10 +523,21 @@ impl App {
     /// opener; tests: a temp dir and a fake). Call after [`App::led_log`]
     /// in tests.
     #[must_use]
-    pub fn profile_dir(mut self, dir: std::path::PathBuf, open: Opener) -> Self {
+    pub fn profile_dir(self, dir: std::path::PathBuf, open: Opener) -> Self {
+        let worker = profiles::spawn_worker(dir.clone(), open, repaint_waker(&self.ctx)).ok();
+        self.profiles_in(dir, worker)
+    }
+
+    /// [`App::profile_dir`] with a profile thread a test built
+    /// (`ProfileWorker::spawn_with`: a fake writer and opener).
+    #[must_use]
+    pub fn profile_dir_with(self, dir: std::path::PathBuf, worker: ProfileWorker) -> Self {
+        self.profiles_in(dir, Some(worker))
+    }
+
+    fn profiles_in(mut self, dir: std::path::PathBuf, worker: Option<ProfileWorker>) -> Self {
         self = self.profile(profiles::load_from(&dir));
-        self.profile_worker =
-            profiles::spawn_worker(dir.clone(), open, repaint_waker(&self.ctx)).ok();
+        self.profile_worker = worker;
         self.profiles_dir = Some(dir);
         self
     }
@@ -579,7 +608,30 @@ impl App {
     fn adopt_profile(&mut self, resolved: Resolved) {
         let changed = resolved.profile != self.profile.profile;
         self.profile = resolved;
-        if changed && let Some(s) = self.song.as_ref() {
+        if changed {
+            self.profile_gen = self.profile_gen.wrapping_add(1);
+            self.recompile_if_stale();
+        }
+    }
+
+    /// Recompiles the loaded song when it was compiled with an older
+    /// profile and no job in flight brings it up to date (review
+    /// 2026-11-30): a song load still on its way compiles with the profile
+    /// it was asked with, and a recompile the full loader queue refused is
+    /// asked again after the next result.
+    fn recompile_if_stale(&mut self) {
+        let Some(s) = self.song.as_ref() else {
+            return;
+        };
+        if self.song_profile_gen == self.profile_gen {
+            return;
+        }
+        let (pg, song_gen) = (self.profile_gen, self.song_generation);
+        let covered = self
+            .song_jobs
+            .iter()
+            .any(|(g, song)| *g == pg && song.is_none_or(|sg| sg == song_gen));
+        if !covered {
             let job = Job::Settings {
                 song: Box::new(s.clone()),
                 settings: self.target_settings,
@@ -592,27 +644,38 @@ impl App {
     /// Hands a new profile text to the profile thread (an edit or Reset).
     fn write_profile(&mut self, text: String, change: Change) {
         let creates = self.profile.source == Source::Bundled;
-        let timing = core_profile::parse(&text).map(|p| p.timing);
+        let timing = match core_profile::parse(&text) {
+            Ok(p) => p.timing,
+            Err(e) => {
+                self.log
+                    .log("profile", profiles::error_line(&e.to_string()));
+                return;
+            }
+        };
+        let Some(worker) = self.profile_worker.as_ref() else {
+            let reason = if self.profiles_dir.is_some() {
+                "profile thread not started"
+            } else {
+                "no config directory"
+            };
+            self.log.log("profile", profiles::error_line(reason));
+            return;
+        };
+        let seq = self.profile_seq.wrapping_add(1);
         let write = ProfileWrite {
             source: self.profile.source.clone(),
             text: text.clone(),
             change,
+            seq,
         };
-        let sent = self.profile_worker.as_ref().is_some_and(|w| w.write(write));
-        match (sent, timing) {
-            (true, Ok(timing)) => {
-                self.profile_pending = Some((text, timing));
-                self.profile_busy |= creates;
-                self.profile_error = None;
-            }
-            _ => {
-                let reason = if self.profile_worker.is_some() {
-                    "profile thread gone"
-                } else {
-                    "no config directory"
-                };
-                self.log.log("profile", profiles::error_line(reason));
-            }
+        if worker.write(write) {
+            self.profile_seq = seq;
+            self.profile_pending = Some((text, timing));
+            self.profile_busy |= creates;
+            self.profile_error = None;
+        } else {
+            self.log
+                .log("profile", profiles::error_line("profile thread gone"));
         }
         self.refresh_profile_view();
     }
@@ -635,9 +698,7 @@ impl App {
             self.settings_file = self.settings_file.with_preview_volume(n);
             self.save_settings();
             // Live (D4): the playing preview too; the next play brings it.
-            if let Some(a) = self.audio.as_ref() {
-                let _ = a.try_set_volume(self.preview_volume());
-            }
+            self.send_volume();
         }
         if let Some((field, value)) = out.timing {
             match core_profile::with_timing(self.profile_base(), field, value) {
@@ -655,27 +716,70 @@ impl App {
                     .log("profile", profiles::error_line(&e.to_string())),
             }
         }
-        if out.open_profile
-            && let Some(dir) = self.profiles_dir.as_ref()
-        {
-            let target = profiles::open_target(&self.profile, dir);
-            let creates = matches!(target, profiles::OpenTarget::CreateFromBundled(_));
-            let sent = self
-                .profile_worker
-                .as_ref()
-                .is_some_and(|w| w.request(ProfileRequest::Open(target)));
-            if sent {
-                self.profile_busy |= creates;
-                self.refresh_profile_view();
-            } else {
-                self.log
-                    .log("profile", profiles::error_line("profile thread busy"));
-            }
+        if out.open_profile {
+            self.open_profile();
         }
         if out.close {
             // The focus goes back to the gear (once the modal is gone).
             self.focus_gear = 4;
             self.ctx.request_repaint();
+        }
+    }
+
+    /// "Open profile file": the target on the profile thread; with no
+    /// config dir or no thread, an `open error` line (review 2026-11-30).
+    fn open_profile(&mut self) {
+        let Some(dir) = self.profiles_dir.as_ref() else {
+            let lines = profiles::open_lines(&Err("no config directory".to_owned()), None);
+            for line in lines {
+                self.log.log("profile", line);
+            }
+            return;
+        };
+        let target = profiles::open_target(&self.profile, dir);
+        let creates = matches!(target, profiles::OpenTarget::CreateFromBundled(_));
+        let reason = match self.profile_worker.as_ref() {
+            None => "profile thread not started",
+            Some(w) if w.request(ProfileRequest::Open(target)) => {
+                self.profile_busy |= creates;
+                self.profile_error = None;
+                self.refresh_profile_view();
+                return;
+            }
+            Some(w) if w.is_alive() => "profile thread busy",
+            Some(_) => "profile thread gone",
+        };
+        for line in profiles::open_lines(&Err(reason.to_owned()), None) {
+            self.log.log("profile", line);
+        }
+    }
+
+    /// Sends the volume in use to a playing preview (D4); a full audio
+    /// queue keeps it for the next frame (review 2026-11-30).
+    fn send_volume(&mut self) {
+        self.volume_retry = self
+            .audio
+            .as_ref()
+            .is_some_and(|a| !a.try_set_volume(self.preview_volume()));
+    }
+
+    /// The firmware dialog opened (now, or after the dialog or the Settings
+    /// modal it waited behind): `dialog shown` is logged and this pass
+    /// discarded, so it is drawn in this very frame (Story 4.6).
+    fn firmware_shows(&mut self, ctx: &Context) {
+        if let Some((info, at)) = self.firmware_pending
+            && !self.settings_modal.is_open()
+            && self.modals.open_id() == Some(firmware::dialog_id())
+        {
+            self.firmware_pending = None;
+            // egui draws a new area invisibly in its first pass (the
+            // sizing pass): discarding this pass makes egui run the frame
+            // again at once, and that second pass draws the dialog
+            // visibly, so it shows in this very frame. The snapshot is
+            // drained in the first pass only (`logic`), so this pass can
+            // still be discarded.
+            ctx.request_discard("firmware dialog opens");
+            self.log.log("dialog", gating::dialog_shown_line(&info, at));
         }
     }
 
@@ -701,36 +805,60 @@ impl App {
                     file,
                     change,
                     resolved,
+                    seq,
                 } => {
                     self.log.log("profile", profiles::saved_line(&file, change));
-                    if self
-                        .profile_pending
-                        .as_ref()
-                        .is_some_and(|(t, _)| *t == resolved.text)
-                    {
+                    // The newest write landed: the file is the truth now,
+                    // whatever its text (an outside edit, another copy;
+                    // review 2026-11-30). An older one: a newer edit is
+                    // still on its way and stays shown.
+                    if seq == self.profile_seq {
                         self.profile_pending = None;
+                        self.profile_busy = false;
                     }
-                    self.profile_busy = false;
                     self.adopt_profile(resolved);
                 }
-                ProfileOutcome::WriteFailed { reason, .. } => {
+                ProfileOutcome::WriteFailed { reason, seq, .. } => {
                     self.log.log("profile", profiles::error_line(&reason));
-                    self.profile_pending = None;
-                    self.profile_busy = false;
-                    if reason == profiles::BLOCKED_MESSAGE {
-                        self.profile_error = Some(reason);
+                    // An older write cut short by a newer one is not the
+                    // end of the edits (review 2026-11-30).
+                    if seq == self.profile_seq {
+                        self.profile_pending = None;
+                        self.profile_busy = false;
+                        if reason == profiles::BLOCKED_MESSAGE {
+                            self.profile_error = Some(reason);
+                        }
                     }
                 }
-                ProfileOutcome::Opened { opened, created } => {
+                ProfileOutcome::Opened {
+                    opened,
+                    created,
+                    blocked,
+                } => {
                     for line in profiles::open_lines(&opened, created.as_ref()) {
                         self.log.log("profile", line);
                     }
                     self.profile_busy = false;
+                    if blocked {
+                        self.profile_error = Some(profiles::BLOCKED_MESSAGE.to_owned());
+                    }
                     if let Some(resolved) = created {
                         self.adopt_profile(resolved);
                     }
                 }
             }
+        }
+        // The thread died (a panic): no result will come, so nothing waits
+        // for one any more (review 2026-11-30).
+        if self.profile_worker.as_ref().is_some_and(|w| !w.is_alive())
+            && (!self.profile_ready || self.profile_busy || self.profile_pending.is_some())
+        {
+            self.log
+                .log("profile", profiles::error_line("profile thread gone"));
+            self.profile_ready = true;
+            self.profile_busy = false;
+            self.profile_pending = None;
+            changed = true;
         }
         if changed {
             self.refresh_profile_view();
@@ -876,6 +1004,7 @@ impl App {
             self.generation = self.generation.wrapping_add(1);
             self.generation
         };
+        let song = matches!(job, Job::Track { .. } | Job::Settings { .. }).then_some(generation);
         let request = Request {
             job,
             profile: self.profile.profile.clone(),
@@ -884,6 +1013,7 @@ impl App {
         match self.loader.as_ref() {
             Some(l) if l.try_submit(request) => {
                 self.pending += 1;
+                self.song_jobs.push_back((self.profile_gen, song));
                 true
             }
             Some(_) => {
@@ -956,10 +1086,18 @@ impl App {
     /// The loader's results and the dialog's answer since the last frame
     /// (first pass only): each result writes its `song` line.
     fn song_drain(&mut self) {
+        let mut any = false;
         while let Some(out) = self.loader.as_ref().and_then(Loader::try_take) {
             self.pending = self.pending.saturating_sub(1);
+            any = true;
+            // The loader answers in order: this is the oldest job's.
+            let job_profile = self
+                .song_jobs
+                .pop_front()
+                .map_or(self.profile_gen, |(g, _)| g);
             match out {
                 Outcome::Opened { song, generation } => {
+                    self.song_profile_gen = job_profile;
                     self.preview_stop(StopReason::Song);
                     self.cursor_taken();
                     self.log.log("song", song.opened_line());
@@ -977,6 +1115,7 @@ impl App {
                     self.bpm_draft = None;
                 }
                 Outcome::Settings { song, generation } if generation == self.song_generation => {
+                    self.song_profile_gen = job_profile;
                     self.preview_stop(StopReason::Settings);
                     self.cursor_taken();
                     self.log.log("song", song.settings_line());
@@ -1002,6 +1141,7 @@ impl App {
                         .log("song", format!("{} stale=1", song.settings_line()));
                 }
                 Outcome::Track { song, generation } if generation == self.song_generation => {
+                    self.song_profile_gen = job_profile;
                     self.preview_stop(StopReason::Track);
                     self.cursor_taken();
                     self.log.log("song", song.track_line());
@@ -1022,6 +1162,9 @@ impl App {
                     self.banner = Some(song::banner_text(&file, &error));
                 }
             }
+        }
+        if any {
+            self.recompile_if_stale();
         }
         if let Some(Some(path)) = self.dialog.take() {
             self.open_path(path);
@@ -1192,6 +1335,9 @@ impl App {
     fn audio_drain(&mut self) {
         if let Some((reason, restart)) = self.stop_retry.take() {
             self.preview_stop_then(reason, restart);
+        }
+        if self.volume_retry {
+            self.send_volume();
         }
         while let Some(e) = self.audio.as_ref().and_then(AudioHandle::try_take) {
             let current = self.preview_id();
@@ -1947,20 +2093,7 @@ impl eframe::App for App {
                 }
                 // Not while Settings is open: the dialog waits behind it
                 // (Story 5.13 D3) and is logged when it shows.
-                if let Some((info, at)) = self.firmware_pending
-                    && !self.settings_modal.is_open()
-                    && self.modals.open_id() == Some(firmware::dialog_id())
-                {
-                    self.firmware_pending = None;
-                    // egui draws a new area invisibly in its first pass (the
-                    // sizing pass): discarding this pass makes egui run the
-                    // frame again at once, and that second pass draws the
-                    // dialog visibly, so it shows in this very frame. The
-                    // snapshot is drained in the first pass only (`logic`),
-                    // so this pass can still be discarded.
-                    ui.ctx().request_discard("firmware dialog opens");
-                    self.log.log("dialog", gating::dialog_shown_line(&info, at));
-                }
+                self.firmware_shows(ui.ctx());
                 let view = view_of(
                     &self.pad,
                     gate.gamepad_enabled(),
@@ -2150,6 +2283,11 @@ impl eframe::App for App {
             let out = self.settings_modal.show(&ctx, &view);
             if first_pass {
                 self.settings_output(&out);
+                // A firmware dialog that waited behind Settings shows in
+                // the frame Settings closes (review 2026-11-30).
+                if out.close {
+                    self.firmware_shows(&ctx);
+                }
             }
         }
         // Dialogs last: over every screen, one at a time. Each outcome stays

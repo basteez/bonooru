@@ -41,6 +41,10 @@ pub const VOLUME_EXPLANATION: &str = "The Listen preview on this PC.";
 pub const ADVANCED: &str = "Advanced";
 pub const RESET: &str = "Reset to defaults";
 pub const OPEN_PROFILE: &str = "Open profile file";
+/// The inline message when the user copy's `[timing]` lines are written in
+/// a way the line editor does not change (quoted keys, a dotted or inline
+/// table; review 2026-11-30): the fields and Reset are disabled.
+pub const NOT_EDITABLE: &str = "This profile's timing can't be edited here. Use Open profile file.";
 /// The preview volume's step, in percent.
 pub const VOLUME_STEP: u8 = 10;
 
@@ -121,6 +125,11 @@ pub struct ProfileView {
     /// Per field, whether one step down and one step up give a profile the
     /// core accepts (D5).
     allowed: [[bool; 2]; 5],
+    /// The line editor can change each of the five values in this text
+    /// (`with_timing` to the same value works; review 2026-11-30).
+    line_editable: bool,
+    /// Reset to defaults would give a profile the core accepts.
+    resettable: bool,
 }
 
 impl ProfileView {
@@ -144,6 +153,10 @@ impl ProfileView {
                     .is_some_and(|v| profile::with_timing(text, field, v).is_ok());
             }
         }
+        let line_editable = TimingField::ALL
+            .iter()
+            .all(|f| profile::with_timing(text, *f, f.get(&timing)).is_ok());
+        let resettable = timing == bundled || profile::reset_timing(text, &bundled).is_ok();
         Self {
             timing,
             frame_rate,
@@ -153,7 +166,16 @@ impl ProfileView {
             error: None,
             ready: true,
             allowed,
+            line_editable,
+            resettable,
         }
+    }
+
+    /// The message when the user copy cannot be edited here (the fields
+    /// and Reset are then disabled): [`NOT_EDITABLE`].
+    #[must_use]
+    pub fn not_editable(&self) -> Option<&'static str> {
+        (self.user_copy && self.refused.is_none() && !self.line_editable).then_some(NOT_EDITABLE)
     }
 
     /// Whether one step of `field` (`up` or down) is valid.
@@ -168,17 +190,19 @@ impl ProfileView {
             .unwrap_or(false)
     }
 
-    /// Whether the fields can be edited now.
+    /// Whether the fields can be edited now: re-read, not refused, and
+    /// every `[timing]` line one the line editor changes (else none is
+    /// edited here; review 2026-11-30).
     #[must_use]
     pub fn editable(&self) -> bool {
-        self.ready && self.refused.is_none()
+        self.ready && self.refused.is_none() && self.not_editable().is_none()
     }
 
     /// Reset to defaults: a user copy in use whose values differ from the
-    /// bundled ones.
+    /// bundled ones, and that the line editor can reset.
     #[must_use]
     pub fn reset_enabled(&self) -> bool {
-        self.editable() && self.user_copy && self.timing != self.bundled
+        self.editable() && self.user_copy && self.timing != self.bundled && self.resettable
     }
 }
 
@@ -513,7 +537,7 @@ fn stepper_row(ui: &mut Ui, width: f32, row: &Row<'_>) -> (bool, bool) {
 /// Advanced: the refusal (if any), the five fields, the write error (if
 /// any), then Reset to defaults and Open profile file.
 fn advanced_section(ui: &mut Ui, p: &ProfileView, out: &mut SettingsOutput, width: f32) {
-    if let Some(message) = p.refused {
+    if let Some(message) = p.refused.or_else(|| p.not_editable()) {
         inline_warning(ui, message, width);
         ui.add_space(sm::ROW_GAP);
     }

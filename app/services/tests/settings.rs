@@ -195,7 +195,7 @@ fn c42_rewrite_keeps_other_lines() {
     let g = f.with_song_rail(true);
     assert_eq!(
         g.text(),
-        "# Bonooru\ncountdown_s = 3\n\nsong_rail = true\nvolume = 80\n"
+        "# Bonooru\ncountdown_s = 3\n\nsong_rail = true # x\nvolume = 80\n"
     );
     assert_eq!(
         g.values,
@@ -217,16 +217,21 @@ fn c42_rewrite_keeps_other_lines() {
     );
     // An ignored file's lines (review 2026-11-29, D1 amended): the bad
     // `song_rail` line is replaced, a duplicate dropped, a line that could
-    // not be parsed is kept commented out, so the file loads again.
+    // not be parsed is kept commented out, so the file loads again; the
+    // other two keys are written from the values (review 2026-11-30).
     let (lines, _) =
         settings::parse("song_rail = maybe\nwhat is this\nsong_rail = true\n").unwrap_err();
     let f = SettingsFile {
         lines,
         values: UiSettings::default(),
         unreadable: false,
+        ignored: true,
     };
     let g = f.with_song_rail(true);
-    assert_eq!(g.text(), "song_rail = true\n# ignored: what is this\n");
+    assert_eq!(
+        g.text(),
+        "song_rail = true\n# ignored: what is this\ncountdown_s = 3\npreview_volume = 80\n"
+    );
     let back = settings::parse(&g.text()).unwrap();
     assert!(back.values.song_rail);
 }
@@ -234,40 +239,74 @@ fn c42_rewrite_keeps_other_lines() {
 /// Review 2026-11-29 (D1 amended): a file ignored for a line that could not
 /// be parsed loads again after one rewrite: each bad line is written back
 /// as `# ignored: <line>`, a later duplicate of any key too; the BOM and
-/// CRLF line ends are read (a rewrite writes LF, no BOM).
+/// CRLF line ends are read (a rewrite writes LF, no BOM). Review
+/// 2026-11-30: that rewrite writes all three keys (the session's values).
 #[test]
 fn c42_rewrite_of_an_ignored_file_loads() {
     let d = TempDir::new("reload");
     for (text, want) in [
         (
             "song_rail = maybe\nwhat\n",
-            "song_rail = true\n# ignored: what\n",
+            concat!(
+                "song_rail = true\n# ignored: what\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
         (
             "[ui]\nsong_rail = false\n",
-            "# ignored: [ui]\nsong_rail = true\n",
+            concat!(
+                "# ignored: [ui]\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
         (
             "\"song_rail\" = true\n",
-            "# ignored: \"song_rail\" = true\nsong_rail = true\n",
+            concat!(
+                "# ignored: \"song_rail\" = true\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
-        ("x = 1_000\n", "# ignored: x = 1_000\nsong_rail = true\n"),
-        ("x = 1.5\n", "# ignored: x = 1.5\nsong_rail = true\n"),
+        (
+            "x = 1_000\n",
+            concat!(
+                "# ignored: x = 1_000\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
+        ),
+        (
+            "x = 1.5\n",
+            concat!(
+                "# ignored: x = 1.5\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
+        ),
         (
             "name = \"a\"\n",
-            "# ignored: name = \"a\"\nsong_rail = true\n",
+            concat!(
+                "# ignored: name = \"a\"\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
         (
             "volume = 80\nvolume = 90\n",
-            "volume = 80\n# ignored: volume = 90\nsong_rail = true\n",
+            concat!(
+                "volume = 80\n# ignored: volume = 90\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
         (
             "# mine\r\nvolume = 80\r\nvolume = 1\r\n",
-            "# mine\nvolume = 80\n# ignored: volume = 1\nsong_rail = true\n",
+            concat!(
+                "# mine\nvolume = 80\n# ignored: volume = 1\nsong_rail = true\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
         (
             "\u{feff}song_rail = 7\r\nhuh\r\n",
-            "song_rail = true\n# ignored: huh\n",
+            concat!(
+                "song_rail = true\n# ignored: huh\n",
+                "countdown_s = 3\npreview_volume = 80\n"
+            ),
         ),
     ] {
         fs::write(d.file(), text).unwrap();
@@ -741,7 +780,7 @@ fn c43_writers() {
     let g = f.with_preview_volume(70);
     assert_eq!(
         g.text(),
-        "# mine\npreview_volume = 70\nsong_rail = true\nx = 1\n"
+        "# mine\npreview_volume = 70 # half\nsong_rail = true\nx = 1\n"
     );
     assert_eq!(
         g.values,
@@ -754,7 +793,7 @@ fn c43_writers() {
     let h = g.with_countdown_s(4);
     assert_eq!(
         h.text(),
-        "# mine\npreview_volume = 70\nsong_rail = true\nx = 1\ncountdown_s = 4\n"
+        "# mine\npreview_volume = 70 # half\nsong_rail = true\nx = 1\ncountdown_s = 4\n"
     );
     assert_eq!(
         h.values,
@@ -789,15 +828,17 @@ fn c43_writers() {
         SettingsFile::default().with_preview_volume(250).text(),
         "preview_volume = 100\n"
     );
-    // An ignored file: duplicates and bad lines commented out.
+    // Lines with duplicates and bad lines, the `ignored` flag off (only the
+    // key set is written): duplicates and bad lines commented out.
     let (lines, _) = settings::parse(
         "countdown_s = 9\nwhat\ncountdown_s = 1\npreview_volume = 10\npreview_volume = 20\n",
     )
     .unwrap_err();
     let f = SettingsFile {
-        lines,
+        lines: lines.clone(),
         values: UiSettings::default(),
         unreadable: false,
+        ignored: false,
     };
     let g = f.with_countdown_s(0);
     assert_eq!(
@@ -817,6 +858,101 @@ fn c43_writers() {
     let back = settings::parse(&g.text()).unwrap();
     assert_eq!(back.values.countdown_s, 1);
     assert_eq!(back.values.preview_volume, 30);
+    // The same lines as an ignored file (review 2026-11-30): all three keys
+    // from the values, so the text holds what the session uses.
+    let f = SettingsFile {
+        lines,
+        values: UiSettings::default(),
+        unreadable: false,
+        ignored: true,
+    };
+    let g = f.with_countdown_s(0);
+    assert_eq!(
+        g.text(),
+        "countdown_s = 0\n# ignored: what\npreview_volume = 80\nsong_rail = false\n"
+    );
+    assert!(!g.ignored);
+    assert_eq!(settings::parse(&g.text()).unwrap().values, g.values);
+}
+
+/// C.43, review 2026-11-30 (R2, owner decision): a file ignored at load
+/// (here a bad `countdown_s`) and rewritten on the first change gets the
+/// session's values for all three keys, replacing the file's valid ones;
+/// the bad line is commented out as before. The file and the session
+/// agree, and the `saved` line matches what a relaunch loads.
+#[test]
+fn c43_rewrite_of_an_ignored_file_uses_the_session() {
+    let d = TempDir::new("c43session");
+    fs::write(
+        d.file(),
+        "# mine\npreview_volume = 10\ncountdown_s = 9\nsong_rail = true\nx = 1\n",
+    )
+    .unwrap();
+    let l = settings::load_from(&d.file());
+    assert!(matches!(l.outcome, Outcome::Ignored(_)), "{:?}", l.outcome);
+    assert!(l.file.ignored);
+    assert_eq!(l.file.values, UiSettings::default());
+    let g = l.file.with_preview_volume(70);
+    let saved = settings::save_to(&d.file(), &g).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        "# mine\npreview_volume = 70\ncountdown_s = 3\nsong_rail = false\nx = 1\n"
+    );
+    let again = settings::load_from(&d.file());
+    assert_eq!(again.outcome, Outcome::Loaded);
+    assert_eq!(again.file.values, g.values);
+    assert_eq!(
+        g.values,
+        UiSettings {
+            song_rail: false,
+            countdown_s: 3,
+            preview_volume: 70,
+        }
+    );
+    assert_eq!(
+        settings::saved_line(saved.values),
+        "saved song_rail=false countdown_s=3 preview_volume=70"
+    );
+    assert_eq!(
+        again.log_line(),
+        "loaded song_rail=false countdown_s=3 preview_volume=70"
+    );
+    // A bad line the key rules reject (out of range): commented out, the
+    // key written from the session.
+    fs::write(d.file(), "preview_volume = 150 # loud\nsong_rail = true\n").unwrap();
+    let l = settings::load_from(&d.file());
+    assert!(l.file.ignored);
+    let g = l.file.with_song_rail(true);
+    settings::save_to(&d.file(), &g).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 3\n"
+    );
+    assert_eq!(settings::load_from(&d.file()).file.values, g.values);
+    // Once rewritten, a later change writes its own key only.
+    let h = settings::load_from(&d.file()).file.with_countdown_s(5);
+    assert_eq!(
+        h.text(),
+        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 5\n"
+    );
+}
+
+/// C.43, review 2026-11-30 (R19): the replaced line keeps its trailing
+/// comment (the gap before `#` kept, one space when there was none).
+#[test]
+fn c43_replaced_line_keeps_its_comment() {
+    let f =
+        settings::parse("song_rail = false   # rail\ncountdown_s = 2# two\npreview_volume = 50\n")
+            .unwrap();
+    let g = f
+        .with_song_rail(true)
+        .with_countdown_s(4)
+        .with_preview_volume(60);
+    assert_eq!(
+        g.text(),
+        "song_rail = true   # rail\ncountdown_s = 4 # two\npreview_volume = 60\n"
+    );
+    assert_eq!(settings::parse(&g.text()).unwrap().values, g.values);
 }
 
 /// C.43: a round trip of all three keys through the file, other lines kept;

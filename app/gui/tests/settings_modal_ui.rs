@@ -26,7 +26,7 @@ use ocb_app::leds;
 use ocb_app::ui::settings_modal::{self, ProfileView, SettingsModal, SettingsOutput, SettingsView};
 use ocb_app::ui::status_strip::{self, StatusOutput};
 use ocb_app::ui::{paint, symbols, theme};
-use ocb_core::profile::{self, Timing, TimingField, USER_REFUSED_MESSAGE};
+use ocb_core::profile::{self, TimingField, USER_REFUSED_MESSAGE};
 use ocb_services::profiles::{self, BUNDLED};
 
 struct Drawn {
@@ -665,27 +665,116 @@ fn g41_names_and_heights() {
     }
 }
 
-/// D5: `ProfileView` asks the core for each end (agrees with
-/// `with_timing`).
+/// D5: `ProfileView`'s stepper ends, written as literals for hand-chosen
+/// profiles (review 2026-11-30: not recomputed with the expression under
+/// test): the bundled values, each end valid; min press 2 and modifier lead
+/// 0 (down refused); min press 177 (up refused, and max sustain down by the
+/// cross-check); max sustain 200 (down refused, and min press up by the
+/// cross-check); start lead 0 and min gap 2 (down refused).
 #[test]
 fn g41_profile_view_ends() {
-    let v = bundled_view();
-    for field in TimingField::ALL {
-        let cur = field.get(&v.timing);
-        for up in [false, true] {
-            let want = field
-                .next(cur, up)
-                .is_some_and(|n| profile::with_timing(BUNDLED, field, n).is_ok());
-            assert_eq!(v.allowed(field, up), want, "{field:?} {up}");
-        }
-    }
-    let t = Timing {
-        min_press_frames: 2,
-        ..v.timing
+    use TimingField::{
+        MaxSustainMs, MinGapSameButtonFrames, MinPressFrames, ModifierLeadFrames, StartLeadMs,
     };
-    let text = profile::with_timing(BUNDLED, TimingField::MinPressFrames, 2).unwrap();
-    let w = ProfileView::new(&text, t, 60, v.bundled, true, None);
-    assert!(!w.allowed(TimingField::MinPressFrames, false));
-    assert!(w.reset_enabled());
+    let ends = |v: &ProfileView| -> Vec<(bool, bool)> {
+        TimingField::ALL
+            .iter()
+            .map(|f| (v.allowed(*f, false), v.allowed(*f, true)))
+            .collect()
+    };
+    let all = (true, true);
+    assert_eq!(ends(&bundled_view()), [all; 5]);
+    let edit = |edits: &[(TimingField, u32)]| {
+        let mut t = BUNDLED.to_owned();
+        for (f, v) in edits {
+            t = profile::with_timing(&t, *f, *v).unwrap();
+        }
+        view_of(&t, true, None)
+    };
+    let v = edit(&[(MinPressFrames, 2), (ModifierLeadFrames, 0)]);
+    assert_eq!(
+        ends(&v),
+        [(false, true), all, (false, true), all, all],
+        "min press 2, lead 0"
+    );
+    let v = edit(&[(MinPressFrames, 177)]);
+    assert_eq!(
+        ends(&v),
+        [(true, false), all, all, (false, true), all],
+        "min press 177"
+    );
+    let v = edit(&[(MaxSustainMs, 200)]);
+    // Min press 4 would need 2 x 4 + 5 = 13 frames (216.7 ms) > 200 ms.
+    assert_eq!(
+        ends(&v),
+        [(true, false), all, all, (false, true), all],
+        "sustain 200"
+    );
+    let v = edit(&[(StartLeadMs, 0), (MinGapSameButtonFrames, 2)]);
+    assert_eq!(
+        ends(&v),
+        [all, (false, true), all, all, (false, true)],
+        "start lead 0, gap 2"
+    );
+    assert!(v.reset_enabled());
     let _ = Pos2::ZERO;
+}
+
+/// Review 2026-11-30 (R7): a valid user copy whose `[timing]` keys are
+/// quoted (the line editor does not change those lines): the inline
+/// message, every stepper end disabled (the other fields too: the copy is
+/// not edited here at all), Reset disabled although the values differ from
+/// the bundled ones; Open profile file stays enabled. An editable copy
+/// whose reset the core refuses has Reset disabled too.
+#[test]
+fn g41_copy_not_editable_here() {
+    let text = profile::with_timing(BUNDLED, TimingField::MinPressFrames, 4)
+        .unwrap()
+        .replace("\nmin_press_frames = 4", "\n\"min_press_frames\" = 4");
+    assert!(text.contains("\"min_press_frames\" = 4"));
+    let v = view_of(&text, true, None);
+    assert_eq!(v.timing.min_press_frames, 4);
+    assert_eq!(v.not_editable(), Some(settings_modal::NOT_EDITABLE));
+    assert_eq!(
+        settings_modal::NOT_EDITABLE,
+        "This profile's timing can't be edited here. Use Open profile file."
+    );
+    assert!(!v.reset_enabled());
+    // The bundled text and an editable copy show no message.
+    assert_eq!(bundled_view().not_editable(), None);
+    let ok = profile::with_timing(BUNDLED, TimingField::MinPressFrames, 4).unwrap();
+    assert_eq!(view_of(&ok, true, None).not_editable(), None);
+    assert!(view_of(&ok, true, None).reset_enabled());
+    // An editable copy where the bundled values are refused (1 fps, min
+    // press 2, min gap 2: max sustain 6000 ms holds 2 x 2 + 2 frames, but
+    // not the bundled 2 x 3 + 5 = 11 s): Reset disabled, no message, the
+    // fields editable.
+    let slow = BUNDLED
+        .replace("frame_rate = 60", "frame_rate = 1")
+        .replace("min_press_frames = 3", "min_press_frames = 2")
+        .replace(
+            "min_gap_same_button_frames = 5",
+            "min_gap_same_button_frames = 2",
+        );
+    let w = view_of(&slow, true, None);
+    assert_eq!(w.not_editable(), None);
+    assert!(w.editable());
+    assert!(
+        !w.reset_enabled(),
+        "the bundled values are refused at 1 fps"
+    );
+    let mut h = host(1440.0, 900.0, 1.0, v, true);
+    assert!(
+        h.query_by_label(settings_modal::NOT_EDITABLE).is_none(),
+        "collapsed"
+    );
+    click(&mut h, "Advanced");
+    let msg = label_rect(&h, settings_modal::NOT_EDITABLE);
+    assert!(label_rect(&h, "Min press").top() > msg.top());
+    assert!(h.query_by_label("4 frames").is_some());
+    for (_, _, _, down, up) in FIELDS {
+        assert!(disabled(&h, down) && disabled(&h, up), "{down}");
+    }
+    assert!(disabled(&h, settings_modal::RESET));
+    assert!(!disabled(&h, settings_modal::OPEN_PROFILE));
 }

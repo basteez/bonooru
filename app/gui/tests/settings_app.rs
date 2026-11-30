@@ -22,6 +22,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,13 +32,15 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use ocb_app::app::{App, Mode};
 use ocb_app::preview::LISTEN_LABEL;
-use ocb_app::song::EXAMPLES;
+use ocb_app::song::{self, EXAMPLES};
 use ocb_app::ui::settings_modal;
 use ocb_app::ui::status_strip;
 use ocb_audio::fake::FakeControl;
 use ocb_core::profile::{self, Source, TimingField, USER_REFUSED_MESSAGE};
 use ocb_services::log::{Logger, MemorySink};
-use ocb_services::profiles::{BUNDLED, BUNDLED_FILE, Opener};
+use ocb_services::profiles::{
+    self, BLOCKED_MESSAGE, BUNDLED, BUNDLED_FILE, Opener, ProfileWorker, Writer,
+};
 use ocb_services::settings::Store;
 
 /// A fresh temp dir per test, removed on drop.
@@ -91,24 +94,48 @@ struct Rig {
     _logger: Logger,
 }
 
+/// How the rig's app gets its user profile copies.
+enum Prof {
+    /// `profile_dir` on the temp dir with the recording fake opener.
+    Dir,
+    /// `profile_dir` with this opener (the recording one is not used).
+    Opener(Opener),
+    /// A profile thread the test built (`ProfileWorker::spawn_with`).
+    Worker(ProfileWorker),
+    /// No profiles dir at all (a platform with no config dir).
+    None,
+}
+
 fn rig(d: &Dir) -> Rig {
+    rig_with(d, Prof::Dir)
+}
+
+fn rig_with(d: &Dir, prof: Prof) -> Rig {
     let sink = MemorySink::new();
     let logger = Logger::spawn(Box::new(sink.clone()), false, None);
     let log = logger.handle();
     let fake = FakeControl::new();
     let backend = fake.clone();
     let (open, opened) = fake_opener();
-    let open = Mutex::new(Some(open));
+    let with_profiles = !matches!(prof, Prof::None);
+    let prof = Mutex::new(Some(match prof {
+        Prof::Dir => Prof::Opener(open),
+        other => other,
+    }));
     let (settings, profiles) = (d.settings(), d.profiles());
     let mut h = Harness::builder()
         .with_size(vec2(1280.0, 800.0))
         .with_max_steps(10_000)
         .build_eframe(move |cc| {
-            App::without_link(cc, Mode::Main)
+            let app = App::without_link(cc, Mode::Main)
                 .led_log(log.clone())
                 .audio_backend(backend.backend())
-                .settings_store(Store::at(settings.clone()))
-                .profile_dir(profiles.clone(), open.lock().unwrap().take().unwrap())
+                .settings_store(Store::at(settings.clone()));
+            match prof.lock().unwrap().take().unwrap() {
+                Prof::Opener(open) => app.profile_dir(profiles.clone(), open),
+                Prof::Worker(w) => app.profile_dir_with(profiles.clone(), w),
+                Prof::Dir | Prof::None => app,
+            }
         });
     h.step();
     let mut r = Rig {
@@ -119,9 +146,65 @@ fn rig(d: &Dir) -> Rig {
         _logger: logger,
     };
     r.until("the start lines", |r| {
-        !r.lines("settings").is_empty() && r.loaded_count() >= 1
+        !r.lines("settings").is_empty() && (!with_profiles || r.loaded_count() >= 1)
     });
     r
+}
+
+/// A fake writer for a test-built profile thread (review 2026-11-30):
+/// fails the first `fails` calls; waits while `hold` is set; otherwise
+/// writes for real. `calls` counts the calls.
+struct FakeWriter {
+    calls: Arc<AtomicUsize>,
+    hold: Arc<AtomicBool>,
+}
+
+fn fake_writer(fails: usize) -> (Writer, FakeWriter) {
+    let f = FakeWriter {
+        calls: Arc::default(),
+        hold: Arc::default(),
+    };
+    let (calls, hold) = (Arc::clone(&f.calls), Arc::clone(&f.hold));
+    let w: Writer = Box::new(move |path: &Path, text: &str| {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        while hold.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        if n < fails {
+            Err(format!("fail {n}"))
+        } else {
+            profiles::write_user_copy(path, text)
+        }
+    });
+    (w, f)
+}
+
+/// A profile thread on `d`'s profiles dir with `writer`, `retry` delays and
+/// a waker that counts its results.
+fn worker(d: &Dir, writer: Writer, retry: Vec<Duration>) -> (ProfileWorker, Arc<AtomicUsize>) {
+    let (open, _) = fake_opener();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    let w = ProfileWorker::spawn_with(
+        d.profiles(),
+        open,
+        writer,
+        retry,
+        Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+    (w, wakes)
+}
+
+/// Polls `cond` without running a frame (20 s bound, `yield_now`).
+fn wait(what: &str, cond: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !cond() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "timed out: {what}");
+        std::thread::yield_now();
+    }
 }
 
 impl Rig {
@@ -175,6 +258,12 @@ impl Rig {
             .get_by_role_and_label(Role::Button, name)
             .accesskit_node()
             .is_disabled()
+    }
+
+    /// Opens Settings with the gear (no profile thread: nothing to wait for).
+    fn open_settings_now(&mut self) {
+        self.click(status_strip::SETTINGS);
+        assert!(self.h.state().settings_open());
     }
 
     /// Opens Settings with the gear and waits for the profile re-read.
@@ -550,4 +639,216 @@ fn g42_other_dialogs_wait_behind_settings() {
         .click();
     r.steps();
     assert!(!r.h.state().settings_open());
+}
+
+/// Review 2026-11-30 (R16): a dialog asked for in the frame the gear is
+/// clicked: the gear is drawn before any dialog layer exists, so the click
+/// reaches the app; Settings stays closed (the app's guard) and the dialog
+/// shows.
+#[test]
+fn g42_gear_click_in_the_frame_a_dialog_opens() {
+    let d = Dir::new("sameframe");
+    let mut r = rig(&d);
+    r.h.get_by_role_and_label(Role::Button, status_strip::SETTINGS)
+        .click();
+    r.h.state_mut()
+        .modals_mut()
+        .request(ocb_app::ui::firmware::required_update_dialog());
+    r.steps();
+    assert!(!r.h.state().settings_open(), "Settings over a dialog");
+    assert!(r.h.query_by_label("OK").is_some());
+    assert!(r.h.query_by_label("Countdown").is_none());
+}
+
+/// Review 2026-11-30 (R1, owner decision): Open profile file when a file
+/// with the bundled name exists but is not in use: the inline message "A
+/// profile file with this name exists but is not in use." in Advanced, the
+/// `profiles` folder opened (not the file), the file left as it was.
+#[test]
+fn g42_open_file_not_in_use() {
+    let d = Dir::new("openblocked");
+    std::fs::create_dir_all(d.profiles()).unwrap();
+    let other = BUNDLED.replacen("name = \"OoT Switch 2\"", "name = \"Other\"", 1);
+    std::fs::write(d.copy(), &other).unwrap();
+    let mut r = rig(&d);
+    assert_eq!(r.h.state().profile_source(), &Source::Bundled);
+    r.open_settings();
+    r.click(settings_modal::ADVANCED);
+    assert!(r.h.query_by_label(BLOCKED_MESSAGE).is_none());
+    r.click(settings_modal::OPEN_PROFILE);
+    r.until_line("profile", "opened folder=\"profiles\"");
+    assert!(r.has(
+        "profile",
+        "open error reason=\"A profile file with this name exists but is not in use.\""
+    ));
+    r.steps();
+    assert_eq!(*r.opened.lock().unwrap(), [d.profiles()]);
+    assert!(
+        r.h.query_by_label("A profile file with this name exists but is not in use.")
+            .is_some()
+    );
+    assert_eq!(std::fs::read_to_string(d.copy()).unwrap(), other);
+    assert_eq!(r.h.state().profile_source(), &Source::Bundled);
+    assert!(
+        r.lines("profile")
+            .iter()
+            .all(|l| !l.starts_with("created ")),
+        "{:?}",
+        r.lines("profile")
+    );
+}
+
+/// Review 2026-11-30 (R3): write 1 fails and waits for its retry; write 2
+/// (built on write 1's text) cuts the wait short, so write 1 is reported
+/// failed while write 2 runs: the newer edit stays shown and the next edit
+/// builds on it; nothing is lost.
+#[test]
+fn g42_failed_older_write_keeps_the_newer_edit() {
+    let d = Dir::new("superseded");
+    std::fs::create_dir_all(d.profiles()).unwrap();
+    std::fs::write(d.copy(), BUNDLED).unwrap();
+    let (writer, fake) = fake_writer(1);
+    let (w, _) = worker(&d, writer, vec![Duration::from_secs(3600)]);
+    let mut r = rig_with(&d, Prof::Worker(w));
+    r.open_settings();
+    r.click(settings_modal::ADVANCED);
+    r.click("Increase min press");
+    wait("the first attempt", || {
+        fake.calls.load(Ordering::SeqCst) == 1
+    });
+    fake.hold.store(true, Ordering::SeqCst);
+    r.click("Increase min press");
+    r.until_line("profile", "error reason=\"fail 0\"");
+    r.steps();
+    assert!(
+        r.h.query_by_label("Shortest press the game hears (83.3 ms).")
+            .is_some(),
+        "the newer edit (5 frames) is still shown"
+    );
+    // The next edit builds on it.
+    r.click("Increase min press");
+    fake.hold.store(false, Ordering::SeqCst);
+    r.until_line(
+        "profile",
+        "saved file=\"oot-switch2-1.1.1.toml\" field=min_press_frames value=6",
+    );
+    r.steps();
+    let want = profile::with_timing(BUNDLED, TimingField::MinPressFrames, 6).unwrap();
+    assert_eq!(std::fs::read_to_string(d.copy()).unwrap(), want);
+    assert_eq!(r.h.state().mapping_profile().timing.min_press_frames, 6);
+    assert!(
+        r.h.query_by_label("Shortest press the game hears (100.0 ms).")
+            .is_some()
+    );
+}
+
+/// Review 2026-11-30 (R5): the newest write landed but the file re-read
+/// after it is not the text written (an outside edit in between): the edit
+/// is no longer pending, so the next edit builds on the file as it is.
+#[test]
+fn g42_saved_ends_the_pending_edit_whatever_the_text() {
+    let d = Dir::new("outside");
+    std::fs::create_dir_all(d.profiles()).unwrap();
+    std::fs::write(d.copy(), BUNDLED).unwrap();
+    let first = Arc::new(AtomicBool::new(true));
+    let writer: Writer = Box::new(move |path: &Path, text: &str| {
+        // The first write is followed by an outside edit of the file.
+        let mut t = text.to_owned();
+        if first.swap(false, Ordering::SeqCst) {
+            t.push_str("# outside edit\n");
+        }
+        profiles::write_user_copy(path, &t)
+    });
+    let (w, _) = worker(&d, writer, vec![]);
+    let mut r = rig_with(&d, Prof::Worker(w));
+    r.open_settings();
+    r.click(settings_modal::ADVANCED);
+    r.click("Increase min press");
+    r.until_line(
+        "profile",
+        "saved file=\"oot-switch2-1.1.1.toml\" field=min_press_frames value=4",
+    );
+    r.steps();
+    r.click("Increase min press");
+    r.until_line(
+        "profile",
+        "saved file=\"oot-switch2-1.1.1.toml\" field=min_press_frames value=5",
+    );
+    let text = std::fs::read_to_string(d.copy()).unwrap();
+    assert!(text.ends_with("# outside edit\n"), "kept: {text}");
+    assert_eq!(profile::parse(&text).unwrap().timing.min_press_frames, 5);
+}
+
+/// Review 2026-11-30 (R8): the profile thread dies (a panic in the opener)
+/// while the fields wait for it: the app stops waiting (a `profile error`
+/// line), the fields come back.
+#[test]
+fn g42_dead_profile_thread_frees_the_fields() {
+    let d = Dir::new("dead");
+    let open: Opener = Box::new(|_: &Path| panic!("the opener fails hard (a test)"));
+    let mut r = rig_with(&d, Prof::Opener(open));
+    r.open_settings();
+    r.click(settings_modal::ADVANCED);
+    r.click(settings_modal::OPEN_PROFILE);
+    r.until_line("profile", "error reason=\"profile thread gone\"");
+    r.steps();
+    assert!(!r.disabled("Increase min press"));
+    assert!(!r.disabled(settings_modal::OPEN_PROFILE));
+}
+
+/// Review 2026-11-30 (R9): with no config dir, Open profile file writes
+/// `profile open error reason="no config directory"` (nothing opens).
+#[test]
+fn g42_open_without_a_config_dir() {
+    let d = Dir::new("noconfig");
+    let mut r = rig_with(&d, Prof::None);
+    r.open_settings_now();
+    r.click(settings_modal::ADVANCED);
+    r.click(settings_modal::OPEN_PROFILE);
+    r.until_line("profile", "open error reason=\"no config directory\"");
+    assert!(r.opened.lock().unwrap().is_empty());
+    r.click("Increase min press");
+    r.until_line("profile", "error reason=\"no config directory\"");
+}
+
+/// Review 2026-11-30 (R4): a song load still on its way when the profile
+/// changes was compiled with the old profile: once it lands it is
+/// recompiled with the new one.
+#[test]
+fn g42_song_loaded_during_a_profile_change_is_recompiled() {
+    let d = Dir::new("inflight");
+    std::fs::create_dir_all(d.profiles()).unwrap();
+    std::fs::write(d.copy(), BUNDLED).unwrap();
+    let (writer, fake) = fake_writer(0);
+    let (w, wakes) = worker(&d, writer, vec![]);
+    let mut r = rig_with(&d, Prof::Worker(w));
+    r.load_example(0);
+    let song_b = d.0.join("b.txt");
+    std::fs::write(&song_b, EXAMPLES[1].text).unwrap();
+    r.open_settings();
+    r.click(settings_modal::ADVANCED);
+    fake.hold.store(true, Ordering::SeqCst);
+    r.click("Increase start lead");
+    wait("the write held", || fake.calls.load(Ordering::SeqCst) == 1);
+    // No frame from here until the write's result is in: the load is
+    // asked with the old profile, the new one lands before it.
+    r.h.state_mut().open_path(song_b);
+    let before = wakes.load(Ordering::SeqCst);
+    fake.hold.store(false, Ordering::SeqCst);
+    wait("the saved result", || wakes.load(Ordering::SeqCst) > before);
+    let new =
+        profile::parse(&profile::with_timing(BUNDLED, TimingField::StartLeadMs, 550).unwrap())
+            .unwrap();
+    let want = song::from_bytes("b.txt", EXAMPLES[1].text.as_bytes(), &new)
+        .unwrap()
+        .compiled
+        .timeline;
+    r.until("song b on the new profile", |r| {
+        !r.h.state().loading()
+            && r.h
+                .state()
+                .song()
+                .is_some_and(|s| s.file == "b.txt" && s.compiled.timeline == want)
+    });
+    assert_eq!(r.h.state().mapping_profile().timing.start_lead_ms, 550);
 }

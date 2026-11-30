@@ -378,10 +378,11 @@ fn g40_fresh_app_and_bad_file() {
         1,
     );
     // Review 2026-11-29 (D1 amended): the line that could not be parsed is
-    // kept commented out, so the next launch loads the file.
+    // kept commented out, so the next launch loads the file; review
+    // 2026-11-30: all three keys are written from the session.
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
-        "song_rail = true\n# ignored: what\n"
+        "song_rail = true\n# ignored: what\ncountdown_s = 3\npreview_volume = 80\n"
     );
     drop(r);
     let r = rig(d.settings(), 1100.0);

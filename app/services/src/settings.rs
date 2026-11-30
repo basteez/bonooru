@@ -12,7 +12,9 @@
 //! setting. Then (review 2026-11-29) a line that could not be parsed is
 //! written back commented out (`# ignored: <line>`), so the file loads on
 //! the next launch, and a file that could not be read at all is first moved
-//! aside to `settings.toml.bad`. Writes are atomic: a temp file with a name
+//! aside to `settings.toml.bad`. That first rewrite of a file ignored for a
+//! line writes all three keys with the session's values (review
+//! 2026-11-30), so the file holds what the app used. Writes are atomic: a temp file with a name
 //! of its own in the same directory, `sync_all`, then a rename over the
 //! file. Saves run on a background thread ([`Saver`]), never on the UI
 //! thread; only the newest pending save is kept.
@@ -96,6 +98,11 @@ pub struct SettingsFile {
     /// The file on disk could not be read (too large, not UTF-8, no
     /// permission): a save first moves it aside to [`bad_path`].
     pub unreadable: bool,
+    /// The file was read but not understood (a line could not be parsed),
+    /// so `values` are the defaults, not its lines' values: the first
+    /// rewrite writes all three keys from `values` (review 2026-11-30), so
+    /// the file and the session agree.
+    pub ignored: bool,
 }
 
 /// The prefix of a line that could not be parsed, written back commented
@@ -108,7 +115,6 @@ impl SettingsFile {
     pub fn with_song_rail(&self, on: bool) -> Self {
         self.with_value(
             SONG_RAIL,
-            &on.to_string(),
             UiSettings {
                 song_rail: on,
                 ..self.values
@@ -123,7 +129,6 @@ impl SettingsFile {
         let n = seconds.min(COUNTDOWN_MAX);
         self.with_value(
             COUNTDOWN_S,
-            &n.to_string(),
             UiSettings {
                 countdown_s: n,
                 ..self.values
@@ -138,7 +143,6 @@ impl SettingsFile {
         let n = percent.min(VOLUME_MAX);
         self.with_value(
             PREVIEW_VOLUME,
-            &n.to_string(),
             UiSettings {
                 preview_volume: n,
                 ..self.values
@@ -146,21 +150,34 @@ impl SettingsFile {
         )
     }
 
-    /// This file with `key = value`: the first `key` line is replaced (any
-    /// later one is dropped), a line that could not be parsed (or a key
-    /// given twice) is commented out (`# ignored: <line>`), every other
-    /// line is kept as it was; with no `key` line, one is appended. The
-    /// result always parses; `values` are the values it holds.
-    fn with_value(&self, key: &str, value: &str, values: UiSettings) -> Self {
-        let new_line = format!("{key} = {value}");
-        let mut lines = Vec::with_capacity(self.lines.len() + 1);
-        let mut placed = false;
+    /// This file with `key` set to its value in `values`: the first `key`
+    /// line is replaced (its trailing `# comment` kept; any later `key`
+    /// line is dropped), a line that could not be parsed (or a key given
+    /// twice) is commented out (`# ignored: <line>`), every other line is
+    /// kept as it was; with no `key` line, one is appended. When the file
+    /// was [`Self::ignored`] at load, all three keys are written that way
+    /// from `values` (the session's values; review 2026-11-30). The result
+    /// always parses; `values` are the values it holds.
+    fn with_value(&self, key: &str, values: UiSettings) -> Self {
+        let all = [
+            (SONG_RAIL, values.song_rail.to_string()),
+            (COUNTDOWN_S, values.countdown_s.to_string()),
+            (PREVIEW_VOLUME, values.preview_volume.to_string()),
+        ];
+        let set: Vec<&(&str, String)> = all
+            .iter()
+            .filter(|(k, _)| self.ignored || *k == key)
+            .collect();
+        let mut lines = Vec::with_capacity(self.lines.len() + set.len());
+        let mut placed: Vec<&str> = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
         for line in &self.lines {
-            if line_key(line) == Some(key) {
-                if !placed {
-                    lines.push(new_line.clone());
-                    placed = true;
+            if let Some(k) = line_key(line)
+                && let Some((k, v)) = set.iter().find(|(s, _)| *s == k)
+            {
+                if !placed.contains(k) {
+                    lines.push(replaced_line(line, k, v));
+                    placed.push(k);
                 }
                 continue;
             }
@@ -173,13 +190,16 @@ impl SettingsFile {
                 Ok(Some(_)) | Err(_) => lines.push(format!("{IGNORED_PREFIX}{line}")),
             }
         }
-        if !placed {
-            lines.push(new_line);
+        for (k, v) in set {
+            if !placed.contains(k) {
+                lines.push(format!("{k} = {v}"));
+            }
         }
         Self {
             lines,
             values,
             unreadable: self.unreadable,
+            ignored: false,
         }
     }
 
@@ -254,6 +274,18 @@ pub fn moved_line(reason: &str) -> String {
         "moved to=settings.toml.bad reason=\"{}\"",
         profiles::detail(reason)
     )
+}
+
+/// `key = value` in place of `line` (a `key` line), with the line's
+/// trailing `# comment` kept (review 2026-11-30, as the profile editor).
+fn replaced_line(line: &str, key: &str, value: &str) -> String {
+    let comment = line.split_once('=').and_then(|(_, rest)| {
+        let (before, comment) = rest.split_at(rest.find('#')?);
+        let gap = before.strip_prefix(before.trim_end()).unwrap_or_default();
+        let gap = if gap.is_empty() { " " } else { gap };
+        Some(format!("{gap}{comment}"))
+    });
+    format!("{key} = {value}{}", comment.unwrap_or_default())
 }
 
 /// The key of a `key = value` line, if it has the shape of one.
@@ -372,6 +404,7 @@ pub fn parse(text: &str) -> Result<SettingsFile, (Vec<String>, String)> {
         lines,
         values,
         unreadable: false,
+        ignored: false,
     })
 }
 
@@ -429,6 +462,7 @@ pub fn load_from(path: &Path) -> Loaded {
                     lines,
                     values: UiSettings::default(),
                     unreadable: false,
+                    ignored: true,
                 },
                 outcome: Outcome::Ignored(reason),
             },
