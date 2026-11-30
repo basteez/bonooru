@@ -66,6 +66,11 @@ pub fn nap_ms() -> u64 {
     0
 }
 
+pub fn checked_sub(a: u32, b: u32) -> u32 {
+    assert!(a >= b, "invariant");
+    a - b
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -92,6 +97,16 @@ mod tests {
     fn lookup_third() {
         let v = super::lookup(2).expect("third entry");
         assert!(v > 0, "positive");
+    }
+
+    #[test]
+    fn lookup_third_inline() {
+        assert_eq!(super::lookup(2).expect("third entry inline"), 30);
+    }
+
+    #[test]
+    fn subs() {
+        assert_eq!(super::checked_sub(5, 3), 2);
     }
 
     #[test]
@@ -174,8 +189,17 @@ check "an unwrap panic is not red" 1 '^\[P1\] PANIC (expected red) NO' -- \
     --id P1 --test lookup_second --file src/lib.rs --old '[10, 20, 30]' --new '[10]'
 check "an expect() panic is not red" 1 '^\[P3\] PANIC (expected red) NO.*third entry' -- \
     --id P3 --test lookup_third --file src/lib.rs --old '[10, 20, 30]' --new '[10, 20]'
+check "an expect() inside an assert is not red" 1 '^\[P4\] PANIC (expected red) NO.*third entry inline' -- \
+    --id P4 --test lookup_third_inline --file src/lib.rs --old '[10, 20, 30]' --new '[10, 20]'
+check "an assert in the code under test is not red" 1 '^\[P5\] PANIC (expected red) NO.*invariant' -- \
+    --id P5 --test subs --file src/lib.rs --old 'a >= b' --new 'a >= b + 10'
+check "two spellings of one file share one backup" 0 '^\[A1\] RED (expected red) ok' -- \
+    --id A1 --test saturates --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)' \
+    --file ./src/lib.rs --old 'x / 2' --new 'x / 3'
 check "should_panic test that no longer panics is red" 0 '^\[SP\] RED (expected red) ok - failed: tests::div_by_zero_panics;' -- \
-    --id SP --test div_by_zero_panics --file src/lib.rs --old 'if b == 0 {' --new 'if b == 99 {'
+    --id SP --test div_by_zero_panics --file src/lib.rs --old 'panic!("division by zero");' --new 'return 0;'
+check "should_panic test with another panic is not red" 1 '^\[SP2\] PANIC (expected red) NO.*attempt to divide by zero' -- \
+    --id SP2 --test div_by_zero_panics --file src/lib.rs --old 'if b == 0 {' --new 'if b == 99 {'
 check "a mistyped filter next to a good one" 1 '^\[T1\] ERROR (expected red) NO - baseline is NOTESTS.*--test saturatez matched no test' -- \
     --id T1 --test saturates --test saturatez --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)'
 check "--accept-panic" 0 '^\[P2\] PANIC (expected red) ok.*panic accepted' -- \
@@ -219,6 +243,15 @@ proof --id G2 --tset adds --file src/lib.rs --old 'x / 2' --new 'x / 3'
 EOF
 check "a bad proof in a spec is an ERROR row, the rest runs" 1 '| G2 | red | ERROR | NO | unknown proof option: --tset' -- \
     --spec "$work/bad-spec.sh"
+cat >"$work/typo-spec.sh" <<'EOF'
+proof --id Y1 --test saturates --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)'
+prof --id Y2 --test adds --file src/lib.rs --old 'x / 2' --new 'x / 3'
+proof --id Y3 --test saturates --file src/lib.rs --old 'a.saturating_add(b)' --new 'a.wrapping_add(b)'
+EOF
+check "a mistyped proof line is not dropped silently" 1 'ran 2 of 2 proof lines\|the spec ran' -- \
+    --spec "$work/typo-spec.sh"
+printf 'proof --id Z1 --test adds --file src/lib.rs --old "x / 2" --new "x / 3\n' >"$work/broken-spec.sh"
+check "a spec with a syntax error is refused" 2 'spec has a syntax error' -- --spec "$work/broken-spec.sh"
 
 case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*)
@@ -227,7 +260,7 @@ case "$(uname -s)" in
     *)
         start=$(date +%s)
         check "a hung test is TIMEOUT, not red" 1 '^\[H1\] TIMEOUT (expected red) NO' -- \
-            --timeout 5 --id H1 --test naps --file src/lib.rs --old $'u64 {\n    0\n}' --new $'u64 {\n    600_000\n}'
+            --timeout 10 --id H1 --test naps --file src/lib.rs --old $'u64 {\n    0\n}' --new $'u64 {\n    600_000\n}'
         if [ $(($(date +%s) - start)) -lt 60 ] && [ "$lib_before" = "$(cat src/lib.rs; printf x)" ]; then
             echo "ok   timeout: killed in time, file restored"
         else
