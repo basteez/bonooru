@@ -19,6 +19,7 @@ PC (desktop app) ──USB──▶ bridge (RP2040-Zero) ──UART──▶ con
 | `app/`                 | Desktop app, Rust + egui/eframe (Cargo project, ADR-008): score import, preview, playback, flasher |
 | `spikes/`              | Throwaway experiments (M2 timing / fingering checks)              |
 | `docs/`                | Reference docs used during development                            |
+| `tools/`               | Repo-wide dev tools: `red-proof.sh` runs the red proofs of new or changed Rust tests (E5-A1; usage in its header) |
 | `_bmad/`, `_bmad-output/` | BMad Method tooling and planning artifacts                     |
 
 ## Versioning and releases

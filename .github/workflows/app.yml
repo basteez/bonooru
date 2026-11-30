@@ -6,9 +6,9 @@
 # accesskit feature checks (G.8), `ocb-sim` never in the shipped graph and
 # serialport's libudev feature on (Story 4.4), the smoke run of the real
 # window with the serial worker (G.7, `worker=`) and the cargo-deny licence
-# and network-crate gate (G.9). The `probe-artifacts` job builds the
-# dev-only `ocb-probe` bench tool in release mode for Windows x64, Linux x64
-# and arm64 and macOS arm64 and uploads it, so the owner needs no toolchain
+# and network-crate gate (G.9), plus the red-proof script self-test
+# (E5-A1). The `probe-artifacts` job builds the dev-only `ocb-probe` bench
+# tool in release mode for Windows x64, Linux x64 and arm64 and macOS arm64 and uploads it, so the owner needs no toolchain
 # on the bench machines (Story 4.4 AC 9).
 # No path filter, like firmware.yml: the vectors are shared, so a firmware
 # change must run the app job too.
@@ -77,6 +77,12 @@ jobs:
 
       - name: Test (vectors, properties, purity, version, C.21-C.25, GUI G.1-G.6, G.10-G.13)
         run: cargo test --locked --workspace
+
+      # E5-A1: the red-proof script on a throwaway crate (real red, stays
+      # green, compile error, no test, unwrap panic, "-old" swap, restore
+      # with a fresh mtime, lock).
+      - name: Red-proof script self-test (E5-A1)
+        run: bash ../tools/red-proof-selftest.sh
 
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
