@@ -24,6 +24,7 @@ struct State {
     playing: Option<(Synth, Arc<Clock>, u64)>,
     finished: bool,
     volume: f32,
+    volume_changes: u32,
     plays: u32,
     stall_limit: Option<Duration>,
     idle_close: Option<Duration>,
@@ -152,7 +153,15 @@ impl FakeControl {
             .is_some_and(|s| s.playing.is_some() && !s.finished)
     }
 
-    /// The last play's volume.
+    /// How many volume changes reached the output (`Output::set_volume`;
+    /// a play's own volume is not one).
+    #[must_use]
+    pub fn volume_changes(&self) -> u32 {
+        self.lock().map_or(0, |s| s.volume_changes)
+    }
+
+    /// The volume of the last play, or the last volume change while it
+    /// played (Story 5.13 D4).
     #[must_use]
     pub fn volume(&self) -> f32 {
         self.lock().map_or(0.0, |s| s.volume)
@@ -204,6 +213,13 @@ impl Output for FakeOutput {
             s.finished = false;
             s.volume = volume;
             s.plays += 1;
+        }
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        if let Some(mut s) = self.0.lock() {
+            s.volume = volume;
+            s.volume_changes += 1;
         }
     }
 

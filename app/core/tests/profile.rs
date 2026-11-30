@@ -2,7 +2,8 @@
 //! bundled default parses and keeps its measured values; every validation
 //! rule refuses its bad value and names the field; schema and migration;
 //! the user-copy resolution (override, refusal, ignore, duplicate); the
-//! AD-15 timing floor; the one-parser source scan; a fuzz case. Pure: text
+//! AD-15 timing floor; the one-parser source scan; a fuzz case. C.44
+//! (Story 5.13): the `[timing]` line edit (`with_timing`, `reset_timing`). Pure: text
 //! in, values out (the bundled file is read here with `std::fs`, tests are
 //! not purity-scanned). No clock, no thread.
 
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use ocb_core::profile::{
     self, Button, Dpad, IgnoreReason, Migration, ProfileError, ProfileEvent, Source, StickDir,
-    UserFile,
+    Timing, TimingField, UserFile,
 };
 use proptest::prelude::*;
 
@@ -583,4 +584,271 @@ proptest! {
         let text = String::from_utf8_lossy(&bytes);
         let _ = profile::parse(&text);
     }
+}
+
+/// The bundled line of each timing field (`key = value`, unique).
+fn bundled_line(field: TimingField) -> String {
+    let b = profile::parse(&bundled()).unwrap();
+    format!("{} = {}", field.key(), field.get(&b.timing))
+}
+
+/// The lines of `a` and `b` that differ (same line count required).
+fn diff_lines(a: &str, b: &str) -> Vec<(usize, String, String)> {
+    let la: Vec<&str> = a.split_inclusive('\n').collect();
+    let lb: Vec<&str> = b.split_inclusive('\n').collect();
+    assert_eq!(la.len(), lb.len(), "line count changed");
+    la.iter()
+        .zip(&lb)
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .map(|(i, (x, y))| (i + 1, (*x).to_owned(), (*y).to_owned()))
+        .collect()
+}
+
+/// C.44: the five fields, their keys, units and steps; `get` reads the
+/// matching value.
+#[test]
+fn c44_timing_fields() {
+    let keys: Vec<&str> = TimingField::ALL.iter().map(|f| f.key()).collect();
+    assert_eq!(
+        keys,
+        [
+            "min_press_frames",
+            "min_gap_same_button_frames",
+            "modifier_lead_frames",
+            "max_sustain_ms",
+            "start_lead_ms"
+        ]
+    );
+    let t = Timing {
+        min_press_frames: 1,
+        min_gap_same_button_frames: 2,
+        modifier_lead_frames: 3,
+        max_sustain_ms: 4,
+        start_lead_ms: 5,
+    };
+    let got: Vec<u32> = TimingField::ALL.iter().map(|f| f.get(&t)).collect();
+    assert_eq!(got, [1, 2, 3, 4, 5]);
+    let frames: Vec<bool> = TimingField::ALL.iter().map(|f| f.in_frames()).collect();
+    assert_eq!(frames, [true, true, true, false, false]);
+    let steps: Vec<u32> = TimingField::ALL.iter().map(|f| f.step()).collect();
+    assert_eq!(steps, [1, 1, 1, 100, 50]);
+    assert_eq!(TimingField::MaxSustainMs.next(6000, true), Some(6100));
+    assert_eq!(TimingField::StartLeadMs.next(500, false), Some(450));
+    assert_eq!(TimingField::StartLeadMs.next(0, false), None);
+    assert_eq!(TimingField::ModifierLeadFrames.next(0, false), None);
+    assert_eq!(TimingField::MinPressFrames.next(u32::MAX, true), None);
+}
+
+/// C.44: `with_timing` on the bundled text changes only that key's line
+/// (the value token; comments and every other byte the same) and the
+/// result parses to the new value.
+#[test]
+fn c44_with_timing_edits_one_line() {
+    let b = bundled();
+    for (field, value) in [
+        (TimingField::MinPressFrames, 4),
+        (TimingField::MinGapSameButtonFrames, 6),
+        (TimingField::ModifierLeadFrames, 0),
+        (TimingField::MaxSustainMs, 5900),
+        (TimingField::StartLeadMs, 550),
+    ] {
+        let new = profile::with_timing(&b, field, value).unwrap();
+        let d = diff_lines(&b, &new);
+        assert_eq!(d.len(), 1, "{field:?}: {d:?}");
+        let (_, old_line, new_line) = &d[0];
+        assert_eq!(old_line, &format!("{}\n", bundled_line(field)));
+        assert_eq!(new_line, &format!("{} = {value}\n", field.key()));
+        let p = profile::parse(&new).unwrap();
+        assert_eq!(field.get(&p.timing), value);
+        // The other four fields keep their values.
+        let old = profile::parse(&b).unwrap();
+        for other in TimingField::ALL.into_iter().filter(|f| *f != field) {
+            assert_eq!(other.get(&p.timing), other.get(&old.timing));
+        }
+    }
+    // The same value: the same text.
+    assert_eq!(
+        profile::with_timing(&b, TimingField::MinPressFrames, 3).unwrap(),
+        b
+    );
+}
+
+/// C.44: a trailing comment and the indentation stay; CRLF files stay CRLF;
+/// a key of the same name in another table is not touched.
+#[test]
+fn c44_with_timing_keeps_comments_and_crlf() {
+    let text = edit(
+        "min_press_frames = 3\n",
+        "  min_press_frames   =  3   # three frames\n",
+    );
+    let new = profile::with_timing(&text, TimingField::MinPressFrames, 7).unwrap();
+    let d = diff_lines(&text, &new);
+    assert_eq!(
+        d,
+        [(
+            d[0].0,
+            "  min_press_frames   =  3   # three frames\n".to_owned(),
+            "  min_press_frames   =  7   # three frames\n".to_owned()
+        )]
+    );
+    // No space before the comment.
+    let text = edit("start_lead_ms = 500\n", "start_lead_ms=500#lead\n");
+    let new = profile::with_timing(&text, TimingField::StartLeadMs, 450).unwrap();
+    assert_eq!(diff_lines(&text, &new)[0].2, "start_lead_ms=450#lead\n");
+    // CRLF in, CRLF out (every line end kept).
+    let crlf = bundled().replace('\n', "\r\n");
+    let new = profile::with_timing(&crlf, TimingField::MaxSustainMs, 5000).unwrap();
+    assert_eq!(new.matches("\r\n").count(), crlf.matches("\r\n").count());
+    assert_eq!(new.matches('\n').count(), crlf.matches('\n').count());
+    assert!(new.contains("\r\nmax_sustain_ms = 5000\r\n"));
+    assert_eq!(profile::parse(&new).unwrap().timing.max_sustain_ms, 5000);
+    // A header with spaces and a comment still names the table.
+    let text = edit("[timing]\n", "[ timing ]  # mine\n");
+    let new = profile::with_timing(&text, TimingField::ModifierLeadFrames, 2).unwrap();
+    assert_eq!(profile::parse(&new).unwrap().timing.modifier_lead_frames, 2);
+}
+
+/// C.44: refused when the value breaks a rule (each bound, the AD-15 floor
+/// at load, the max sustain room) or when the key has no line in `[timing]`;
+/// the text is never returned then.
+#[test]
+fn c44_with_timing_refuses_invalid_values() {
+    let b = bundled();
+    for (field, value, named) in [
+        (TimingField::MinPressFrames, 1, "timing.min_press_frames"),
+        (TimingField::MinPressFrames, 178, "timing.max_sustain_ms"),
+        (TimingField::MinPressFrames, 601, "timing.min_press_frames"),
+        (
+            TimingField::MinGapSameButtonFrames,
+            1,
+            "timing.min_gap_same_button_frames",
+        ),
+        (
+            TimingField::MinGapSameButtonFrames,
+            355,
+            "timing.max_sustain_ms",
+        ),
+        (
+            TimingField::ModifierLeadFrames,
+            601,
+            "timing.modifier_lead_frames",
+        ),
+        (TimingField::MaxSustainMs, 183, "timing.max_sustain_ms"),
+        (TimingField::MaxSustainMs, 0, "timing.max_sustain_ms"),
+        (TimingField::MaxSustainMs, 600_001, "timing.max_sustain_ms"),
+        (TimingField::StartLeadMs, 600_001, "timing.start_lead_ms"),
+    ] {
+        let err = profile::with_timing(&b, field, value).unwrap_err();
+        match err {
+            ProfileError::Invalid { field: f, .. } => assert_eq!(f, named, "{field:?} {value}"),
+            other => panic!("{field:?} {value}: {other:?}"),
+        }
+    }
+    // The key is absent from `[timing]` (moved to another table).
+    let text = edit("modifier_lead_frames = 1\n", "");
+    let text = text.replacen("[cost]\n", "[cost]\nmodifier_lead_frames = 1\n", 1);
+    let err = profile::with_timing(&text, TimingField::ModifierLeadFrames, 2).unwrap_err();
+    assert_eq!(
+        err,
+        ProfileError::Invalid {
+            field: "timing.modifier_lead_frames".to_owned(),
+            value: "2".to_owned(),
+            rule: "no such line in the [timing] table".to_owned(),
+            line: None,
+        }
+    );
+    // A text that does not parse at all.
+    assert!(profile::with_timing("min_press_frames = 3", TimingField::MinPressFrames, 4).is_err());
+}
+
+/// C.44: the stepper check (`with_timing(..).is_ok()`, D5) agrees with
+/// `parse` on a hand edit at each bound and one step past it.
+#[test]
+fn c44_valid_steps_agree_with_parse() {
+    let b = bundled();
+    for (field, values) in [
+        (TimingField::MinPressFrames, &[1, 2, 177, 178, 600][..]),
+        (TimingField::MinGapSameButtonFrames, &[1, 2, 354, 355][..]),
+        (TimingField::ModifierLeadFrames, &[0, 600, 601][..]),
+        (TimingField::MaxSustainMs, &[183, 184, 600_000, 600_001][..]),
+        (TimingField::StartLeadMs, &[0, 600_000, 600_001][..]),
+    ] {
+        for v in values {
+            let by_hand = edit(
+                &format!("{}\n", bundled_line(field)),
+                &format!("{} = {v}\n", field.key()),
+            );
+            assert_eq!(
+                profile::with_timing(&b, field, *v).is_ok(),
+                profile::parse(&by_hand).is_ok(),
+                "{field:?} = {v}"
+            );
+        }
+    }
+    // The bounds themselves, as the modal sees them at 60 fps.
+    let ok = |f, v| profile::with_timing(&b, f, v).is_ok();
+    assert!(ok(TimingField::MinPressFrames, 2));
+    assert!(!ok(TimingField::MinPressFrames, 1));
+    assert!(ok(TimingField::MinPressFrames, 177));
+    assert!(!ok(TimingField::MinPressFrames, 178));
+    assert!(ok(TimingField::ModifierLeadFrames, 0));
+    assert!(ok(TimingField::MaxSustainMs, 184));
+    assert!(!ok(TimingField::MaxSustainMs, 183));
+}
+
+/// C.44: `reset_timing` writes the five values (other lines the same), even
+/// when the steps in between would be invalid one by one; refused when the
+/// result is invalid.
+#[test]
+fn c44_reset_timing() {
+    let b = bundled();
+    let bundled_timing = profile::parse(&b).unwrap().timing;
+    // A user copy with min press 2, min gap 2 and max sustain 100 ms (6
+    // frames = 2 x 2 + 2): resetting min press first (3) would break the
+    // room rule while max sustain is still 100 ms, so only the whole edit
+    // is checked.
+    let user = edit("min_press_frames = 3\n", "min_press_frames = 2 # short\n")
+        .replacen(
+            "min_gap_same_button_frames = 5\n",
+            "min_gap_same_button_frames = 2\n",
+            1,
+        )
+        .replacen("max_sustain_ms = 6000\n", "max_sustain_ms = 100\n", 1)
+        .replacen("start_lead_ms = 500\n", "start_lead_ms = 0\n", 1);
+    assert!(profile::parse(&user).is_ok());
+    assert!(
+        profile::with_timing(&user, TimingField::MinPressFrames, 3).is_err(),
+        "the first step alone is invalid"
+    );
+    let reset = profile::reset_timing(&user, &bundled_timing).unwrap();
+    assert_eq!(profile::parse(&reset).unwrap().timing, bundled_timing);
+    let d = diff_lines(&user, &reset);
+    assert_eq!(d.len(), 4, "{d:?}");
+    assert!(reset.contains("min_press_frames = 3 # short\n"));
+    // Reset of the bundled text: unchanged.
+    assert_eq!(profile::reset_timing(&b, &bundled_timing).unwrap(), b);
+    // An invalid target is refused.
+    let bad = Timing {
+        min_press_frames: 1,
+        ..bundled_timing
+    };
+    assert!(profile::reset_timing(&user, &bad).is_err());
+}
+
+/// C.44 (D2): the resolved profile carries the text it was parsed from.
+#[test]
+fn c44_resolved_text() {
+    let b = bundled();
+    let r = profile::resolve(&b, &[]).unwrap();
+    assert_eq!(r.text, b);
+    let mine = edit("min_press_frames = 3\n", "min_press_frames = 4\n");
+    let r = profile::resolve(&b, &[user("mine.toml", &mine)]).unwrap();
+    assert_eq!(
+        r.source,
+        Source::User {
+            file: "mine.toml".to_owned()
+        }
+    );
+    assert_eq!(r.text, mine);
 }

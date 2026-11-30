@@ -104,6 +104,12 @@ impl Output for RodioOutput {
         });
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        if let Some(v) = &self.current {
+            v.player.set_volume(volume);
+        }
+    }
+
     fn stop(&mut self) {
         self.fading.retain(|v| !v.ended.load(Ordering::Relaxed));
         if let Some(v) = self.current.take() {

@@ -17,7 +17,8 @@ use serde::Deserialize;
 /// The schema this version reads and writes.
 pub const SCHEMA: u32 = 2;
 
-/// The message shown when a user copy is refused (Story 5.13 shows it).
+/// The message shown when a user copy is refused (the Settings modal,
+/// Story 5.13).
 pub const USER_REFUSED_MESSAGE: &str =
     "This mapping profile can't be read by this version. Defaults are in use.";
 
@@ -725,13 +726,17 @@ pub enum ProfileEvent {
     Ignored { file: String, reason: IgnoreReason },
 }
 
-/// The profile in use, where it came from, and what happened to each user
-/// file (in file-name order).
+/// The profile in use, where it came from, its text, and what happened to
+/// each user file (in file-name order).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
     pub profile: Profile,
     pub source: Source,
     pub events: Vec<ProfileEvent>,
+    /// The text the profile in use was parsed from (the user copy's, or the
+    /// bundled one): the Settings modal edits it with [`with_timing`]
+    /// (Story 5.13 D2).
+    pub text: String,
 }
 
 impl Resolved {
@@ -756,7 +761,7 @@ pub fn resolve(bundled: &str, user: &[UserFile]) -> Result<Resolved, ProfileErro
     let default = parse(bundled)?;
     let mut files: Vec<&UserFile> = user.iter().collect();
     files.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut chosen: Option<(Profile, String)> = None;
+    let mut chosen: Option<(Profile, String, String)> = None;
     let mut events = Vec::new();
     for f in files {
         let parsed = match &f.text {
@@ -780,19 +785,207 @@ pub fn resolve(bundled: &str, user: &[UserFile]) -> Result<Resolved, ProfileErro
                 file: f.name.clone(),
                 reason: IgnoreReason::Duplicate,
             }),
-            Ok(p) => chosen = Some((p, f.name.clone())),
+            Ok(p) => {
+                let text = f.text.as_deref().unwrap_or_default().to_owned();
+                chosen = Some((p, f.name.clone(), text));
+            }
         }
     }
     Ok(match chosen {
-        Some((profile, file)) => Resolved {
+        Some((profile, file, text)) => Resolved {
             profile,
             source: Source::User { file },
             events,
+            text,
         },
         None => Resolved {
             profile: default,
             source: Source::Bundled,
             events,
+            text: bundled.to_owned(),
         },
     })
+}
+
+/// One of the five `[timing]` values the Settings modal edits (Story 5.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TimingField {
+    MinPressFrames,
+    MinGapSameButtonFrames,
+    ModifierLeadFrames,
+    MaxSustainMs,
+    StartLeadMs,
+}
+
+impl TimingField {
+    /// The five, in the file's (and the modal's) order.
+    pub const ALL: [Self; 5] = [
+        Self::MinPressFrames,
+        Self::MinGapSameButtonFrames,
+        Self::ModifierLeadFrames,
+        Self::MaxSustainMs,
+        Self::StartLeadMs,
+    ];
+
+    /// The key in the `[timing]` table.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::MinPressFrames => "min_press_frames",
+            Self::MinGapSameButtonFrames => "min_gap_same_button_frames",
+            Self::ModifierLeadFrames => "modifier_lead_frames",
+            Self::MaxSustainMs => "max_sustain_ms",
+            Self::StartLeadMs => "start_lead_ms",
+        }
+    }
+
+    /// The value in `timing`.
+    #[must_use]
+    pub fn get(self, timing: &Timing) -> u32 {
+        match self {
+            Self::MinPressFrames => timing.min_press_frames,
+            Self::MinGapSameButtonFrames => timing.min_gap_same_button_frames,
+            Self::ModifierLeadFrames => timing.modifier_lead_frames,
+            Self::MaxSustainMs => timing.max_sustain_ms,
+            Self::StartLeadMs => timing.start_lead_ms,
+        }
+    }
+
+    /// Counted in frames (else in ms).
+    #[must_use]
+    pub fn in_frames(self) -> bool {
+        matches!(
+            self,
+            Self::MinPressFrames | Self::MinGapSameButtonFrames | Self::ModifierLeadFrames
+        )
+    }
+
+    /// The stepper's step: 1 frame, 100 ms (max sustain), 50 ms (start
+    /// lead).
+    #[must_use]
+    pub fn step(self) -> u32 {
+        match self {
+            Self::MaxSustainMs => 100,
+            Self::StartLeadMs => 50,
+            _ => 1,
+        }
+    }
+
+    /// The next value one step down (`up` false) or up from `current`, if
+    /// it is a number at all (0 has no step down).
+    #[must_use]
+    pub fn next(self, current: u32, up: bool) -> Option<u32> {
+        if up {
+            current.checked_add(self.step())
+        } else {
+            current.checked_sub(self.step())
+        }
+    }
+}
+
+/// The byte range of a line's value token in `line` (after `=`, up to the
+/// first space or `#`), when `line` is `key = value`.
+fn value_span(line: &str, key: &str) -> Option<(usize, usize)> {
+    let (k, _) = line.split_once('=')?;
+    if k.trim() != key {
+        return None;
+    }
+    let after = k.len() + 1;
+    let rest = line.get(after..)?;
+    let start = after + (rest.len() - rest.trim_start().len());
+    let token = line.get(start..)?;
+    let len = token
+        .find(|c: char| c.is_whitespace() || c == '#')
+        .unwrap_or(token.len());
+    (len > 0).then_some((start, start + len))
+}
+
+/// Whether `line` is a table header, and its name (`[timing]` → `timing`,
+/// `[[songs]]` → `[songs]`), a trailing comment allowed.
+fn header_name(line: &str) -> Option<&str> {
+    let t = line.split('#').next().unwrap_or_default().trim();
+    let inner = t.strip_prefix('[')?.strip_suffix(']')?;
+    Some(inner.trim())
+}
+
+/// `text` with the `[timing]` key of `field` set to `value`: only the value
+/// token of that line changes (its indentation, a trailing comment and the
+/// line end, CRLF or LF, are kept). No validation.
+fn replace_timing(text: &str, field: TimingField, value: u32) -> Result<String, ProfileError> {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut in_timing = false;
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        if let Some(name) = header_name(line) {
+            in_timing = name == "timing";
+        } else if in_timing
+            && !done
+            && let Some((a, b)) = value_span(line, field.key())
+        {
+            out.push_str(line.get(..a).unwrap_or_default());
+            out.push_str(&value.to_string());
+            out.push_str(line.get(b..).unwrap_or_default());
+            done = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    if done {
+        Ok(out)
+    } else {
+        Err(ProfileError::invalid(
+            format!("timing.{}", field.key()),
+            value,
+            "no such line in the [timing] table",
+        ))
+    }
+}
+
+/// `text` with the `[timing]` value of `field` set to `value` (Story 5.13
+/// D2): a line edit, so the owner's comments and every other byte stay as
+/// they were, then the result is parsed and validated. Only valid text is
+/// returned.
+///
+/// # Errors
+///
+/// The key has no `key = value` line in `[timing]`, or the new text breaks
+/// a rule of [`parse`] (a bound, the AD-15 floor, the max sustain room).
+pub fn with_timing(text: &str, field: TimingField, value: u32) -> Result<String, ProfileError> {
+    let new = replace_timing(text, field, value)?;
+    check_timing(&new, &[(field, value)])?;
+    Ok(new)
+}
+
+/// `text` with the five timing values of `timing` (Reset to defaults,
+/// Story 5.13): the five lines edited, every other line kept, then parsed
+/// and validated once (the steps in between need not be valid).
+///
+/// # Errors
+///
+/// As [`with_timing`].
+pub fn reset_timing(text: &str, timing: &Timing) -> Result<String, ProfileError> {
+    let mut new = text.to_owned();
+    let mut want = Vec::with_capacity(TimingField::ALL.len());
+    for field in TimingField::ALL {
+        let v = field.get(timing);
+        new = replace_timing(&new, field, v)?;
+        want.push((field, v));
+    }
+    check_timing(&new, &want)?;
+    Ok(new)
+}
+
+/// `text` parses and holds the `want` values.
+fn check_timing(text: &str, want: &[(TimingField, u32)]) -> Result<(), ProfileError> {
+    let p = parse(text)?;
+    for (field, v) in want {
+        if field.get(&p.timing) != *v {
+            return Err(ProfileError::invalid(
+                format!("timing.{}", field.key()),
+                v,
+                "the edit did not reach the value read",
+            ));
+        }
+    }
+    Ok(())
 }

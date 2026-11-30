@@ -118,20 +118,44 @@ fn g27_new_loads_through_the_adapter() {
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let new = squash(fn_body(&code, "pub fn new("));
     let build = squash(fn_body(&code, "fn build("));
+    // Story 5.13 (on purpose): `App::new` goes through `real_profiles`,
+    // which loads the real config dir's copies with `profile_dir` (the
+    // adapter's `load_from`, and the profile thread) or takes the bundled
+    // default on a platform with no config dir.
     assert!(
-        new.contains("profiles::load()"),
-        "App::new must call profiles::load()"
+        new.contains(".real_profiles()"),
+        "App::new must call real_profiles()"
     );
+    let real = squash(fn_body(&code, "fn real_profiles("));
+    assert!(real.contains("profiles::user_profiles_dir()"), "{real}");
+    assert!(
+        real.contains("self.profile_dir(dir,profiles::system_opener())"),
+        "{real}"
+    );
+    assert!(real.contains("profiles::bundled_only()"), "{real}");
+    // Review 2026-11-30 (on purpose): `profile_dir` and the tests'
+    // `profile_dir_with` both load through `profiles_in`.
+    let dir = squash(fn_body(&code, "pub fn profile_dir("));
+    assert!(dir.contains("self.profiles_in(dir,worker)"), "{dir}");
+    let with = squash(fn_body(&code, "pub fn profile_dir_with("));
+    assert!(
+        with.contains("self.profiles_in(dir,Some(worker))"),
+        "{with}"
+    );
+    let load = squash(fn_body(&code, "fn profiles_in("));
+    assert!(load.contains("profiles::load_from(&dir)"), "{load}");
     assert_eq!(
-        squash(&code).matches("profiles::load()").count(),
+        squash(&code).matches("profiles::load_from(").count(),
         1,
-        "only App::new loads"
+        "only profiles_in loads"
     );
+    assert!(!squash(&code).contains("profiles::load()"));
+    assert_eq!(squash(&code).matches(".real_profiles()").count(), 1);
     assert!(
         build.contains("profiles::bundled_only()"),
         "build must use the bundled default"
     );
-    assert!(!build.contains("profiles::load()"));
+    assert!(!build.contains("profiles::load_from("));
     assert_eq!(
         profiles::log_lines(&profiles::bundled_only()),
         vec![

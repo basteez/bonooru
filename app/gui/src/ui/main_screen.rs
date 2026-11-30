@@ -93,7 +93,7 @@ pub fn show_with(
         ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id.name()), |ui| {
             paint_region(ui, id, rect, card);
             if id == RegionId::Status {
-                status_strip::show(ui, rect, leds);
+                out.status = status_strip::show(ui, rect, leds);
             }
             if id == RegionId::Song && rail {
                 out.rail = song_rail::show(
@@ -177,6 +177,8 @@ pub struct MainOutput {
     pub note_view: NoteViewOutput,
     /// The song rail's expand requests (Story 5.12).
     pub rail: RailOutput,
+    /// The status strip's gear (Story 5.13).
+    pub status: status_strip::StatusOutput,
 }
 
 /// Where the gamepad hint goes for the main-screen content rect `content`

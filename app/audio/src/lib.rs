@@ -122,6 +122,8 @@ pub trait Output: Send {
     /// Plays `synth` at `volume`; the source counts its frames into `clock`
     /// for `generation`. Replaces anything playing.
     fn play(&mut self, synth: Synth, volume: f32, clock: Arc<Clock>, generation: u64);
+    /// Changes the volume of what plays now (Story 5.13 D4).
+    fn set_volume(&mut self, volume: f32);
     /// Stops what plays (with a short fade-out, no click).
     fn stop(&mut self);
     /// True once the synth has run out.
@@ -162,6 +164,9 @@ pub enum Command {
     },
     /// Stop what plays.
     Stop,
+    /// Change the volume (0.0–1.0) of what plays now; the next `Play`
+    /// brings its own (Story 5.13 D4).
+    SetVolume(f32),
     /// End the thread.
     Shutdown,
 }
@@ -227,6 +232,12 @@ impl AudioHandle {
     /// Asks to stop; false when the queue is full or the thread is gone.
     pub fn try_stop(&self) -> bool {
         self.submit(Command::Stop)
+    }
+
+    /// Asks to change the volume of what plays now (clamped to 0.0–1.0);
+    /// false when the queue is full or the thread is gone (Story 5.13 D4).
+    pub fn try_set_volume(&self, volume: f32) -> bool {
+        self.submit(Command::SetVolume(clamp_volume(volume)))
     }
 
     /// The next event, if one is ready.
@@ -305,6 +316,11 @@ struct Playing {
     /// The clock's frames at the last check, and when they last moved.
     frames: u64,
     moved: Instant,
+}
+
+/// A volume in 0.0–1.0 (NaN is silence).
+fn clamp_volume(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
 }
 
 struct AudioThread {
@@ -422,6 +438,7 @@ impl AudioThread {
                     volume,
                 }) => self.play(id, tones, from_us, volume),
                 Ok(Command::Stop) => self.stop(),
+                Ok(Command::SetVolume(v)) => self.set_volume(v),
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                     if let Some(o) = self.output.as_mut() {
                         o.stop();
@@ -506,6 +523,7 @@ impl AudioThread {
         self.clock.frames.store(0, Ordering::Relaxed);
         self.clock.from_us.store(from_us, Ordering::Relaxed);
         self.clock.rate.store(rate, Ordering::Relaxed);
+        let volume = clamp_volume(volume);
         out.play(
             Synth::new(tones, from_us, rate),
             volume,
@@ -518,6 +536,16 @@ impl AudioThread {
             moved: Instant::now(),
         });
         self.emit(Event::Started { id, from_us });
+    }
+
+    /// Applies `volume` to what plays now (a `Play` brings its own).
+    fn set_volume(&mut self, volume: f32) {
+        let v = clamp_volume(volume);
+        if self.playing.is_some()
+            && let Some(o) = self.output.as_mut()
+        {
+            o.set_volume(v);
+        }
     }
 
     fn stop_quietly(&mut self) {

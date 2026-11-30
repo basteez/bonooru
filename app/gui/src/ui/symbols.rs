@@ -1,7 +1,8 @@
 //! The painted symbols (Story 4.3 AC 8, D9; the D-pad's left and right
 //! triangles from Story 4.8, which paints D-pad down with `ChevronDown`, the
-//! same shape; the song rail's four icons from Story 5.12, specified in
-//! `DESIGN.md` without a mock): no bundled font covers
+//! same shape; the song rail's four icons from Story 5.12 and the Settings
+//! gear and close cross from Story 5.13, specified in `DESIGN.md` without a
+//! mock): no bundled font covers
 //! them all, so they are always painted, never typed. Original shapes after
 //! the approved mocks (`mockups/key-dialogs.html`,
 //! `directions-oot-2026-11-20.html`). Painting adds no accessibility node;
@@ -54,11 +55,16 @@ pub enum Symbol {
     Transpose,
     /// A metronome: a trapezoid with a needle (the song rail's Tempo).
     Metronome,
+    /// A gear: a ring with eight teeth (the status strip's Settings, Story
+    /// 5.13).
+    Gear,
+    /// An × of two strokes (a dialog's Close, Story 5.13).
+    Close,
 }
 
 impl Symbol {
     /// Every symbol, in the gallery's order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Play,
         Self::Stop,
         Self::ToStart,
@@ -78,6 +84,8 @@ impl Symbol {
         Self::Tracks,
         Self::Transpose,
         Self::Metronome,
+        Self::Gear,
+        Self::Close,
     ];
 
     /// The Unicode character this symbol stands for: for tests and docs
@@ -106,6 +114,8 @@ impl Symbol {
             Self::Tracks => '☰',
             Self::Transpose => '⇅',
             Self::Metronome => '⏲',
+            Self::Gear => '⚙',
+            Self::Close => '×',
         }
     }
 
@@ -132,6 +142,8 @@ impl Symbol {
             Self::Tracks => "Track",
             Self::Transpose => "Transpose",
             Self::Metronome => "Tempo",
+            Self::Gear => "Settings",
+            Self::Close => "Close",
         }
     }
 }
@@ -351,6 +363,32 @@ fn geometry(symbol: Symbol) -> ((f32, f32), Vec<Prim>) {
                 Prim::Line(vec![p(10.0, 15.0), p(17.0, 2.0)], 1.5),
             ],
         ),
+        // Story 5.13, a 20 × 20 box: a 2.5 pt ring (radius 5) and eight
+        // convex teeth (3 pt wide, radius 6 to 9) around it.
+        Symbol::Gear => {
+            let c = p(10.0, 10.0);
+            let mut prims = vec![Prim::Loop(ellipse(c, 5.0, 5.0, 0.0, 16), 2.5)];
+            for k in 0..8 {
+                let a = std::f32::consts::TAU * (k as f32) / 8.0;
+                let (dir, side) = (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()));
+                let (r0, r1, half) = (6.0, 9.0, 1.5);
+                prims.push(Prim::Fill(vec![
+                    c + dir * r0 - side * half,
+                    c + dir * r1 - side * half,
+                    c + dir * r1 + side * half,
+                    c + dir * r0 + side * half,
+                ]));
+            }
+            ((20.0, 20.0), prims)
+        }
+        // Two 1.5 pt diagonals.
+        Symbol::Close => (
+            (20.0, 20.0),
+            vec![
+                Prim::Line(vec![p(4.0, 4.0), p(16.0, 16.0)], 1.5),
+                Prim::Line(vec![p(16.0, 4.0), p(4.0, 16.0)], 1.5),
+            ],
+        ),
     }
 }
 
@@ -475,10 +513,10 @@ mod tests {
         let mut g: Vec<char> = Symbol::ALL.iter().map(|s| s.glyph()).collect();
         g.sort_unstable();
         g.dedup();
-        assert_eq!(g.len(), 19);
+        assert_eq!(g.len(), 21);
         assert_eq!(
             g.iter().collect::<String>().chars().count(),
-            "▶■⏮▾▲⌫↵↑↓♯♪↶↷◀▸\u{1f5c0}☰⇅⏲".chars().count()
+            "▶■⏮▾▲⌫↵↑↓♯♪↶↷◀▸\u{1f5c0}☰⇅⏲⚙×".chars().count()
         );
         for s in Symbol::ALL {
             assert!(!has_glyph(s.name()), "{:?} name has a glyph", s);

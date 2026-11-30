@@ -163,7 +163,8 @@ fn g36_listen_plays_and_stops() {
     assert!(r.has("preview", "device open rate=48000"));
     assert!(r.h.state().preview().playing());
     assert!(r.fake.playing());
-    assert!((r.fake.volume() - ocb_app::preview::PREVIEW_VOLUME).abs() < f32::EPSILON);
+    // The default `preview_volume` (Story 5.13): 80 %.
+    assert!((r.fake.volume() - 0.8).abs() < f32::EPSILON);
     // Toggled on while playing.
     let node = r.h.get_by_role_and_label(Role::Button, LISTEN_LABEL);
     assert_eq!(

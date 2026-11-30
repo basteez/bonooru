@@ -6,7 +6,8 @@
 //! shutdown. Events are awaited with a bounded poll (20 s, `yield_now`),
 //! never a sleep (E4-A4); the clock moves only when the test advances the
 //! fake. The few real-time waits are lower bounds (a watchdog limit) or
-//! negative checks, which can only pass late, never flake.
+//! negative checks, which can only pass late, never flake. Story 5.13 D4:
+//! the live volume (`try_set_volume`).
 
 #![allow(
     clippy::unwrap_used,
@@ -388,4 +389,57 @@ fn g37_backlog_keeps_every_state_event() {
         assert!(matches!(got[i + 1], Event::Stopped { id: s, .. } if s == id));
     }
     assert!(h.shut_down(Duration::from_secs(5)));
+}
+
+/// Story 5.13 D4: a volume change while a play runs reaches the output at
+/// once, with no new play; it is clamped; the next play brings its own
+/// volume; a change while idle touches nothing; at 0 the play still runs.
+#[test]
+fn g37_set_volume_while_playing() {
+    let (mut h, fake) = rig();
+    assert!(h.try_play(1, tones(), 0, 0.8));
+    assert_eq!(next(&h), opened());
+    assert_eq!(next(&h), Event::Started { id: 1, from_us: 0 });
+    assert!((fake.volume() - 0.8).abs() < f32::EPSILON);
+    assert!(h.try_set_volume(0.7));
+    until("volume 0.7", || (fake.volume() - 0.7).abs() < f32::EPSILON);
+    assert_eq!(fake.plays(), 1, "no new play");
+    assert!(fake.playing());
+    // Clamped (and NaN is silence).
+    assert!(h.try_set_volume(1.5));
+    until("volume 1.0", || (fake.volume() - 1.0).abs() < f32::EPSILON);
+    assert!(h.try_set_volume(f32::NAN));
+    until("volume 0", || fake.volume() == 0.0);
+    // Silent, but the play goes on: the clock moves.
+    fake.advance_us(100_000);
+    assert_eq!(h.position_us(), 100_000);
+    assert!(fake.playing());
+    assert_eq!(fake.plays(), 1);
+    // Stopped: a change while idle does not reach the output.
+    assert!(h.try_stop());
+    assert_eq!(
+        next(&h),
+        Event::Stopped {
+            id: 1,
+            at_us: 100_000
+        }
+    );
+    // Review 2026-11-30: a value of its own (0.3, not the next play's), and
+    // the count of changes that reached the output: none while idle (the
+    // play after it is a barrier, the thread runs commands in order).
+    let changes = fake.volume_changes();
+    assert_eq!(changes, 3);
+    assert!(h.try_set_volume(0.3));
+    // The next play brings the app's current volume.
+    assert!(h.try_play(2, tones(), 0, 0.4));
+    assert_eq!(next(&h), Event::Started { id: 2, from_us: 0 });
+    assert_eq!(
+        fake.volume_changes(),
+        changes,
+        "the idle change reached nothing"
+    );
+    assert!((fake.volume() - 0.4).abs() < f32::EPSILON);
+    assert_eq!(fake.plays(), 2);
+    assert!(h.shut_down(Duration::from_secs(5)));
+    assert!(!h.try_set_volume(0.5));
 }
