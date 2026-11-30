@@ -4,7 +4,7 @@ baseline_commit: 052eb92
 
 # Story 6.1: Play from start streams the song to the Switch
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -139,7 +139,7 @@ No new crate in this story: `Arc` is std; `ocb-sim` is already a dev-dependency.
 
 ### Deferred, not in this story
 
-Play from cursor and full gating with fix lines (6.2), the confirm (6.3), the countdown (6.4), STOP live/locks/live view/playhead from STATUS (6.5), the banner and Resume (6.6), the end card and A.1 (6.7), Cmd/Ctrl+Shift+Enter (6.2).
+Song edits during a play (H.44 2026-11-30: a tempo change 70 % → 100 % during play id=3 recompiled the song while the piece in flight played on unchanged and ended `done`) are intended in 6.1 (D9: the piece is an immutable copy); locking the song panel during a play is Story 6.5 (UX-DR44). Play from cursor and full gating with fix lines (6.2), the confirm (6.3), the countdown (6.4), STOP live/locks/live view/playhead from STATUS (6.5), the banner and Resume (6.6), the end card and A.1 (6.7), Cmd/Ctrl+Shift+Enter (6.2).
 
 ### Project Structure Notes
 
@@ -402,5 +402,6 @@ Gates: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targe
 - 2026-11-30: Story 6.1 implemented (streamer, Play from start, STOP/NAK/tempo paths, C.46, G.43, G.44, H.44 row); status review.
 - 2026-11-30: Code review fixes (D2, D8, D11, D12, AC 8 amended; see Completion Notes).
 - 2026-11-30: Second review fixes (D14 added; D8, D11, AC 6 amended).
+- 2026-11-30: H.44 PASS on the Switch (owner); status done.
 - 2026-11-30: CI fix for G.44 (CRLF-safe source check, faster fake ticks, 90 s stuck-wait bound).
 - 2026-11-30: Third review (fix commit only): 0 high, 2 medium, 5 low; fixed the shutdown STOP log and flush (D14 amended), the shutdown batch end order, the `Stopping` flush, two comments; red proofs C25–C27 added; the rest declared (E5-A3).

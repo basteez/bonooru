@@ -93,7 +93,7 @@ development_status:
   epic-5-retrospective: done
 
   epic-6: in-progress
-  6-1-play-from-start-streams-the-song-to-the-switch: review
+  6-1-play-from-start-streams-the-song-to-the-switch: done
   6-2-play-from-cursor-and-full-play-gating: backlog
   6-3-readiness-confirm: backlog
   6-4-countdown: backlog
