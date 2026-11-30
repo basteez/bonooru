@@ -2406,6 +2406,8 @@ impl eframe::App for App {
                     // from the panel has released its hold by now. Never in
                     // a STOP frame.
                     if out.play_start_clicked {
+                        // (`out.stop_clicked` made `stop` Some, so
+                        // `stop_done` covers it; kept as a guard.)
                         if stop_done || out.stop_clicked {
                             self.log.log("play", play::refused_line(Refused::Stop));
                         } else {

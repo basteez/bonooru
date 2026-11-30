@@ -560,9 +560,15 @@ fn c46_shutdown_mid_piece_is_closed() {
         stop_writes(&g).iter().any(|&w| w >= t),
         "no STOP before the close"
     );
+    let stops = g.lines("stop");
+    assert!(stops.contains(&format!("sent port={CU}")), "{stops:?}");
 
+    // A Play in the shutdown's batch, also while another play runs: its
+    // end is the one the last snapshot keeps.
     let mut g = Rig::new(vec![bridge()]);
     g.ready();
+    g.play(13, &piece(100));
+    g.r.run_until(g.r.clock.now_us() + 100_000);
     g.play(14, &piece(10));
     g.send(WorkerCommand::Shutdown);
     assert_eq!(g.until_end(14, 100_000).reason, PlayEndReason::Closed);

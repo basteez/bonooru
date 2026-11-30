@@ -582,7 +582,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         // either taken now or left for the next pass, never read and thrown
         // away. A `Shutdown` anywhere wins: a STOP queued with it is not
         // sent, the close lowers DTR, which aborts DIRECT on the controller
-        // (AD-5). A dropped handle (every sender gone, the queue drained)
+        // (AD-5); a running play gets a STOP before the close (D14: PLAYING
+        // does not abort on the DTR edge). A dropped handle (every sender gone, the queue drained)
         // is a shutdown too, so a worker never outlives its owner.
         let mut commands: Vec<WorkerCommand> = Vec::new();
         let mut disconnected = false;
@@ -603,12 +604,14 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             // running play gets a STOP before the port closes; a Play in
             // this batch gets its end (E5-A4).
             self.stop_before_close();
+            self.close(now);
+            // After the close's own end, so each batch Play's end is the
+            // last one written (the snapshot keeps one end).
             for cmd in &commands {
                 if let WorkerCommand::Play { id, .. } = cmd {
                     self.refuse_closed(*id);
                 }
             }
-            self.close(now);
             self.shutdown = true;
             self.dirty = true;
             self.publish();
@@ -1251,8 +1254,15 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         }
     }
 
-    /// A STOP for the running (or waiting) play, written and flushed before
-    /// the port closes (shutdown).
+    /// The flushes tried for the shutdown STOP (each bounded by the port's
+    /// own budget of a few ms), so quitting never hangs.
+    const SHUTDOWN_FLUSHES: usize = 25;
+
+    /// D14: a STOP for the running play (a waiting Play has started nothing
+    /// on the controller), written and flushed before the port closes; a
+    /// STOP the session already queued itself (phase `Stopping`) is flushed
+    /// too. Best effort: `stop sent` only when every byte went out, else
+    /// `stop dropped reason=queue_full|write_stalled`.
     fn stop_before_close(&mut self) {
         if self.stream.is_none() {
             return;
@@ -1260,18 +1270,40 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         let Some(c) = self.conn.as_mut() else {
             return;
         };
-        if c.session.phase() != Phase::Connected {
-            return;
+        match c.session.phase() {
+            Phase::Connected => {
+                let _ = c.session.stop();
+            }
+            Phase::Stopping => {}
+            Phase::Opening | Phase::Incompatible | Phase::Closed => return,
         }
-        let _ = c.session.stop();
         let now = self.clock.now_us();
+        let mut queued = true;
         while let Some(bytes) = c.session.poll_transmit(now) {
             if c.port.queue(&bytes) {
                 self.counters.frames_written += 1;
+            } else {
+                queued = false;
             }
         }
-        let _ = c.port.flush(&self.clock);
-        self.log.log("stop", format!("sent port={}", c.name));
+        let mut lost = false;
+        for _ in 0..Self::SHUTDOWN_FLUSHES {
+            if c.port.pending() == 0 {
+                break;
+            }
+            if c.port.flush(&self.clock).is_err() {
+                lost = true;
+                break;
+            }
+        }
+        let line = if !queued {
+            format!("dropped reason=queue_full port={}", c.name)
+        } else if lost || c.port.pending() > 0 {
+            format!("dropped reason=write_stalled port={}", c.name)
+        } else {
+            format!("sent port={}", c.name)
+        };
+        self.log.log("stop", line);
     }
 
     /// A Play of a shutdown batch: ended `closed` with its id.
