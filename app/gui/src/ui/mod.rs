@@ -13,6 +13,7 @@ pub mod modal;
 pub mod note_view;
 pub mod paint;
 pub mod roll;
+pub mod settings_modal;
 pub mod song_panel;
 pub mod song_rail;
 pub mod status_strip;

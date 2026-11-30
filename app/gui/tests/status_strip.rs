@@ -267,10 +267,13 @@ fn g15_longest_labels_fit() {
     }
 }
 
+/// Story 5.13 (on purpose): the gear is there now, a Button "Settings"
+/// (painted, no text); the "Set up / Reflash…" link still is not (Epic 8).
 #[test]
-fn g15_no_gear_no_setup_link() {
+fn g15_gear_no_setup_link() {
     let h = host(1280.0, 800.0, 1.0, all_ok());
-    assert!(h.query_by_label("Settings").is_none());
+    let gear = h.get_by_role_and_label(Role::Button, "Settings");
+    assert!(!gear.accesskit_node().is_disabled());
     assert!(h.query_by_label_contains("Set up").is_none());
     assert!(h.query_by_label_contains("Reflash").is_none());
     for (t, _, _) in text_shapes(&h) {
@@ -279,7 +282,7 @@ fn g15_no_gear_no_setup_link() {
             "{t}"
         );
     }
-    // The strip has exactly the brand and the three LEDs.
+    // The strip has exactly the brand, the three LEDs and the gear.
     let s = strip(&h);
     let in_strip = h
         .query_all(egui_kittest::kittest::by())
@@ -292,7 +295,7 @@ fn g15_no_gear_no_setup_link() {
         })
         .filter(|n| common::inside(n.rect(), s, 0.5))
         .count();
-    assert_eq!(in_strip, 4);
+    assert_eq!(in_strip, 5);
 }
 
 #[test]

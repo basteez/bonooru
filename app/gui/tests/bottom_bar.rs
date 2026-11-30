@@ -480,6 +480,13 @@ fn g19_accesskit() {
         // Story 5.12: the song panel's collapse chevron (this harness's
         // content is compact at both sizes).
         pad.push(ocb_app::ui::song_rail::COLLAPSE);
+        // Story 5.13: the status strip's gear (on purpose).
+        pad.push(ocb_app::ui::status_strip::SETTINGS);
+        assert!(
+            h.query_by_label(ocb_app::ui::status_strip::SETTINGS)
+                .is_some(),
+            "{w}: the gear"
+        );
         assert!(
             h.query_by_label(ocb_app::ui::song_rail::COLLAPSE).is_some(),
             "{w}: the collapse chevron"

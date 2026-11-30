@@ -5,7 +5,8 @@
 //! (`core/tests/profile.rs::c30_one_parser`).
 //!
 //! Story 5.12 stores `song_rail` (the collapsed song panel); Story 5.13 adds
-//! keys with the same reader. The file's other lines are kept verbatim and
+//! `countdown_s` and `preview_volume` (the Settings modal) with the same
+//! reader and writer. The file's other lines are kept verbatim and
 //! in order on a rewrite. A file that cannot be read or parsed is ignored
 //! (the defaults apply) and never overwritten until the owner changes a
 //! setting. Then (review 2026-11-29) a line that could not be parsed is
@@ -17,16 +18,15 @@
 //! thread; only the newest pending save is kept.
 
 use std::fs;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
 
-use crate::profiles;
+use crate::{atomic, profiles};
 
 /// The largest settings file read; a bigger one is refused, never read whole.
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
@@ -34,11 +34,57 @@ pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 /// The key of the collapsed song panel (Story 5.12).
 pub const SONG_RAIL: &str = "song_rail";
 
+/// The key of the countdown before a song starts on the Switch, in seconds
+/// (Story 5.13).
+pub const COUNTDOWN_S: &str = "countdown_s";
+
+/// The key of the Listen preview volume, in percent (Story 5.13).
+pub const PREVIEW_VOLUME: &str = "preview_volume";
+
+/// The longest countdown, in seconds (0 is no countdown).
+pub const COUNTDOWN_MAX: u8 = 5;
+
+/// The countdown when the key is missing: 3 · 2 · 1.
+pub const COUNTDOWN_DEFAULT: u8 = 3;
+
+/// The loudest preview, in percent.
+pub const VOLUME_MAX: u8 = 100;
+
+/// The preview volume when the key is missing, in percent.
+pub const VOLUME_DEFAULT: u8 = 80;
+
 /// The settings the UI uses. Missing keys take these defaults.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UiSettings {
     /// The song panel is collapsed to the rail (below 1280 pt only).
     pub song_rail: bool,
+    /// The countdown before a song starts on the Switch, 0 to
+    /// [`COUNTDOWN_MAX`] seconds (stored now, read by Play in Epic 6).
+    pub countdown_s: u8,
+    /// The Listen preview volume, 0 to [`VOLUME_MAX`] percent.
+    pub preview_volume: u8,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            song_rail: false,
+            countdown_s: COUNTDOWN_DEFAULT,
+            preview_volume: VOLUME_DEFAULT,
+        }
+    }
+}
+
+impl UiSettings {
+    /// The three values as log fields: `song_rail=<b> countdown_s=<n>
+    /// preview_volume=<n>`.
+    #[must_use]
+    pub fn log_fields(&self) -> String {
+        format!(
+            "{SONG_RAIL}={} {COUNTDOWN_S}={} {PREVIEW_VOLUME}={}",
+            self.song_rail, self.countdown_s, self.preview_volume
+        )
+    }
 }
 
 /// The file as read: its lines (kept verbatim on a rewrite) and the values
@@ -57,19 +103,61 @@ pub struct SettingsFile {
 pub const IGNORED_PREFIX: &str = "# ignored: ";
 
 impl SettingsFile {
-    /// This file with `song_rail` set: the first `song_rail` line is
-    /// replaced (any later one is dropped), a line that could not be parsed
-    /// (or a key given twice) is commented out (`# ignored: <line>`), every
-    /// other line is kept as it was; with no `song_rail` line, one is
-    /// appended. The result always parses.
+    /// This file with `song_rail` set (see [`Self::with_value`]).
     #[must_use]
     pub fn with_song_rail(&self, on: bool) -> Self {
-        let new_line = format!("{SONG_RAIL} = {on}");
+        self.with_value(
+            SONG_RAIL,
+            &on.to_string(),
+            UiSettings {
+                song_rail: on,
+                ..self.values
+            },
+        )
+    }
+
+    /// This file with `countdown_s` set (clamped to [`COUNTDOWN_MAX`]; see
+    /// [`Self::with_value`]).
+    #[must_use]
+    pub fn with_countdown_s(&self, seconds: u8) -> Self {
+        let n = seconds.min(COUNTDOWN_MAX);
+        self.with_value(
+            COUNTDOWN_S,
+            &n.to_string(),
+            UiSettings {
+                countdown_s: n,
+                ..self.values
+            },
+        )
+    }
+
+    /// This file with `preview_volume` set (clamped to [`VOLUME_MAX`]; see
+    /// [`Self::with_value`]).
+    #[must_use]
+    pub fn with_preview_volume(&self, percent: u8) -> Self {
+        let n = percent.min(VOLUME_MAX);
+        self.with_value(
+            PREVIEW_VOLUME,
+            &n.to_string(),
+            UiSettings {
+                preview_volume: n,
+                ..self.values
+            },
+        )
+    }
+
+    /// This file with `key = value`: the first `key` line is replaced (any
+    /// later one is dropped), a line that could not be parsed (or a key
+    /// given twice) is commented out (`# ignored: <line>`), every other
+    /// line is kept as it was; with no `key` line, one is appended. The
+    /// result always parses; `values` are the values it holds.
+    fn with_value(&self, key: &str, value: &str, values: UiSettings) -> Self {
+        let new_line = format!("{key} = {value}");
         let mut lines = Vec::with_capacity(self.lines.len() + 1);
         let mut placed = false;
         let mut seen: Vec<&str> = Vec::new();
         for line in &self.lines {
-            if line_key(line) == Some(SONG_RAIL) {
+            if line_key(line) == Some(key) {
                 if !placed {
                     lines.push(new_line.clone());
                     placed = true;
@@ -90,7 +178,7 @@ impl SettingsFile {
         }
         Self {
             lines,
-            values: UiSettings { song_rail: on },
+            values,
             unreadable: self.unreadable,
         }
     }
@@ -127,12 +215,13 @@ pub struct Loaded {
 
 impl Loaded {
     /// The `settings` log line (without the kind tag): `loaded
-    /// song_rail=<b>` or `ignored reason="<text>"`.
+    /// song_rail=<b> countdown_s=<n> preview_volume=<n>` or `ignored
+    /// reason="<text>"`.
     #[must_use]
     pub fn log_line(&self) -> String {
         match &self.outcome {
             Outcome::Loaded | Outcome::Missing => {
-                format!("loaded song_rail={}", self.file.values.song_rail)
+                format!("loaded {}", self.file.values.log_fields())
             }
             Outcome::Ignored(reason) => ignored_line(reason),
         }
@@ -145,10 +234,10 @@ pub fn ignored_line(reason: &str) -> String {
     format!("ignored reason=\"{}\"", profiles::detail(reason))
 }
 
-/// `saved song_rail=<b>`.
+/// `saved song_rail=<b> countdown_s=<n> preview_volume=<n>`.
 #[must_use]
 pub fn saved_line(values: UiSettings) -> String {
-    format!("saved song_rail={}", values.song_rail)
+    format!("saved {}", values.log_fields())
 }
 
 /// `error reason="<text>"`.
@@ -224,7 +313,24 @@ fn check_line(line: &str) -> Result<Option<(&str, Value)>, String> {
     let Some(value) = parse_value(v) else {
         return Err(format!("{k} is not a boolean or an integer"));
     };
+    check_known(k, value)?;
     Ok(Some((k, value)))
+}
+
+/// The rule of a key the app reads (other keys take any value).
+fn check_known(k: &str, value: Value) -> Result<(), String> {
+    match k {
+        SONG_RAIL if !matches!(value, Value::Bool(_)) => {
+            Err(format!("{SONG_RAIL} must be true or false"))
+        }
+        COUNTDOWN_S if int_in(value, COUNTDOWN_MAX).is_none() => Err(format!(
+            "{COUNTDOWN_S} must be an integer from 0 to {COUNTDOWN_MAX}"
+        )),
+        PREVIEW_VOLUME if int_in(value, VOLUME_MAX).is_none() => Err(format!(
+            "{PREVIEW_VOLUME} must be an integer from 0 to {VOLUME_MAX}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Parses the text of a settings file: the lines (always all of them) and
@@ -234,7 +340,8 @@ fn check_line(line: &str) -> Result<Option<(&str, Value)>, String> {
 /// # Errors
 ///
 /// A line that is not blank, a comment or `key = value` with a boolean or
-/// integer value; a `song_rail` that is not a boolean; a key given twice.
+/// integer value; a `song_rail` that is not a boolean; a `countdown_s` or
+/// `preview_volume` that is not an integer in its range; a key given twice.
 pub fn parse(text: &str) -> Result<SettingsFile, (Vec<String>, String)> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
@@ -251,24 +358,29 @@ pub fn parse(text: &str) -> Result<SettingsFile, (Vec<String>, String)> {
             return Err((lines.clone(), format!("line {n}: {k} given twice")));
         }
         seen.push(k);
-        if k == SONG_RAIL {
-            match value {
-                Value::Bool(b) => values.song_rail = b,
-                Value::Int(_) => {
-                    return Err((
-                        lines.clone(),
-                        format!("line {n}: {SONG_RAIL} must be true or false"),
-                    ));
-                }
+        // Checked by `check_line`; other keys are kept verbatim.
+        match (k, value) {
+            (SONG_RAIL, Value::Bool(b)) => values.song_rail = b,
+            (COUNTDOWN_S, v) => values.countdown_s = int_in(v, COUNTDOWN_MAX).unwrap_or_default(),
+            (PREVIEW_VOLUME, v) => {
+                values.preview_volume = int_in(v, VOLUME_MAX).unwrap_or_default();
             }
+            _ => {}
         }
-        // Other keys: kept for Story 5.13, verbatim.
     }
     Ok(SettingsFile {
         lines,
         values,
         unreadable: false,
     })
+}
+
+/// An integer value from 0 to `max`.
+fn int_in(value: Value, max: u8) -> Option<u8> {
+    match value {
+        Value::Int(i) => u8::try_from(i).ok().filter(|v| *v <= max),
+        Value::Bool(_) => None,
+    }
 }
 
 /// Reads `path`: a regular file of at most [`MAX_SETTINGS_BYTES`] in UTF-8.
@@ -331,20 +443,7 @@ pub fn load_from(path: &Path) -> Loaded {
     }
 }
 
-/// Temp files made by this process (with the pid, a name no other process
-/// uses).
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// The temp file number `seq` of this process next to `path`
-/// (`settings.toml.<pid>.<seq>.tmp`).
-#[must_use]
-pub fn temp_path(path: &Path, seq: u64) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map_or_else(|| "settings.toml".into(), std::ffi::OsStr::to_os_string);
-    name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    path.with_file_name(name)
-}
+pub use crate::atomic::temp_path;
 
 /// Where an unreadable file is moved aside (`settings.toml.bad`).
 #[must_use]
@@ -354,25 +453,6 @@ pub fn bad_path(path: &Path) -> PathBuf {
         .map_or_else(|| "settings.toml".into(), std::ffi::OsStr::to_os_string);
     name.push(".bad");
     path.with_file_name(name)
-}
-
-/// A new temp file next to `path`, created by this call (never one that
-/// exists already).
-fn create_temp(path: &Path) -> std::io::Result<(PathBuf, fs::File)> {
-    let mut last = None;
-    for _ in 0..8 {
-        let tmp = temp_path(path, TEMP_SEQ.fetch_add(1, Ordering::Relaxed));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(f) => return Ok((tmp, f)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some(e),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last.unwrap_or_else(|| std::io::Error::from(ErrorKind::AlreadyExists)))
 }
 
 /// What a save did.
@@ -406,17 +486,7 @@ pub fn save_to(path: &Path, file: &SettingsFile) -> Result<Saved, String> {
             .map_err(|e| format!("cannot move the unreadable file aside: {e}"))?;
         moved_aside = Some(reason);
     }
-    let (tmp, mut f) = create_temp(path).map_err(|e| e.to_string())?;
-    let write = || -> std::io::Result<()> {
-        f.write_all(file.text().as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    };
-    write().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })?;
+    atomic::write(path, file.text().as_bytes())?;
     Ok(Saved {
         values: file.values,
         moved_aside,

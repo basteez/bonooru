@@ -1,5 +1,5 @@
-//! C.42 (Story 5.12 AC 5, D1): the app settings file
-//! `ocb_services::settings`. Temp dirs only, never the real config dir; a
+//! C.42 (Story 5.12 AC 5, D1) and C.43 (Story 5.13 AC 3, D1): the app
+//! settings file `ocb_services::settings`. Temp dirs only, never the real config dir; a
 //! fresh dir per test (E4-A4). The save job is waited for with a bounded
 //! poll, no sleep.
 
@@ -31,7 +31,10 @@ fn temp_files(dir: &Path) -> Vec<String> {
 
 fn saved(on: bool) -> SaveResult {
     Ok(Saved {
-        values: UiSettings { song_rail: on },
+        values: UiSettings {
+            song_rail: on,
+            ..UiSettings::default()
+        },
         moved_aside: None,
     })
 }
@@ -79,7 +82,10 @@ fn c42_missing_file_is_the_defaults() {
     assert_eq!(l.outcome, Outcome::Missing);
     assert_eq!(l.file, SettingsFile::default());
     assert!(!l.file.values.song_rail);
-    assert_eq!(l.log_line(), "loaded song_rail=false");
+    assert_eq!(
+        l.log_line(),
+        "loaded song_rail=false countdown_s=3 preview_volume=80"
+    );
     // Loading never creates the file.
     assert!(!d.file().exists());
 }
@@ -99,7 +105,10 @@ fn c42_reads_song_rail() {
         let l = settings::load_from(&d.file());
         assert_eq!(l.outcome, Outcome::Loaded, "{text:?}");
         assert_eq!(l.file.values.song_rail, want, "{text:?}");
-        assert_eq!(l.log_line(), format!("loaded song_rail={want}"));
+        assert_eq!(
+            l.log_line(),
+            format!("loaded song_rail={want} countdown_s=3 preview_volume=80")
+        );
     }
 }
 
@@ -188,7 +197,13 @@ fn c42_rewrite_keeps_other_lines() {
         g.text(),
         "# Bonooru\ncountdown_s = 3\n\nsong_rail = true\nvolume = 80\n"
     );
-    assert_eq!(g.values, UiSettings { song_rail: true });
+    assert_eq!(
+        g.values,
+        UiSettings {
+            song_rail: true,
+            ..UiSettings::default()
+        }
+    );
     // No line yet: appended.
     let f = settings::parse("# only a comment").unwrap();
     assert_eq!(
@@ -267,7 +282,10 @@ fn c42_rewrite_of_an_ignored_file_loads() {
         let again = settings::load_from(&d.file());
         assert_eq!(again.outcome, Outcome::Loaded, "{text:?}");
         assert!(again.file.values.song_rail, "{text:?}");
-        assert_eq!(again.log_line(), "loaded song_rail=true");
+        assert_eq!(
+            again.log_line(),
+            "loaded song_rail=true countdown_s=3 preview_volume=80"
+        );
     }
 }
 
@@ -321,7 +339,10 @@ fn c42_unreadable_file_is_moved_aside() {
     assert_eq!(
         settings::save_to(&d.file(), &g),
         Ok(Saved {
-            values: UiSettings { song_rail: true },
+            values: UiSettings {
+                song_rail: true,
+                ..UiSettings::default()
+            },
             moved_aside: Some("not UTF-8".to_owned()),
         })
     );
@@ -474,8 +495,11 @@ fn c42_temp_file_cannot_be_created() {
 #[test]
 fn c42_log_lines() {
     assert_eq!(
-        settings::saved_line(UiSettings { song_rail: true }),
-        "saved song_rail=true"
+        settings::saved_line(UiSettings {
+            song_rail: true,
+            ..UiSettings::default()
+        }),
+        "saved song_rail=true countdown_s=3 preview_volume=80"
     );
     assert_eq!(
         settings::error_line("Permission denied (os error 13)"),
@@ -631,4 +655,209 @@ fn c42_failed_save_is_retried() {
     assert_eq!(*attempts.lock().unwrap(), 3, "two retries");
     assert!(saver.shut_down(Duration::from_secs(20)));
     assert_eq!(settings::RETRY_DELAYS.len(), 2);
+}
+
+/// C.43 (Story 5.13 AC 3, D1): `countdown_s` and `preview_volume` load;
+/// a missing key is its default; the bounds are accepted.
+#[test]
+fn c43_countdown_and_volume_load() {
+    let d = TempDir::new("c43load");
+    assert_eq!(
+        UiSettings::default(),
+        UiSettings {
+            song_rail: false,
+            countdown_s: 3,
+            preview_volume: 80,
+        }
+    );
+    for (text, countdown, volume) in [
+        ("", 3, 80),
+        ("song_rail = true\n", 3, 80),
+        ("countdown_s = 0\n", 0, 80),
+        ("countdown_s = 5\n", 5, 80),
+        ("preview_volume = 0\n", 3, 0),
+        ("preview_volume = 100\n", 3, 100),
+        ("countdown_s = +4 # four\npreview_volume=70\n", 4, 70),
+    ] {
+        fs::write(d.file(), text).unwrap();
+        let l = settings::load_from(&d.file());
+        assert_eq!(l.outcome, Outcome::Loaded, "{text:?}");
+        assert_eq!(l.file.values.countdown_s, countdown, "{text:?}");
+        assert_eq!(l.file.values.preview_volume, volume, "{text:?}");
+        assert_eq!(
+            l.log_line(),
+            format!(
+                "loaded song_rail={} countdown_s={countdown} preview_volume={volume}",
+                l.file.values.song_rail
+            )
+        );
+    }
+}
+
+/// C.43: a value out of range or of the wrong type makes the file ignored,
+/// with the line number; the lines are kept.
+#[test]
+fn c43_out_of_range_values_are_refused() {
+    let d = TempDir::new("c43bad");
+    let countdown = "countdown_s must be an integer from 0 to 5";
+    let volume = "preview_volume must be an integer from 0 to 100";
+    for (text, reason) in [
+        ("countdown_s = 6\n", format!("line 1: {countdown}")),
+        ("countdown_s = -1\n", format!("line 1: {countdown}")),
+        ("# c\ncountdown_s = true\n", format!("line 2: {countdown}")),
+        ("countdown_s = 300\n", format!("line 1: {countdown}")),
+        ("preview_volume = 101\n", format!("line 1: {volume}")),
+        ("preview_volume = -1\n", format!("line 1: {volume}")),
+        (
+            "song_rail = true\npreview_volume = false\n",
+            format!("line 2: {volume}"),
+        ),
+    ] {
+        fs::write(d.file(), text).unwrap();
+        let l = settings::load_from(&d.file());
+        assert_eq!(l.outcome, Outcome::Ignored(reason.clone()), "{text:?}");
+        assert_eq!(l.file.values, UiSettings::default(), "{text:?}");
+        assert_eq!(
+            l.file.lines,
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        );
+        assert_eq!(l.log_line(), format!("ignored reason=\"{reason}\""));
+        // A rewrite comments the bad line out, so the file loads again.
+        let g = l.file.with_countdown_s(2);
+        settings::save_to(&d.file(), &g).unwrap();
+        let again = settings::load_from(&d.file());
+        assert_eq!(again.outcome, Outcome::Loaded, "{text:?}");
+        assert_eq!(again.file.values.countdown_s, 2, "{text:?}");
+    }
+}
+
+/// C.43: `with_countdown_s` / `with_preview_volume` replace the first line,
+/// comment out later duplicates and bad lines, keep the other lines, append
+/// when missing, and clamp to the range.
+#[test]
+fn c43_writers() {
+    let f =
+        settings::parse("# mine\npreview_volume = 50 # half\nsong_rail = true\nx = 1\n").unwrap();
+    let g = f.with_preview_volume(70);
+    assert_eq!(
+        g.text(),
+        "# mine\npreview_volume = 70\nsong_rail = true\nx = 1\n"
+    );
+    assert_eq!(
+        g.values,
+        UiSettings {
+            song_rail: true,
+            countdown_s: 3,
+            preview_volume: 70,
+        }
+    );
+    let h = g.with_countdown_s(4);
+    assert_eq!(
+        h.text(),
+        "# mine\npreview_volume = 70\nsong_rail = true\nx = 1\ncountdown_s = 4\n"
+    );
+    assert_eq!(
+        h.values,
+        UiSettings {
+            song_rail: true,
+            countdown_s: 4,
+            preview_volume: 70,
+        }
+    );
+    // The rail keeps the other values.
+    assert_eq!(
+        h.with_song_rail(false).values,
+        UiSettings {
+            song_rail: false,
+            countdown_s: 4,
+            preview_volume: 70,
+        }
+    );
+    // Clamped.
+    assert_eq!(
+        SettingsFile::default().with_countdown_s(9).text(),
+        "countdown_s = 5\n"
+    );
+    assert_eq!(
+        SettingsFile::default()
+            .with_countdown_s(9)
+            .values
+            .countdown_s,
+        5
+    );
+    assert_eq!(
+        SettingsFile::default().with_preview_volume(250).text(),
+        "preview_volume = 100\n"
+    );
+    // An ignored file: duplicates and bad lines commented out.
+    let (lines, _) = settings::parse(
+        "countdown_s = 9\nwhat\ncountdown_s = 1\npreview_volume = 10\npreview_volume = 20\n",
+    )
+    .unwrap_err();
+    let f = SettingsFile {
+        lines,
+        values: UiSettings::default(),
+        unreadable: false,
+    };
+    let g = f.with_countdown_s(0);
+    assert_eq!(
+        g.text(),
+        "countdown_s = 0\n# ignored: what\npreview_volume = 10\n# ignored: preview_volume = 20\n"
+    );
+    let back = settings::parse(&g.text()).unwrap();
+    assert_eq!(back.values.countdown_s, 0);
+    assert_eq!(back.values.preview_volume, 10);
+    let g = f.with_preview_volume(30);
+    assert_eq!(
+        g.text(),
+        "# ignored: countdown_s = 9\n# ignored: what\ncountdown_s = 1\npreview_volume = 30\n"
+    );
+    // The first valid `countdown_s` line is kept (the out-of-range one
+    // before it is commented out).
+    let back = settings::parse(&g.text()).unwrap();
+    assert_eq!(back.values.countdown_s, 1);
+    assert_eq!(back.values.preview_volume, 30);
+}
+
+/// C.43: a round trip of all three keys through the file, other lines kept;
+/// the log lines carry the three fields.
+#[test]
+fn c43_round_trip_and_log_lines() {
+    let d = TempDir::new("c43trip");
+    let f = settings::parse("# keep me\nother = 1\n").unwrap();
+    let g = f
+        .with_song_rail(true)
+        .with_countdown_s(0)
+        .with_preview_volume(100);
+    settings::save_to(&d.file(), &g).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        "# keep me\nother = 1\nsong_rail = true\ncountdown_s = 0\npreview_volume = 100\n"
+    );
+    let l = settings::load_from(&d.file());
+    assert_eq!(l.outcome, Outcome::Loaded);
+    assert_eq!(l.file, g);
+    assert_eq!(
+        l.log_line(),
+        "loaded song_rail=true countdown_s=0 preview_volume=100"
+    );
+    assert_eq!(
+        settings::saved_line(g.values),
+        "saved song_rail=true countdown_s=0 preview_volume=100"
+    );
+    let h = l.file.with_countdown_s(5).with_preview_volume(0);
+    settings::save_to(&d.file(), &h).unwrap();
+    let l = settings::load_from(&d.file());
+    assert_eq!(
+        l.file.values,
+        UiSettings {
+            song_rail: true,
+            countdown_s: 5,
+            preview_volume: 0,
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        "# keep me\nother = 1\nsong_rail = true\ncountdown_s = 5\npreview_volume = 0\n"
+    );
 }

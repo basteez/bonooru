@@ -152,7 +152,8 @@ impl FakeControl {
             .is_some_and(|s| s.playing.is_some() && !s.finished)
     }
 
-    /// The last play's volume.
+    /// The volume of the last play, or the last volume change while it
+    /// played (Story 5.13 D4).
     #[must_use]
     pub fn volume(&self) -> f32 {
         self.lock().map_or(0.0, |s| s.volume)
@@ -204,6 +205,12 @@ impl Output for FakeOutput {
             s.finished = false;
             s.volume = volume;
             s.plays += 1;
+        }
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        if let Some(mut s) = self.0.lock() {
+            s.volume = volume;
         }
     }
 

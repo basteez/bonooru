@@ -224,8 +224,14 @@ pub mod components {
     /// `components.status-strip` spacing (Story 4.5, lifted from
     /// `mockups/key-empty-state.html`: `.status{padding:0 16px;gap:28px}`).
     pub mod status_strip {
-        /// Left inner padding before the brand.
+        /// Left inner padding before the brand, and right of the gear
+        /// (Story 5.13).
         pub const PADDING_X: f32 = 16.0;
+        /// The gear (Settings) button and its painted icon (Story 5.13).
+        pub const GEAR: f32 = 24.0;
+        pub const GEAR_ICON: f32 = 18.0;
+        pub const GEAR_COLOR: egui::Color32 = super::super::TEXT_MUTED;
+        pub const GEAR_ACTIVE: egui::Color32 = super::super::AMBER;
         /// Brand right edge to the first LED's left edge.
         pub const BRAND_GAP: f32 = 28.0;
     }
@@ -599,10 +605,68 @@ pub mod components {
     }
 
     /// `components.collapsible-header` (Story 5.12 uses its chevron colour
-    /// for the song panel's collapse and expand chevrons).
+    /// for the song panel's collapse and expand chevrons; Story 5.13 draws
+    /// the Settings modal's Advanced header). The geometry is prose (no
+    /// mock): a full-width row, the painted chevron, then the uppercase
+    /// label.
     pub mod collapsible_header {
         pub const FOREGROUND: egui::Color32 = super::super::TEXT_MUTED;
         pub const CHEVRON: egui::Color32 = super::super::AMBER;
+        /// `typography.label`.
+        pub const STYLE: super::super::TypeStyle = super::super::LABEL;
+        /// The row's height (the focus ring's box).
+        pub const HEIGHT: f32 = 28.0;
+        /// The painted chevron's box, and from it to the label.
+        pub const CHEVRON_ICON: f32 = 10.0;
+        pub const GAP: f32 = 8.0;
+        /// The label's whole-point line height (11.5 pt / 700, G.1).
+        pub const TEXT_HEIGHT: f32 = 16.0;
+        /// The state tint and focus ring corner (`rounded.sm`).
+        pub const RADIUS: f32 = super::super::rounded::SM;
+    }
+
+    /// `components.settings-field` (Story 5.13): a mapping-profile field
+    /// in the Settings modal: the label in `body-strong`, a muted `small`
+    /// explanation under it, a stepper (`stepper-button`) on the right.
+    pub mod settings_field {
+        /// `typography.body-strong`.
+        pub const LABEL: super::super::TypeStyle = super::super::BODY_STRONG;
+        pub const LABEL_COLOR: egui::Color32 = super::super::TEXT;
+        /// `colors.text-muted`, in `typography.small`.
+        pub const EXPLANATION: egui::Color32 = super::super::TEXT_MUTED;
+        pub const EXPLANATION_STYLE: super::super::TypeStyle = super::super::SMALL;
+    }
+
+    /// The Settings modal's layout (Story 5.13; `DESIGN.md` › Settings
+    /// modal, prose only, no mock): plain rows, label left, control right.
+    pub mod settings_modal {
+        /// Between two rows.
+        pub const ROW_GAP: f32 = 14.0;
+        /// From a label to its explanation.
+        pub const EXPLANATION_GAP: f32 = 2.0;
+        /// From the text column to the stepper.
+        pub const COLUMN_GAP: f32 = 12.0;
+        /// The stepper buttons (`stepper-button`, 28 × 28) and the gap to
+        /// the value.
+        pub const STEPPER: f32 = 28.0;
+        pub const STEPPER_GAP: f32 = 6.0;
+        /// The value cell: fixed, so the steppers do not move.
+        pub const VALUE_WIDTH: f32 = 80.0;
+        /// Above the Advanced header, and under it when open.
+        pub const SECTION_GAP: f32 = 16.0;
+        /// The × close button and its painted cross.
+        pub const CLOSE: f32 = 24.0;
+        pub const CLOSE_ICON: f32 = 12.0;
+        /// Between "Reset to defaults" and "Open profile file", and above
+        /// them.
+        pub const ACTION_GAP: f32 = 10.0;
+        /// The modal keeps this far from the window's top and bottom; a
+        /// taller body scrolls.
+        pub const WINDOW_MARGIN: f32 = 24.0;
+        /// Whole-point line heights (G.1): `body`, `body-strong`, `small`.
+        pub const BODY_HEIGHT: f32 = 20.0;
+        pub const LABEL_HEIGHT: f32 = 19.0;
+        pub const SMALL_HEIGHT: f32 = 18.0;
     }
 
     /// `components.song-rail` (Story 5.12, UX-DR19): the collapsed song

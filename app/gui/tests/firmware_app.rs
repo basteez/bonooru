@@ -253,7 +253,9 @@ fn g18_modal_on_mismatch() {
     // four example chips come first (reading order).
     // Story 5.11: the header's Play preview / Stop preview after the
     // toggle, and Listen before STOP (disabled with no song).
+    // Story 5.13: the status strip's gear first (on purpose).
     let mut want = vec![
+        "Settings".to_owned(),
         "Open\u{2026}".to_owned(),
         "Roll".to_owned(),
         "Staff".to_owned(),

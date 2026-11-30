@@ -16,6 +16,10 @@ ocb-core = { path = "../core" }
 serialport = "=4.10.1"
 crossbeam-channel = "=0.5.17"
 directories = "=6.0.0"
+# "Open profile file" in the Settings modal (Story 5.13 D6, owner decision
+# 2026-11-30): opens a file or folder in the system's default app. No
+# `reveal` feature (it pulls `zbus` on Linux).
+opener = { version = "=0.8.5", default-features = false }
 # The fake backend for tests and dry runs (feature `sim`). Never enabled by
 # a shipped build: CI checks that `ocb-sim` is not in `ocb-app`'s normal
 # dependency graph.

@@ -48,10 +48,11 @@ use ocb_services::sim::{Device, FakeBackend, FakePort};
 use ocb_services::worker::{Clock as _, FakeClock};
 use ocb_sim::{ControllerConfig, FakeController};
 
-/// Tabs from nothing focused to the gamepad panel: the three LEDs, then
-/// (Story 5.7) the song panel's Open… pill, the empty state's Open… and its
-/// four example chips, then the panel.
-const TABS_TO_PANEL: usize = 10;
+/// Tabs from nothing focused to the gamepad panel: the three LEDs, the
+/// Settings gear (Story 5.13, the last stop of the status region, on
+/// purpose), then (Story 5.7) the song panel's Open… pill, the empty
+/// state's Open… and its four example chips, then the panel.
+const TABS_TO_PANEL: usize = 11;
 
 const CU: &str = "/dev/cu.usbmodem2101";
 const SERIAL: &str = "53032847189C2E9C";

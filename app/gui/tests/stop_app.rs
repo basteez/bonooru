@@ -701,6 +701,15 @@ fn g20_tab_order() {
         r.h.step();
         assert_eq!(r.h.ctx.memory(|m| m.focused()), Some(*id), "Tab {}", i + 1);
     }
+    // Story 5.13 (on purpose): the Settings gear, the last stop of the
+    // status region.
+    r.h.key_press(Key::Tab);
+    r.h.step();
+    assert_eq!(
+        r.h.ctx.memory(|m| m.focused()),
+        Some(ocb_app::ui::status_strip::gear_id()),
+        "Tab 4"
+    );
     // Story 5.7: the song panel's Open… pill, the empty state's Open… and
     // its four example chips, in reading order.
     let mut song = vec!["Open\u{2026}", "Open\u{2026}"];
@@ -713,7 +722,7 @@ fn g20_tab_order() {
                 .filter(|n| n.is_focused())
                 .map(|n| n.accesskit_node().label().unwrap_or_default())
                 .collect();
-        assert_eq!(focused, vec![(*label).to_owned()], "Tab {}", i + 4);
+        assert_eq!(focused, vec![(*label).to_owned()], "Tab {}", i + 5);
     }
     for i in 0..3 {
         r.h.key_press(Key::Tab);
@@ -722,7 +731,7 @@ fn g20_tab_order() {
             r.h.ctx.memory(|m| m.focused()),
             Some(ocb_app::ui::gamepad::panel_id()),
             "Tab {}",
-            i + 10
+            i + 11
         );
     }
     r.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);

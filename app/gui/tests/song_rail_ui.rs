@@ -700,8 +700,9 @@ fn g39_outputs_and_tab_order() {
     h.run();
     assert!(std::mem::take(&mut h.state_mut().collapse));
     assert!(!h.state().out.song_panel.collapse, "one frame");
-    // Tab order on the rail with no song: the three LEDs, the chevron,
-    // Open, then out of the song region (Track, Transpose, Tempo skipped).
+    // Tab order on the rail with no song: the three LEDs, the gear (Story
+    // 5.13, on purpose), the chevron, Open, then out of the song region
+    // (Track, Transpose, Tempo skipped).
     let mut h = screen(
         1024.0,
         680.0,
@@ -712,13 +713,18 @@ fn g39_outputs_and_tab_order() {
         },
     );
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         h.key_press(Key::Tab);
         h.run();
         seen.push(h.ctx.memory(|m| m.focused()));
     }
-    assert_eq!(seen[3], Some(song_rail::expand_id()), "{seen:?}");
-    assert_eq!(seen[4], Some(song_rail::button_id(RailItem::Open)));
+    assert_eq!(
+        seen[3],
+        Some(ocb_app::ui::status_strip::gear_id()),
+        "{seen:?}"
+    );
+    assert_eq!(seen[4], Some(song_rail::expand_id()), "{seen:?}");
+    assert_eq!(seen[5], Some(song_rail::button_id(RailItem::Open)));
     h.key_press(Key::Tab);
     h.run();
     let next = h.ctx.memory(|m| m.focused());
@@ -727,9 +733,9 @@ fn g39_outputs_and_tab_order() {
     }
     assert!(next.is_some());
     // Expanded and compact: the collapse chevron comes after the tab
-    // text, before the Open… pill.
+    // text (and the gear, Story 5.13), before the Open… pill.
     let mut h = screen(1024.0, 680.0, 1.0, Setup::default());
-    for _ in 0..4 {
+    for _ in 0..5 {
         h.key_press(Key::Tab);
         h.run();
     }

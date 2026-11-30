@@ -459,7 +459,7 @@ pub fn text_button(
         Some(r) => (r, ui.allocate_rect(r, Sense::click())),
         None => ui.allocate_exact_size(size, Sense::click()),
     };
-    paint_text_button(ui, look, label, rect, resp)
+    paint_text_button(ui, look, label, rect, resp, true)
 }
 
 /// [`text_button`] at `rect` with a stable `id` (Story 5.12: a control the
@@ -473,7 +473,23 @@ pub fn text_button_with_id(
 ) -> Response {
     let resp = ui.allocate_rect(rect, Sense::hover());
     let resp = ui.interact(resp.rect, id, Sense::click());
-    paint_text_button(ui, look, label, rect, resp)
+    paint_text_button(ui, look, label, rect, resp, true)
+}
+
+/// [`text_button_with_id`] that can be disabled (Story 5.13: Reset to
+/// defaults): disabled, it is drawn at 45 % (`button-disabled`), takes no
+/// click and is not focusable (focus-safe, as [`stepper_button`]).
+pub fn text_button_enabled(
+    ui: &mut Ui,
+    look: &TextButtonLook,
+    label: &str,
+    rect: Rect,
+    id: egui::Id,
+    enabled: bool,
+) -> Response {
+    let resp = ui.allocate_rect(rect, Sense::hover());
+    let resp = ui.interact(resp.rect, id, button_sense(ui, id, enabled));
+    paint_text_button(ui, look, label, rect, resp, enabled)
 }
 
 fn paint_text_button(
@@ -482,10 +498,15 @@ fn paint_text_button(
     label: &str,
     rect: Rect,
     resp: Response,
+    enabled: bool,
 ) -> Response {
     if ui.is_rect_visible(rect) {
-        let state = ButtonState::of(&resp, true);
-        let painter = ui.painter();
+        let state = ButtonState::of(&resp, enabled);
+        let mut painter = ui.painter().clone();
+        if !enabled {
+            painter.set_opacity(theme::components::stepper_button::DISABLED_OPACITY);
+        }
+        let painter = &painter;
         let ppp = ui.ctx().pixels_per_point();
         let corner = theme::corner(look.radius);
         match look.fill {
@@ -511,7 +532,7 @@ fn paint_text_button(
         painter.galley(pos, galley, look.foreground);
     }
     paint::paint_focus_ring(ui, &resp, look.radius, look.on_parchment);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     resp
 }
 
@@ -881,5 +902,62 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) ->
             let _ = t.show(contents);
         }
     }
+    resp
+}
+
+/// `components.collapsible-header` (Story 5.13, the Settings modal's
+/// Advanced): a full-width row over `rect` with a stable `id`: the amber
+/// chevron (▸ collapsed, ▾ expanded), then `label` in uppercase
+/// `typography.label` / `text-muted`; the dark state tints and focus ring.
+/// One `Role::Button` node named `name` (words only) with the AccessKit
+/// `expanded` state.
+pub fn collapsible_header(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    label: &str,
+    name: &str,
+    expanded: bool,
+) -> Response {
+    use theme::components::collapsible_header as ch;
+    let resp = ui.interact(rect, id, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, true);
+        let painter = ui.painter();
+        if state != ButtonState::Idle {
+            painter.rect_filled(
+                rect,
+                theme::corner(ch::RADIUS),
+                state.tint(Color32::TRANSPARENT),
+            );
+        }
+        let icon = Rect::from_center_size(
+            egui::pos2(rect.left() + ch::CHEVRON_ICON / 2.0, rect.center().y),
+            vec2(ch::CHEVRON_ICON, ch::CHEVRON_ICON),
+        );
+        let symbol = if expanded {
+            Symbol::ChevronDown
+        } else {
+            Symbol::TriangleRight
+        };
+        symbols::paint_symbol(
+            painter,
+            icon,
+            symbol,
+            ch::CHEVRON,
+            ui.ctx().pixels_per_point(),
+        );
+        let text = label.to_uppercase();
+        let galley = paint::layout_line(ui.ctx(), &ch::STYLE, &text, ch::FOREGROUND);
+        let pos = egui::pos2(
+            icon.right() + ch::GAP,
+            rect.center().y - galley.rect.height() / 2.0,
+        ) - galley.rect.min.to_vec2();
+        painter.galley(pos, galley, ch::FOREGROUND);
+    }
+    paint::paint_focus_ring(ui, &resp, ch::RADIUS, false);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    ui.ctx()
+        .accesskit_node_builder(resp.id, |n| n.set_expanded(expanded));
     resp
 }

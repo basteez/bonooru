@@ -256,8 +256,8 @@ impl Modals {
 
 /// The dialog frame: `panel-raised`, 1 pt `rim` (floored to one physical
 /// pixel), `rounded.lg`, padding 20 / 26, no shadow (no drop shadows as
-/// hierarchy).
-fn frame(ppp: f32) -> Frame {
+/// hierarchy). Shared with the Settings modal (Story 5.13).
+pub fn frame(ppp: f32) -> Frame {
     // The paddings are whole points well inside i8.
     Frame {
         inner_margin: Margin::symmetric(md::PADDING_X as i8, md::PADDING_Y as i8),
@@ -318,29 +318,7 @@ fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcom
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
 
-    // Title, centred.
-    let title = paint::layout(
-        &ctx,
-        &theme::DIALOG_TITLE,
-        &spec.title,
-        theme::PARCHMENT,
-        content_w,
-        Align::Center,
-    );
-    let title_rect = Rect::from_min_size(ui.cursor().min, vec2(content_w, title.rect.height()));
-    widgets::text_node(ui, title_rect, title, Align2::CENTER_TOP);
-
-    // Flourish rule.
-    ui.add_space(md::FLOURISH_MARGIN_TOP);
-    let (flourish, _) =
-        ui.allocate_exact_size(vec2(content_w, md::FLOURISH_HEIGHT), Sense::hover());
-    paint::paint_flourish(
-        ui.painter(),
-        pos2(flourish.center().x, flourish.top()),
-        theme::RIM,
-        ppp,
-    );
-    ui.add_space(md::FLOURISH_MARGIN_BOTTOM);
+    let _ = title_with_flourish(ui, &spec.title, content_w);
 
     match &spec.body {
         ModalBody::Text(text) => {
@@ -407,6 +385,35 @@ fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcom
         },
     );
     clicked
+}
+
+/// The dialog's title, centred in `dialog-title` / `parchment`, then the
+/// flourish rule with its margins (shared with the Settings modal, Story
+/// 5.13). Returns the title's rect.
+pub fn title_with_flourish(ui: &mut Ui, title: &str, content_w: f32) -> Rect {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let title = paint::layout(
+        &ctx,
+        &theme::DIALOG_TITLE,
+        title,
+        theme::PARCHMENT,
+        content_w,
+        Align::Center,
+    );
+    let title_rect = Rect::from_min_size(ui.cursor().min, vec2(content_w, title.rect.height()));
+    widgets::text_node(ui, title_rect, title, Align2::CENTER_TOP);
+    ui.add_space(md::FLOURISH_MARGIN_TOP);
+    let (flourish, _) =
+        ui.allocate_exact_size(vec2(content_w, md::FLOURISH_HEIGHT), Sense::hover());
+    paint::paint_flourish(
+        ui.painter(),
+        pos2(flourish.center().x, flourish.top()),
+        theme::RIM,
+        ppp,
+    );
+    ui.add_space(md::FLOURISH_MARGIN_BOTTOM);
+    title_rect
 }
 
 /// Checklist rows: `row-padding-y` above and below the text, a

@@ -1,10 +1,8 @@
 //! The PC preview's state and copy (Story 5.11, UX-DR32–34): what plays,
 //! why a play stopped, and the strings the header, the Listen button and
 //! the log use. The audio itself is `ocb-audio`'s thread; the app drives it
-//! through `App` (the triggers, the stops and the cursor rules, D5).
-
-/// The preview's volume until Story 5.13 adds the setting (D9).
-pub const PREVIEW_VOLUME: f32 = 0.8;
+//! through `App` (the triggers, the stops and the cursor rules, D5). The
+//! volume is the `preview_volume` setting (Story 5.13).
 
 /// The Listen button's label and sub-line (UX-DR33).
 pub const LISTEN_LABEL: &str = "Listen";

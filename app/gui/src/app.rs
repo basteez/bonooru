@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, ThemePreference};
 use ocb_audio::{AudioHandle, Backend, Event as AudioEvent, RodioBackend};
-use ocb_core::profile::{Profile, Resolved, Source};
+use ocb_core::profile::{self as core_profile, Profile, Resolved, Source, Timing};
 use ocb_core::protocol::Info;
 use ocb_services::log::{LogHandle, Logger};
 use ocb_services::port::SerialBackend;
-use ocb_services::profiles;
+use ocb_services::profiles::{
+    self, Change, Opener, ProfileOutcome, ProfileRequest, ProfileWorker, ProfileWrite,
+};
 use ocb_services::settings::{self, Saver, SettingsFile, Store};
 use ocb_services::worker::{
     self, LinkSnapshot, TimedEvent, TryRecvError, TrySendError, WorkerCommand, WorkerHandle,
@@ -33,8 +35,9 @@ use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
 use crate::ui::modal::{ModalOutcome, Modals};
 use crate::ui::roll::{RollSong, RollView};
+use crate::ui::settings_modal::{ProfileView, SettingsModal, SettingsOutput, SettingsView};
 use crate::ui::song_rail::RailItem;
-use crate::ui::{firmware, gallery, main_screen, theme};
+use crate::ui::{firmware, gallery, main_screen, status_strip, theme};
 
 /// Which screen the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,9 @@ pub const AUDIO_EXIT_LIMIT: Duration = Duration::from_millis(500);
 /// How long the exit waits for the settings thread to write the newest
 /// pending save (Story 5.12 review: a stuck filesystem never hangs quitting).
 pub const SETTINGS_EXIT_LIMIT: Duration = Duration::from_millis(500);
+/// How long the exit waits for the profile thread to write the newest
+/// pending edit (Story 5.13).
+pub const PROFILE_EXIT_LIMIT: Duration = Duration::from_millis(500);
 /// The repaint interval while the preview plays (about 60 Hz, D4).
 pub const PREVIEW_FRAME: Duration = Duration::from_millis(16);
 
@@ -326,6 +332,30 @@ pub struct App {
     /// previous first pass (a click on the collapse chevron takes it from
     /// a focused control before the panel is drawn).
     panel_focus_inside: bool,
+    /// The Settings modal (Story 5.13).
+    settings_modal: SettingsModal,
+    /// The user profile copies' dir and the thread that writes, re-reads
+    /// and opens them (`None` in the test constructors unless a test gives
+    /// a dir, and if the thread could not start).
+    profiles_dir: Option<std::path::PathBuf>,
+    profile_worker: Option<ProfileWorker>,
+    /// The bundled default's timing (Reset to defaults).
+    bundled_timing: Timing,
+    /// The newest edit handed to the profile thread and not written yet:
+    /// its text and values (the next edit builds on it, the modal shows it).
+    profile_pending: Option<(String, Timing)>,
+    /// A write or open that creates the user copy is on its way: the fields
+    /// wait for it (a second write would find the new file "not in use").
+    profile_busy: bool,
+    /// The profile was re-read since the modal opened (D2b).
+    profile_ready: bool,
+    /// The inline error of the last write (D2: the file is not in use).
+    profile_error: Option<String>,
+    /// What the Advanced section shows (rebuilt when the profile changes).
+    profile_view: ProfileView,
+    /// Frames left to put the focus back on the gear after the modal
+    /// closed (egui refuses focus while the modal is the top layer).
+    focus_gear: u8,
 }
 
 impl App {
@@ -356,7 +386,7 @@ impl App {
             app_log,
             Box::new(RodioBackend::system()),
         )
-        .profile(profiles::load())
+        .real_profiles()
         .settings_store(Store::real())
         .file_picker(Box::new(NativePicker))
     }
@@ -451,7 +481,273 @@ impl App {
             settings_saver: None,
             focus_next: None,
             panel_focus_inside: false,
+            settings_modal: SettingsModal::default(),
+            profiles_dir: None,
+            profile_worker: None,
+            bundled_timing: profiles::bundled_only().profile.timing,
+            profile_pending: None,
+            profile_busy: false,
+            profile_ready: true,
+            profile_error: None,
+            profile_view: profile_view_of(
+                &profiles::bundled_only(),
+                None,
+                profiles::bundled_only().profile.timing,
+            ),
+            focus_gear: 0,
         }
+    }
+
+    /// This app on the user profile copies in `dir` (Story 5.13 D2): the
+    /// profile loaded from there now (its `profile` lines), and the thread
+    /// that writes the user copy, re-reads it when Settings opens and opens
+    /// it with `open` (`App::new`: the real config dir and the system's
+    /// opener; tests: a temp dir and a fake). Call after [`App::led_log`]
+    /// in tests.
+    #[must_use]
+    pub fn profile_dir(mut self, dir: std::path::PathBuf, open: Opener) -> Self {
+        self = self.profile(profiles::load_from(&dir));
+        self.profile_worker =
+            profiles::spawn_worker(dir.clone(), open, repaint_waker(&self.ctx)).ok();
+        self.profiles_dir = Some(dir);
+        self
+    }
+
+    /// The real profile files (`App::new`): the OS config dir's
+    /// `profiles` dir with the system's opener, or the bundled default
+    /// alone on a platform with no config dir.
+    #[must_use]
+    fn real_profiles(self) -> Self {
+        match profiles::user_profiles_dir() {
+            Some(dir) => self.profile_dir(dir, profiles::system_opener()),
+            None => self.profile(profiles::bundled_only()),
+        }
+    }
+
+    /// Whether a dialog is open: a `Modals` dialog or the Settings modal
+    /// (Story 5.13 D3). It gates Space/Listen, dropped files, focus moves
+    /// and the `stop requested … dialog=` field.
+    #[must_use]
+    pub fn any_dialog_open(&self) -> bool {
+        self.modals.is_open() || self.settings_modal.is_open()
+    }
+
+    /// Whether the Settings modal is open.
+    #[must_use]
+    pub fn settings_open(&self) -> bool {
+        self.settings_modal.is_open()
+    }
+
+    /// The countdown (seconds) and the preview volume (percent) in use.
+    #[must_use]
+    pub fn ui_settings(&self) -> settings::UiSettings {
+        self.settings_file.values
+    }
+
+    /// Opens the Settings modal (the gear): Advanced collapsed, the profile
+    /// re-read on the profile thread (D2b; the fields wait for it).
+    fn open_settings(&mut self) {
+        if self.modals.is_open() {
+            return;
+        }
+        self.settings_modal.open();
+        self.profile_error = None;
+        self.profile_ready = !self
+            .profile_worker
+            .as_ref()
+            .is_some_and(|w| w.request(ProfileRequest::Reload));
+        self.refresh_profile_view();
+        self.ctx.request_repaint();
+    }
+
+    /// Rebuilds what Advanced shows: the newest pending edit, else the
+    /// profile in use.
+    fn refresh_profile_view(&mut self) {
+        let mut v = profile_view_of(
+            &self.profile,
+            self.profile_pending.as_ref(),
+            self.bundled_timing,
+        );
+        v.ready = self.profile_ready && !self.profile_busy;
+        v.error = self.profile_error.clone();
+        self.profile_view = v;
+    }
+
+    /// Adopts a profile re-read from the files: its lines are logged by the
+    /// caller; a loaded song is recompiled when the profile changed (the
+    /// timeline depends on the timing values).
+    fn adopt_profile(&mut self, resolved: Resolved) {
+        let changed = resolved.profile != self.profile.profile;
+        self.profile = resolved;
+        if changed && let Some(s) = self.song.as_ref() {
+            let job = Job::Settings {
+                song: Box::new(s.clone()),
+                settings: self.target_settings,
+                track: self.target_track,
+            };
+            let _ = self.submit(job);
+        }
+    }
+
+    /// Hands a new profile text to the profile thread (an edit or Reset).
+    fn write_profile(&mut self, text: String, change: Change) {
+        let creates = self.profile.source == Source::Bundled;
+        let timing = core_profile::parse(&text).map(|p| p.timing);
+        let write = ProfileWrite {
+            source: self.profile.source.clone(),
+            text: text.clone(),
+            change,
+        };
+        let sent = self.profile_worker.as_ref().is_some_and(|w| w.write(write));
+        match (sent, timing) {
+            (true, Ok(timing)) => {
+                self.profile_pending = Some((text, timing));
+                self.profile_busy |= creates;
+                self.profile_error = None;
+            }
+            _ => {
+                let reason = if self.profile_worker.is_some() {
+                    "profile thread gone"
+                } else {
+                    "no config directory"
+                };
+                self.log.log("profile", profiles::error_line(reason));
+            }
+        }
+        self.refresh_profile_view();
+    }
+
+    /// The text the next edit builds on: the newest pending one, else the
+    /// profile in use.
+    fn profile_base(&self) -> &str {
+        self.profile_pending
+            .as_ref()
+            .map_or(self.profile.text.as_str(), |(t, _)| t.as_str())
+    }
+
+    /// What the Settings modal asked for this frame (first pass).
+    fn settings_output(&mut self, out: &SettingsOutput) {
+        if let Some(n) = out.countdown {
+            self.settings_file = self.settings_file.with_countdown_s(n);
+            self.save_settings();
+        }
+        if let Some(n) = out.volume {
+            self.settings_file = self.settings_file.with_preview_volume(n);
+            self.save_settings();
+            // Live (D4): the playing preview too; the next play brings it.
+            if let Some(a) = self.audio.as_ref() {
+                let _ = a.try_set_volume(self.preview_volume());
+            }
+        }
+        if let Some((field, value)) = out.timing {
+            match core_profile::with_timing(self.profile_base(), field, value) {
+                Ok(text) => self.write_profile(text, Change::Field(field, value)),
+                Err(e) => self
+                    .log
+                    .log("profile", profiles::error_line(&e.to_string())),
+            }
+        }
+        if out.reset {
+            match core_profile::reset_timing(self.profile_base(), &self.bundled_timing) {
+                Ok(text) => self.write_profile(text, Change::Reset),
+                Err(e) => self
+                    .log
+                    .log("profile", profiles::error_line(&e.to_string())),
+            }
+        }
+        if out.open_profile
+            && let Some(dir) = self.profiles_dir.as_ref()
+        {
+            let target = profiles::open_target(&self.profile, dir);
+            let creates = matches!(target, profiles::OpenTarget::CreateFromBundled(_));
+            let sent = self
+                .profile_worker
+                .as_ref()
+                .is_some_and(|w| w.request(ProfileRequest::Open(target)));
+            if sent {
+                self.profile_busy |= creates;
+                self.refresh_profile_view();
+            } else {
+                self.log
+                    .log("profile", profiles::error_line("profile thread busy"));
+            }
+        }
+        if out.close {
+            // The focus goes back to the gear (once the modal is gone).
+            self.focus_gear = 4;
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// The profile thread's results since the last frame (first pass of
+    /// `logic`, so a hidden window still logs them).
+    fn profile_drain(&mut self) {
+        let mut changed = false;
+        while let Some(out) = self
+            .profile_worker
+            .as_ref()
+            .and_then(ProfileWorker::try_take)
+        {
+            changed = true;
+            match out {
+                ProfileOutcome::Loaded(resolved) => {
+                    for line in profiles::log_lines(&resolved) {
+                        self.log.log("profile", line);
+                    }
+                    self.adopt_profile(resolved);
+                    self.profile_ready = true;
+                }
+                ProfileOutcome::Saved {
+                    file,
+                    change,
+                    resolved,
+                } => {
+                    self.log.log("profile", profiles::saved_line(&file, change));
+                    if self
+                        .profile_pending
+                        .as_ref()
+                        .is_some_and(|(t, _)| *t == resolved.text)
+                    {
+                        self.profile_pending = None;
+                    }
+                    self.profile_busy = false;
+                    self.adopt_profile(resolved);
+                }
+                ProfileOutcome::WriteFailed { reason, .. } => {
+                    self.log.log("profile", profiles::error_line(&reason));
+                    self.profile_pending = None;
+                    self.profile_busy = false;
+                    if reason == profiles::BLOCKED_MESSAGE {
+                        self.profile_error = Some(reason);
+                    }
+                }
+                ProfileOutcome::Opened { opened, created } => {
+                    for line in profiles::open_lines(&opened, created.as_ref()) {
+                        self.log.log("profile", line);
+                    }
+                    self.profile_busy = false;
+                    if let Some(resolved) = created {
+                        self.adopt_profile(resolved);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.refresh_profile_view();
+        }
+    }
+
+    /// Ends the profile thread (the exit): the newest pending write is
+    /// done, waiting at most [`PROFILE_EXIT_LIMIT`].
+    pub fn shut_down_profiles(&mut self) -> bool {
+        self.profile_worker
+            .take()
+            .is_none_or(|mut w| w.shut_down(PROFILE_EXIT_LIMIT))
+    }
+
+    /// The preview volume as the audio thread takes it (0.0–1.0).
+    fn preview_volume(&self) -> f32 {
+        f32::from(self.settings_file.values.preview_volume) / 100.0
     }
 
     /// This app on the settings at `store` (Story 5.12 AC 5): read once
@@ -484,6 +780,12 @@ impl App {
         }
         self.rail_collapsed = collapsed;
         self.settings_file = self.settings_file.with_song_rail(collapsed);
+        self.save_settings();
+    }
+
+    /// Hands the settings file to the save thread (never written on the UI
+    /// thread; a newer file replaces one not saved yet).
+    fn save_settings(&mut self) {
         let queued = self
             .settings_saver
             .as_ref()
@@ -793,7 +1095,7 @@ impl App {
         };
         self.play_id += 1;
         let id = self.play_id;
-        if audio.try_play(id, tones, from_us, preview::PREVIEW_VOLUME) {
+        if audio.try_play(id, tones, from_us, self.preview_volume()) {
             self.preview = Preview::Starting {
                 id,
                 from_us,
@@ -974,7 +1276,7 @@ impl App {
     /// Opens the file dialog (Open…, the pill, Cmd/Ctrl+O), unless one is
     /// open or a modal dialog is up.
     fn open_dialog(&mut self, frame: &eframe::Frame) {
-        if self.modals.is_open() {
+        if self.any_dialog_open() {
             return;
         }
         let waker = repaint_waker(&self.ctx);
@@ -990,6 +1292,7 @@ impl App {
             self.log.log("profile", line);
         }
         self.profile = resolved;
+        self.refresh_profile_view();
         self
     }
 
@@ -1131,7 +1434,7 @@ impl App {
         let result = self.send_stop();
         self.log.log(
             "stop",
-            stop::requested_line(source, self.modals.is_open(), result),
+            stop::requested_line(source, self.any_dialog_open(), result),
         );
         result
     }
@@ -1307,7 +1610,7 @@ impl App {
             accesskit_focus,
         } = keyboard::focus_scan(ctx);
         let any_press = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
-        let dialog = self.modals.is_open();
+        let dialog = self.any_dialog_open();
         // A press of any button that reached the panel gives it focus (only
         // the primary button presses a control); the release of such a
         // press keeps the focus it has (D11), it never gives it (review
@@ -1446,7 +1749,7 @@ impl App {
                     self.pad_stop_retry = false;
                     self.log.log(
                         "stop",
-                        stop::requested_line(StopSource::Gamepad, self.modals.is_open(), result),
+                        stop::requested_line(StopSource::Gamepad, self.any_dialog_open(), result),
                     );
                 }
             }
@@ -1537,6 +1840,27 @@ impl App {
     }
 }
 
+/// What Advanced shows for `resolved`, or for the pending edit `pending`
+/// (its text and values) when there is one.
+fn profile_view_of(
+    resolved: &Resolved,
+    pending: Option<&(String, Timing)>,
+    bundled: Timing,
+) -> ProfileView {
+    let p = &resolved.profile;
+    let (text, timing) = pending.map_or((resolved.text.as_str(), p.timing), |(t, timing)| {
+        (t.as_str(), *timing)
+    });
+    ProfileView::new(
+        text,
+        timing,
+        p.frame_rate,
+        bundled,
+        matches!(resolved.source, Source::User { .. }),
+        resolved.refusal_message(),
+    )
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         // Dark only, whatever the OS (or a test harness) says (AC 2).
@@ -1558,6 +1882,7 @@ impl eframe::App for App {
         if ctx.current_pass_index() == 0 {
             self.audio_drain();
             self.settings_drain();
+            self.profile_drain();
         }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
@@ -1592,7 +1917,7 @@ impl eframe::App for App {
         // `listen` (Story 5.11) and `shortcuts` (5.7, Epic 6, Epic 9) are
         // routed here and acted on by the stories that add those features.
         let keys = if first_pass {
-            keyboard::frame_start(ui.ctx(), self.modals.is_open())
+            keyboard::frame_start(ui.ctx(), self.any_dialog_open())
         } else {
             FrameKeys::default()
         };
@@ -1620,7 +1945,10 @@ impl eframe::App for App {
                         self.firmware_pending = Some(new);
                     }
                 }
+                // Not while Settings is open: the dialog waits behind it
+                // (Story 5.13 D3) and is logged when it shows.
                 if let Some((info, at)) = self.firmware_pending
+                    && !self.settings_modal.is_open()
                     && self.modals.open_id() == Some(firmware::dialog_id())
                 {
                     self.firmware_pending = None;
@@ -1652,7 +1980,7 @@ impl eframe::App for App {
                 // A focus asked for in the previous frame (Story 5.12 AC
                 // 4), never while a dialog is open.
                 let focus = if first_pass {
-                    self.focus_next.take().filter(|_| !self.modals.is_open())
+                    self.focus_next.take().filter(|_| !self.any_dialog_open())
                 } else {
                     None
                 };
@@ -1678,7 +2006,7 @@ impl eframe::App for App {
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
-                    if let Some(path) = dropped.filter(|_| !self.modals.is_open()) {
+                    if let Some(path) = dropped.filter(|_| !self.any_dialog_open()) {
                         self.open_path(path);
                     }
                     let shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
@@ -1694,7 +2022,7 @@ impl eframe::App for App {
                     // The song rail (Story 5.12 AC 2, 4): collapse with the
                     // focus inside the panel moves it to the expand chevron;
                     // an expand focuses the control asked for.
-                    let dialog = self.modals.is_open();
+                    let dialog = self.any_dialog_open();
                     let focus_inside = out.song_panel.focus_inside || self.panel_focus_inside;
                     self.panel_focus_inside = out.song_panel.focus_inside;
                     if out.song_panel.collapse {
@@ -1737,7 +2065,7 @@ impl eframe::App for App {
                     // header ▶ / ■ and Retry.
                     // A dialog opened in this frame blocks it too (the
                     // keyboard contract: re-check the dialog host).
-                    if keys.listen && !self.modals.is_open() {
+                    if keys.listen && !self.any_dialog_open() {
                         self.preview_toggle(Trigger::Space, StopReason::Space);
                     }
                     if out.listen_clicked {
@@ -1751,6 +2079,21 @@ impl eframe::App for App {
                     }
                     if out.note_view.retry {
                         self.preview_start(Trigger::Retry);
+                    }
+                    // The gear (Story 5.13 AC 1).
+                    if out.status.open_settings {
+                        self.open_settings();
+                    }
+                    // The focus back on the gear after Settings closed.
+                    if self.focus_gear > 0 && !self.any_dialog_open() {
+                        let gear = status_strip::gear_id();
+                        if ui.ctx().memory(|m| m.has_focus(gear)) {
+                            self.focus_gear = 0;
+                        } else {
+                            self.focus_gear -= 1;
+                            ui.ctx().memory_mut(|m| m.request_focus(gear));
+                            ui.ctx().request_repaint();
+                        }
                     }
                 }
                 if out.stop_clicked && stop.is_none() {
@@ -1795,12 +2138,28 @@ impl eframe::App for App {
             self.request_stop(source);
         }
         let ctx = ui.ctx().clone();
+        // The Settings modal (Story 5.13), over the main screen; while it is
+        // open the `Modals` dialogs wait (D3). Esc closes it after STOP read
+        // it above.
+        if self.mode == Mode::Main && self.settings_modal.is_open() {
+            let view = SettingsView {
+                countdown_s: self.settings_file.values.countdown_s,
+                preview_volume: self.settings_file.values.preview_volume,
+                profile: &self.profile_view,
+            };
+            let out = self.settings_modal.show(&ctx, &view);
+            if first_pass {
+                self.settings_output(&out);
+            }
+        }
         // Dialogs last: over every screen, one at a time. Each outcome stays
         // in `Modals` until the requesting screen reads it with
         // `take_outcome(id)`: the main screen reads the firmware dialog's,
         // the gallery's samples (its update sample is the same dialog) never
         // read theirs.
-        let _ = self.modals.show(&ctx);
+        if !self.settings_modal.is_open() {
+            let _ = self.modals.show(&ctx);
+        }
         // The firmware dialog's answer: logged only; closing it never lifts
         // the gate (only a new connection with a matching INFO does).
         if self.mode == Mode::Main
@@ -1832,6 +2191,7 @@ impl eframe::App for App {
         }
         // The newest pending save is written, with a bounded wait.
         let _ = self.shut_down_settings();
+        let _ = self.shut_down_profiles();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

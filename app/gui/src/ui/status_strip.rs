@@ -1,11 +1,14 @@
 //! The status strip's content (Story 4.5; UX-DR8, UX-DR9, UX-DR62): the
-//! brand, then the three status LEDs left to right. The strip background
-//! and its hairline are painted by `main_screen`; the LED decisions come
-//! from `crate::leds` (pure data), this module only draws them.
+//! brand, then the three status LEDs left to right, and the Settings gear
+//! at the right end (Story 5.13, UX-DR58; the last Tab stop of the strip).
+//! The strip background and its hairline are painted by `main_screen`; the
+//! LED decisions come from `crate::leds` (pure data), this module only
+//! draws them.
 //!
-//! The gear (Settings) arrives with Epic 5 and the "Set up / Reflash…" link
-//! with Epic 8: neither is drawn here, not even disabled, so Tab and the
-//! screen reader never reach a dead control (Story 4.5 D9).
+//! The "Set up / Reflash…" link arrives with Epic 8: it is not drawn here,
+//! not even disabled, so Tab and the screen reader never reach a dead
+//! control (Story 4.5 D9). The gear is always enabled until Play exists
+//! (Epic 6 disables it during Play).
 
 use egui::containers::{Popup, PopupKind, Tooltip};
 use egui::{Align2, Painter, Pos2, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
@@ -25,8 +28,40 @@ const DETAIL: TypeStyle = TypeStyle {
     ..theme::BODY
 };
 
-/// Draws the brand and the three LEDs in the strip `rect` (AC 1–3, 11).
-pub fn show(ui: &mut Ui, rect: Rect, leds: &Leds) {
+/// The gear's name and tooltip (Story 5.13).
+pub const SETTINGS: &str = "Settings";
+
+/// What the strip reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusOutput {
+    /// The gear was activated (click, Enter with focus, AccessKit click).
+    pub open_settings: bool,
+}
+
+/// The gear's stable id (the app returns the focus to it when Settings
+/// closes).
+#[must_use]
+pub fn gear_id() -> egui::Id {
+    egui::Id::unique("status-gear")
+}
+
+/// The gear's rect in the strip `rect`: 24 × 24, `status-strip.padding-x`
+/// from the right edge, vertically centred.
+#[must_use]
+pub fn gear_rect(rect: Rect) -> Rect {
+    let side = status_strip::GEAR;
+    Rect::from_min_size(
+        pos2(
+            rect.right() - status_strip::PADDING_X - side,
+            rect.center().y - side / 2.0,
+        ),
+        vec2(side, side),
+    )
+}
+
+/// Draws the brand, the three LEDs and the gear in the strip `rect` (AC
+/// 1–3, 11; Story 5.13 AC 1).
+pub fn show(ui: &mut Ui, rect: Rect, leds: &Leds) -> StatusOutput {
     let ctx = ui.ctx().clone();
     let brand = paint::layout_line(&ctx, &theme::BRAND, BRAND_NAME, theme::PARCHMENT);
     let size = brand.rect.size();
@@ -43,6 +78,23 @@ pub fn show(ui: &mut Ui, rect: Rect, leds: &Leds) {
     for (link, led) in leds.all() {
         let resp = led_widget(ui, pos2(x, rect.center().y), led, link.tag());
         x = resp.rect.right() + status_led::GAP;
+    }
+    let gear = widgets::icon_button(
+        ui,
+        gear_rect(rect),
+        gear_id(),
+        &widgets::IconButton {
+            symbol: super::symbols::Symbol::Gear,
+            icon: status_strip::GEAR_ICON,
+            idle: status_strip::GEAR_COLOR,
+            active: status_strip::GEAR_ACTIVE,
+            name: SETTINGS,
+            tooltip: Some(SETTINGS),
+            enabled: true,
+        },
+    );
+    StatusOutput {
+        open_settings: gear.clicked(),
     }
 }
 

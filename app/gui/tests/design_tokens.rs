@@ -1628,3 +1628,72 @@ fn g3_song_rail_tokens() {
     assert_eq!(sr::RADIUS, theme::rounded::MD);
     assert_eq!(sr::DISABLED_OPACITY, 0.45);
 }
+
+/// Story 5.13: `components.collapsible-header` (typography),
+/// `components.settings-field` (label, explanation, input) and the gear's
+/// colours against the theme; the prose geometry of the Settings modal and
+/// the gear as literals, not the constants under test.
+#[test]
+fn g3_settings_tokens() {
+    use theme::components::{
+        collapsible_header as ch, modal_dialog as md, settings_field as sf, settings_modal as sm,
+        status_strip as ss,
+    };
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    assert_eq!(
+        field("collapsible-header", "typography"),
+        "{typography.label}"
+    );
+    assert_eq!(ch::STYLE, theme::LABEL);
+    assert_eq!(
+        colour(&field("collapsible-header", "foreground")),
+        ch::FOREGROUND
+    );
+    assert_eq!(field("settings-field", "label"), "{typography.body-strong}");
+    assert_eq!(sf::LABEL, theme::BODY_STRONG);
+    assert_eq!(
+        colour(&field("settings-field", "explanation")),
+        sf::EXPLANATION
+    );
+    assert_eq!(
+        field("settings-field", "input"),
+        "{components.stepper-button}"
+    );
+    assert_eq!(field("modal-dialog", "width"), "460px");
+    assert_eq!(md::WIDTH, 460.0);
+    // The gear: text-muted, amber when active (as the song rail's icons).
+    assert_eq!(ss::GEAR_COLOR, theme::TEXT_MUTED);
+    assert_eq!(ss::GEAR_ACTIVE, theme::AMBER);
+    assert_eq!((ss::GEAR, ss::GEAR_ICON, ss::PADDING_X), (24.0, 18.0, 16.0));
+    // The prose geometry (DESIGN.md › Settings modal).
+    assert_eq!(
+        (sm::STEPPER, sm::STEPPER_GAP, sm::VALUE_WIDTH, sm::CLOSE),
+        (28.0, 6.0, 80.0, 24.0)
+    );
+    assert_eq!(
+        (sm::ROW_GAP, sm::SECTION_GAP, sm::WINDOW_MARGIN),
+        (14.0, 16.0, 24.0)
+    );
+    assert_eq!((ch::HEIGHT, ch::CHEVRON_ICON, ch::GAP), (28.0, 10.0, 8.0));
+}

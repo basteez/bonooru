@@ -211,12 +211,19 @@ fn g40_chevrons_collapse_expand_and_save() {
     let d = Dir::new("save");
     std::fs::write(d.settings(), "# mine\nvolume = 80\n").unwrap();
     let mut r = rig(d.settings(), 1100.0);
-    assert_eq!(r.lines("settings"), ["loaded song_rail=false"]);
+    assert_eq!(
+        r.lines("settings"),
+        ["loaded song_rail=false countdown_s=3 preview_volume=80"]
+    );
     assert!(!r.h.state().rail_collapsed());
     assert!(!r.rail_shown());
     r.click(song_rail::COLLAPSE);
     assert!(r.h.state().rail_collapsed());
-    r.until_line("settings", "saved song_rail=true", 1);
+    r.until_line(
+        "settings",
+        "saved song_rail=true countdown_s=3 preview_volume=80",
+        1,
+    );
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
         "# mine\nvolume = 80\nsong_rail = true\n"
@@ -226,7 +233,11 @@ fn g40_chevrons_collapse_expand_and_save() {
     assert!(r.h.query_by_label(song_rail::COLLAPSE).is_none());
     r.click(song_rail::EXPAND);
     assert!(!r.h.state().rail_collapsed());
-    r.until_line("settings", "saved song_rail=false", 1);
+    r.until_line(
+        "settings",
+        "saved song_rail=false countdown_s=3 preview_volume=80",
+        1,
+    );
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
         "# mine\nvolume = 80\nsong_rail = false\n"
@@ -237,7 +248,13 @@ fn g40_chevrons_collapse_expand_and_save() {
             .is_focused(),
         "the keyboard user stays at the same place"
     );
-    assert_eq!(r.count("settings", "saved song_rail=true"), 1);
+    assert_eq!(
+        r.count(
+            "settings",
+            "saved song_rail=true countdown_s=3 preview_volume=80"
+        ),
+        1
+    );
     assert!(r.lines("settings").iter().all(|l| !l.starts_with("error")));
 }
 
@@ -325,10 +342,17 @@ fn g40_fresh_app_and_bad_file() {
     {
         let mut r = rig(d.settings(), 1100.0);
         r.click(song_rail::COLLAPSE);
-        r.until_line("settings", "saved song_rail=true", 1);
+        r.until_line(
+            "settings",
+            "saved song_rail=true countdown_s=3 preview_volume=80",
+            1,
+        );
     }
     let r = rig(d.settings(), 1100.0);
-    assert_eq!(r.lines("settings"), ["loaded song_rail=true"]);
+    assert_eq!(
+        r.lines("settings"),
+        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+    );
     assert!(r.h.state().rail_collapsed());
     assert!(r.rail_shown());
     drop(r);
@@ -348,7 +372,11 @@ fn g40_fresh_app_and_bad_file() {
         "never overwritten by itself"
     );
     r.click(song_rail::COLLAPSE);
-    r.until_line("settings", "saved song_rail=true", 1);
+    r.until_line(
+        "settings",
+        "saved song_rail=true countdown_s=3 preview_volume=80",
+        1,
+    );
     // Review 2026-11-29 (D1 amended): the line that could not be parsed is
     // kept commented out, so the next launch loads the file.
     assert_eq!(
@@ -357,7 +385,10 @@ fn g40_fresh_app_and_bad_file() {
     );
     drop(r);
     let r = rig(d.settings(), 1100.0);
-    assert_eq!(r.lines("settings"), ["loaded song_rail=true"]);
+    assert_eq!(
+        r.lines("settings"),
+        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+    );
     assert!(r.rail_shown());
     drop(r);
     // A file that cannot be read at all (not UTF-8): moved aside to
@@ -367,12 +398,16 @@ fn g40_fresh_app_and_bad_file() {
     assert_eq!(r.lines("settings"), ["ignored reason=\"not UTF-8\""]);
     assert!(!r.rail_shown());
     r.click(song_rail::COLLAPSE);
-    r.until_line("settings", "saved song_rail=true", 1);
+    r.until_line(
+        "settings",
+        "saved song_rail=true countdown_s=3 preview_volume=80",
+        1,
+    );
     assert_eq!(
         r.lines("settings")[1..],
         [
             "moved to=settings.toml.bad reason=\"not UTF-8\"".to_owned(),
-            "saved song_rail=true".to_owned()
+            "saved song_rail=true countdown_s=3 preview_volume=80".to_owned()
         ]
     );
     assert_eq!(
@@ -381,7 +416,10 @@ fn g40_fresh_app_and_bad_file() {
     );
     drop(r);
     let r = rig(d.settings(), 1100.0);
-    assert_eq!(r.lines("settings"), ["loaded song_rail=true"]);
+    assert_eq!(
+        r.lines("settings"),
+        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+    );
 }
 
 /// Review 2026-11-29: saves still pending at quit: only the newest is kept
@@ -474,23 +512,29 @@ fn g40_wide_window_keeps_the_flag() {
     );
 }
 
-/// AC 6: the Tab order: the three LEDs, then the rail's chevron and Open
-/// (the disabled icons skipped with no song), then the note view.
+/// AC 6: the Tab order: the three LEDs, the Settings gear (Story 5.13, on
+/// purpose), then the rail's chevron and Open (the disabled icons skipped
+/// with no song), then the note view.
 #[test]
 fn g40_tab_order_through_the_rail() {
     let d = Dir::new("tab");
     std::fs::write(d.settings(), "song_rail = true\n").unwrap();
     let mut r = rig(d.settings(), 1100.0);
     let mut seen = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         r.h.key_press(Key::Tab);
         r.h.step();
         r.h.step();
         seen.push(r.focused());
     }
-    assert_eq!(seen[3], Some(song_rail::expand_id()), "{seen:?}");
-    assert_eq!(seen[4], Some(song_rail::button_id(RailItem::Open)));
-    assert!(seen[5].is_some());
+    assert_eq!(
+        seen[3],
+        Some(ocb_app::ui::status_strip::gear_id()),
+        "{seen:?}"
+    );
+    assert_eq!(seen[4], Some(song_rail::expand_id()), "{seen:?}");
+    assert_eq!(seen[5], Some(song_rail::button_id(RailItem::Open)));
+    assert!(seen[6].is_some());
     for item in [RailItem::Track, RailItem::Transpose, RailItem::Tempo] {
         assert!(
             !seen.contains(&Some(song_rail::button_id(item))),
@@ -506,14 +550,14 @@ fn g40_tab_order_through_the_rail() {
     });
     r.steps();
     let mut seen = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..8 {
         r.h.key_press(Key::Tab);
         r.h.step();
         r.h.step();
         seen.push(r.focused());
     }
     assert_eq!(
-        seen[3..7],
+        seen[4..8],
         [
             Some(song_rail::expand_id()),
             Some(song_rail::button_id(RailItem::Open)),
@@ -531,14 +575,14 @@ fn g40_tab_order_through_the_rail() {
     });
     r.steps();
     let mut seen = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..9 {
         r.h.key_press(Key::Tab);
         r.h.step();
         r.h.step();
         seen.push(r.focused());
     }
     assert_eq!(
-        seen[3..8],
+        seen[4..9],
         [
             Some(song_rail::expand_id()),
             Some(song_rail::button_id(RailItem::Open)),
