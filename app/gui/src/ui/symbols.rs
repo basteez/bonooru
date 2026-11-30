@@ -1,6 +1,7 @@
-//! The 14 painted symbols (Story 4.3 AC 8, D9; the D-pad's left and right
+//! The painted symbols (Story 4.3 AC 8, D9; the D-pad's left and right
 //! triangles from Story 4.8, which paints D-pad down with `ChevronDown`, the
-//! same shape): no bundled font covers
+//! same shape; the song rail's four icons from Story 5.12, specified in
+//! `DESIGN.md` without a mock): no bundled font covers
 //! them all, so they are always painted, never typed. Original shapes after
 //! the approved mocks (`mockups/key-dialogs.html`,
 //! `directions-oot-2026-11-20.html`). Painting adds no accessibility node;
@@ -45,11 +46,19 @@ pub enum Symbol {
     Undo,
     /// ↷ (↶ mirrored on the vertical axis)
     Redo,
+    /// A folder (the song rail's Open, Story 5.12).
+    Folder,
+    /// Three stacked lines, a list (the song rail's Track).
+    Tracks,
+    /// An up triangle over a down triangle (the song rail's Transpose).
+    Transpose,
+    /// A metronome: a trapezoid with a needle (the song rail's Tempo).
+    Metronome,
 }
 
 impl Symbol {
     /// Every symbol, in the gallery's order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::Play,
         Self::Stop,
         Self::ToStart,
@@ -65,6 +74,10 @@ impl Symbol {
         Self::TriangleLeft,
         Self::TriangleRight,
         Self::ArrowDown,
+        Self::Folder,
+        Self::Tracks,
+        Self::Transpose,
+        Self::Metronome,
     ];
 
     /// The Unicode character this symbol stands for: for tests and docs
@@ -88,6 +101,11 @@ impl Symbol {
             Self::Note => '♪',
             Self::Undo => '↶',
             Self::Redo => '↷',
+            // No standard character for these icons: the nearest ones.
+            Self::Folder => '\u{1f5c0}',
+            Self::Tracks => '☰',
+            Self::Transpose => '⇅',
+            Self::Metronome => '⏲',
         }
     }
 
@@ -110,6 +128,10 @@ impl Symbol {
             Self::Note => "Note",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
+            Self::Folder => "Open",
+            Self::Tracks => "Track",
+            Self::Transpose => "Transpose",
+            Self::Metronome => "Tempo",
         }
     }
 }
@@ -294,6 +316,41 @@ fn geometry(symbol: Symbol) -> ((f32, f32), Vec<Prim>) {
                 .collect();
             ((w, 12.0), prims)
         }
+        // The song rail's icons (Story 5.12 D4), in a 20 × 20 box; convex
+        // parts only. Folder: a tab over a wider rounded body.
+        Symbol::Folder => (
+            (20.0, 20.0),
+            vec![
+                Prim::RoundRect(p(2.0, 3.5), p(9.0, 7.0), 1.0),
+                Prim::RoundRect(p(2.0, 5.5), p(18.0, 16.5), 1.5),
+            ],
+        ),
+        // Three 2 pt bars, 4 pt apart, the middle one shorter.
+        Symbol::Tracks => (
+            (20.0, 20.0),
+            vec![
+                Prim::RoundRect(p(2.0, 3.0), p(18.0, 5.0), 0.0),
+                Prim::RoundRect(p(2.0, 9.0), p(13.0, 11.0), 0.0),
+                Prim::RoundRect(p(2.0, 15.0), p(18.0, 17.0), 0.0),
+            ],
+        ),
+        // ▲ over ▼, 2 pt apart.
+        Symbol::Transpose => (
+            (20.0, 20.0),
+            vec![
+                Prim::Fill(vec![p(10.0, 1.5), p(16.5, 9.0), p(3.5, 9.0)]),
+                Prim::Fill(vec![p(3.5, 11.0), p(16.5, 11.0), p(10.0, 18.5)]),
+            ],
+        ),
+        // A trapezoid body (narrow top) and a 1.5 pt needle from low in
+        // the body to the upper right, beyond the body.
+        Symbol::Metronome => (
+            (20.0, 20.0),
+            vec![
+                Prim::Fill(vec![p(8.0, 4.0), p(12.0, 4.0), p(15.5, 18.0), p(4.5, 18.0)]),
+                Prim::Line(vec![p(10.0, 15.0), p(17.0, 2.0)], 1.5),
+            ],
+        ),
     }
 }
 
@@ -418,10 +475,10 @@ mod tests {
         let mut g: Vec<char> = Symbol::ALL.iter().map(|s| s.glyph()).collect();
         g.sort_unstable();
         g.dedup();
-        assert_eq!(g.len(), 15);
+        assert_eq!(g.len(), 19);
         assert_eq!(
             g.iter().collect::<String>().chars().count(),
-            "▶■⏮▾▲⌫↵↑↓♯♪↶↷◀▸".chars().count()
+            "▶■⏮▾▲⌫↵↑↓♯♪↶↷◀▸\u{1f5c0}☰⇅⏲".chars().count()
         );
         for s in Symbol::ALL {
             assert!(!has_glyph(s.name()), "{:?} name has a glyph", s);

@@ -477,6 +477,13 @@ fn g19_accesskit() {
             ocb_app::preview::PLAY_PREVIEW,
             ocb_app::preview::STOP_PREVIEW,
         ]);
+        // Story 5.12: the song panel's collapse chevron (this harness's
+        // content is compact at both sizes).
+        pad.push(ocb_app::ui::song_rail::COLLAPSE);
+        assert!(
+            h.query_by_label(ocb_app::ui::song_rail::COLLAPSE).is_some(),
+            "{w}: the collapse chevron"
+        );
         assert_eq!(
             h.query_all_by_role(Role::Button)
                 .filter(|n| !pad.contains(&n.accesskit_node().label().unwrap_or_default().as_str()))

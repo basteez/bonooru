@@ -459,6 +459,30 @@ pub fn text_button(
         Some(r) => (r, ui.allocate_rect(r, Sense::click())),
         None => ui.allocate_exact_size(size, Sense::click()),
     };
+    paint_text_button(ui, look, label, rect, resp)
+}
+
+/// [`text_button`] at `rect` with a stable `id` (Story 5.12: a control the
+/// app can focus by id, like the song panel's Open… pill).
+pub fn text_button_with_id(
+    ui: &mut Ui,
+    look: &TextButtonLook,
+    label: &str,
+    rect: Rect,
+    id: egui::Id,
+) -> Response {
+    let resp = ui.allocate_rect(rect, Sense::hover());
+    let resp = ui.interact(resp.rect, id, Sense::click());
+    paint_text_button(ui, look, label, rect, resp)
+}
+
+fn paint_text_button(
+    ui: &Ui,
+    look: &TextButtonLook,
+    label: &str,
+    rect: Rect,
+    resp: Response,
+) -> Response {
     if ui.is_rect_visible(rect) {
         let state = ButtonState::of(&resp, true);
         let painter = ui.painter();
@@ -568,6 +592,7 @@ pub fn stepper_button(
 /// chosen in this frame, if any.
 pub fn track_picker(
     ui: &mut Ui,
+    id: egui::Id,
     width: f32,
     rows: &[String],
     selected: Option<usize>,
@@ -587,7 +612,9 @@ pub fn track_picker(
         Align::Min,
     );
     let height = (galley.rect.height() + 2.0 * tp::PADDING_Y).max(tp::MIN_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    // A stable id (Story 5.12: the rail's Track focuses it by id).
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
     if ui.is_rect_visible(rect) {
         let state = ButtonState::of(&resp, true);
         let painter = ui.painter();
@@ -773,5 +800,86 @@ pub fn transport_button(
     }
     paint::paint_focus_ring(ui, &resp, theme::rounded::FULL, true);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    resp
+}
+
+/// What an [`icon_button`] shows (Story 5.12: the song rail's buttons and
+/// the collapse and expand chevrons).
+#[derive(Clone, Copy, Debug)]
+pub struct IconButton<'a> {
+    pub symbol: Symbol,
+    /// The painted symbol's box side.
+    pub icon: f32,
+    /// The symbol's colour when idle, and while hovered, pressed or
+    /// focused.
+    pub idle: Color32,
+    pub active: Color32,
+    /// The node name (words only).
+    pub name: &'a str,
+    /// Shown on hover and while the button has keyboard focus, and the
+    /// node's description.
+    pub tooltip: Option<&'a str>,
+    pub enabled: bool,
+}
+
+/// A transparent icon button over `rect` with a stable `id` (Story 5.12,
+/// `components.song-rail`): the painted symbol centred, the dark state
+/// tints on a transparent fill (`rounded.md`), the focus ring on dark.
+/// Disabled: 45 %, no click, not focusable, the tooltip still on hover.
+/// The 45 % is one solid colour (the idle colour blended over the rail's
+/// `panel` fill), so overlapping parts of a symbol do not stack darker.
+/// The tooltip shows on hover (egui's delay) and while the button has the
+/// keyboard focus (no hover-only information). One `Role::Button` node.
+pub fn icon_button(ui: &mut Ui, rect: Rect, id: egui::Id, b: &IconButton<'_>) -> Response {
+    use theme::components::song_rail as sr;
+    let resp = ui.interact(rect, id, button_sense(ui, id, b.enabled));
+    let focused = resp.has_focus();
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, b.enabled);
+        let painter = ui.painter();
+        if state != ButtonState::Idle {
+            painter.rect_filled(
+                rect,
+                theme::corner(sr::RADIUS),
+                state.tint(Color32::TRANSPARENT),
+            );
+        }
+        let color = if !b.enabled {
+            sr::FILL.lerp_to_gamma(b.idle, sr::DISABLED_OPACITY)
+        } else if state != ButtonState::Idle || focused {
+            b.active
+        } else {
+            b.idle
+        };
+        let icon = Rect::from_center_size(rect.center(), vec2(b.icon, b.icon));
+        symbols::paint_symbol(painter, icon, b.symbol, color, ui.ctx().pixels_per_point());
+    }
+    paint::paint_focus_ring(ui, &resp, sr::RADIUS, false);
+    let (name, enabled) = (b.name, b.enabled);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    if let Some(tip) = b.tooltip {
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_description(tip));
+        let contents = |ui: &mut Ui| {
+            ui.label(theme::rich(&theme::BODY, tip).color(theme::TEXT));
+        };
+        if focused {
+            // A plain tooltip popup: unlike `Tooltip::show` it does not take
+            // the layer's one tooltip slot, so other widgets' hover
+            // tooltips still show while this button has the focus (review
+            // 2026-11-29; as `status_strip::show_tooltip`).
+            let _ = egui::Popup::from_response(&resp)
+                .kind(egui::PopupKind::Tooltip)
+                .gap(4.0)
+                .width(ui.spacing().tooltip_width)
+                .frame(theme::tooltip_frame())
+                .show(contents);
+        } else {
+            let mut t = egui::Tooltip::for_widget(&resp);
+            let open = egui::Tooltip::should_show_tooltip(&resp, true);
+            t.popup = t.popup.open(open).frame(theme::tooltip_frame());
+            let _ = t.show(contents);
+        }
+    }
     resp
 }

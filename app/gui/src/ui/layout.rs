@@ -58,9 +58,27 @@ pub fn is_compact(content: Rect) -> bool {
 
 /// Computes the regions from the content rect: status strip on top, bottom
 /// bar at the bottom, song panel left, gamepad panel right, note view in the
-/// rest. Sizes are clamped so no rect turns negative in a tiny window.
+/// rest. Sizes are clamped so no rect turns negative in a tiny window. The
+/// song panel expanded: [`regions_with`] with `false`.
 #[must_use]
 pub fn regions(content: Rect) -> Regions {
+    regions_with(content, false)
+}
+
+/// Whether the song region is the 48 pt rail: collapsed by the owner and
+/// the content compact (Story 5.12 D2: from 1280 pt up the full panel
+/// always shows, whatever the stored flag says).
+#[must_use]
+pub fn song_rail_shown(content: Rect, song_collapsed: bool) -> bool {
+    song_collapsed && is_compact(content)
+}
+
+/// [`regions`] with the song panel collapsed to the rail when
+/// `song_collapsed` and the content is compact (Story 5.12 D3): the song
+/// region is `song-rail-width` (48 pt) wide and the note view takes the
+/// width it frees; the other regions do not move.
+#[must_use]
+pub fn regions_with(content: Rect, song_collapsed: bool) -> Regions {
     let (l, r, t, b) = (
         content.left(),
         content.right(),
@@ -69,9 +87,14 @@ pub fn regions(content: Rect) -> Regions {
     );
     let mid_top = (t + spacing::STATUS_STRIP_HEIGHT).min(b);
     let mid_bottom = (b - spacing::BOTTOM_BAR_HEIGHT).max(mid_top);
-    let song_right = (l + spacing::SONG_PANEL_WIDTH).min(r);
+    let song_width = if song_rail_shown(content, song_collapsed) {
+        spacing::SONG_RAIL_WIDTH
+    } else {
+        spacing::SONG_PANEL_WIDTH
+    };
+    let song_right = (l + song_width).min(r);
     // 300 pt from 1280 pt up, the 200 pt compact variant below (Story 4.9,
-    // UX-DR6); the collapsed song rail is Story 5.12.
+    // UX-DR6); the 48 pt song rail below 1280 pt too (Story 5.12).
     let gamepad_width = if is_compact(content) {
         spacing::GAMEPAD_COMPACT_WIDTH
     } else {
@@ -237,6 +260,69 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// G.38 (Story 5.12 AC 1, 3): collapsed and compact, the song region is
+    /// 48 pt and the note view 212 pt wider; the status strip, the gamepad
+    /// and the bottom bar do not move; the regions still tile in reading
+    /// order. From 1280 pt up the flag changes nothing.
+    #[test]
+    fn g38_collapsed_song_rail() {
+        for (w, h) in [(1024.0, 680.0), (1279.0, 800.0)] {
+            for x in [0.0, 37.0] {
+                let c = Rect::from_min_size(pos2(x, 10.0), vec2(w, h));
+                let open = regions(c);
+                let shut = regions_with(c, true);
+                assert!(song_rail_shown(c, true), "{w}x{h}");
+                assert!(!song_rail_shown(c, false), "{w}x{h}");
+                assert_eq!(regions_with(c, false), open, "{w}x{h}");
+                assert_eq!(shut.song.width(), 48.0, "{w}x{h}");
+                assert_eq!(shut.song.min, open.song.min, "{w}x{h}");
+                assert_eq!(shut.song.height(), open.song.height(), "{w}x{h}");
+                assert_eq!(shut.note_view.width(), open.note_view.width() + 212.0);
+                assert_eq!(shut.note_view.width(), w - 48.0 - 200.0, "{w}x{h}");
+                assert_eq!(shut.note_view.left(), x + 48.0, "{w}x{h}");
+                assert_eq!(shut.note_view.right(), open.note_view.right());
+                assert_eq!(shut.note_card, shut.note_view.shrink(6.0), "{w}x{h}");
+                assert_eq!(shut.status, open.status, "{w}x{h}");
+                assert_eq!(shut.gamepad, open.gamepad, "{w}x{h}");
+                assert_eq!(shut.bottom, open.bottom, "{w}x{h}");
+                let order = shut.in_reading_order();
+                let ids: Vec<_> = order.iter().map(|(id, _)| *id).collect();
+                assert_eq!(
+                    ids,
+                    [
+                        RegionId::Status,
+                        RegionId::Song,
+                        RegionId::NoteView,
+                        RegionId::Gamepad,
+                        RegionId::Bottom
+                    ]
+                );
+                let area: f32 = order.iter().map(|(_, r)| r.area()).sum();
+                assert!((area - c.area()).abs() < 1e-2, "gap or overlap at {w}x{h}");
+                for (i, (a_id, a)) in order.iter().enumerate() {
+                    assert!(c.contains_rect(*a), "{a_id:?} outside at {w}x{h}");
+                    for (b_id, b) in order.iter().skip(i + 1) {
+                        assert!(
+                            !a.intersect(*b).is_positive(),
+                            "{a_id:?} overlaps {b_id:?} at {w}x{h}"
+                        );
+                    }
+                }
+            }
+        }
+        for (w, h) in [
+            (1279.6, 800.0),
+            (1280.0, 800.0),
+            (1920.0, 1080.0),
+            (2560.0, 1440.0),
+        ] {
+            let c = content(w, h);
+            assert!(!song_rail_shown(c, true), "{w}x{h}");
+            assert_eq!(regions_with(c, true), regions(c), "{w}x{h}");
+            assert_eq!(regions_with(c, true).song.width(), 260.0, "{w}x{h}");
         }
     }
 

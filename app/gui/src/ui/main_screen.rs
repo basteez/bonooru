@@ -6,15 +6,17 @@
 //! 4.6, 4.8); the bottom
 //! bar shows Listen (Story 5.11), STOP and the safety note, its Play slots
 //! reserved and empty (Story 4.7); the song panel and the note view show
-//! the loaded song or the empty state (Story 5.7).
+//! the loaded song or the empty state (Story 5.7). Below 1280 pt the song
+//! region can be the 48 pt song rail instead of the panel (Story 5.12).
 
 use egui::{Rect, Stroke, Ui, UiBuilder, pos2};
 
 use super::gamepad::Variant;
 use super::gamepad::{self, PadInput, PadView, TextHeights};
-use super::layout::{RegionId, regions};
+use super::layout::{RegionId, regions, regions_with, song_rail_shown};
 use super::note_view::{self, NoteViewOutput};
 use super::song_panel::{self, SongPanelOutput};
+use super::song_rail::{self, RailItem, RailOutput};
 use super::{bottom_bar, paint, status_strip, theme};
 use crate::gating::Gate;
 use crate::leds::Leds;
@@ -48,6 +50,13 @@ pub struct SongView<'a> {
     pub bpm_draft: Option<crate::ui::song_panel::BpmDraft>,
     /// The PC preview (Story 5.11).
     pub preview: PreviewView<'a>,
+    /// The owner collapsed the song panel (Story 5.12): the rail shows
+    /// below 1280 pt, the full panel from 1280 pt up.
+    pub rail_collapsed: bool,
+    /// The control to focus in this frame: in the panel, the one a rail
+    /// icon stands for (`Chevron`: the collapse chevron); on the rail,
+    /// `Chevron` is the expand chevron.
+    pub focus: Option<RailItem>,
 }
 
 /// What the preview controls show (Story 5.11).
@@ -77,7 +86,8 @@ pub fn show_with(
     let content = ui.max_rect();
     ui.painter()
         .rect_filled(content, theme::corner(0.0), theme::FRAME);
-    let r = regions(content);
+    let r = regions_with(content, song.rail_collapsed);
+    let rail = song_rail_shown(content, song.rail_collapsed);
     for (id, rect) in r.in_reading_order() {
         let card = r.note_card;
         ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id.name()), |ui| {
@@ -85,7 +95,17 @@ pub fn show_with(
             if id == RegionId::Status {
                 status_strip::show(ui, rect, leds);
             }
-            if id == RegionId::Song {
+            if id == RegionId::Song && rail {
+                out.rail = song_rail::show(
+                    ui,
+                    rect,
+                    &song_rail::RailView {
+                        song: song.song,
+                        settings: song.settings,
+                        focus_chevron: song.focus == Some(RailItem::Chevron),
+                    },
+                );
+            } else if id == RegionId::Song {
                 out.song_panel = song_panel::show(
                     ui,
                     rect,
@@ -95,6 +115,8 @@ pub fn show_with(
                         settings: song.settings,
                         songs: song.roll.map_or(0, |r| r.groups.len()),
                         bpm_draft: song.bpm_draft,
+                        compact: crate::ui::layout::is_compact(content),
+                        focus: song.focus,
                     },
                 );
             }
@@ -153,11 +175,15 @@ pub struct MainOutput {
     pub song_panel: SongPanelOutput,
     /// The note view's Open…, example chips and banner (Story 5.7).
     pub note_view: NoteViewOutput,
+    /// The song rail's expand requests (Story 5.12).
+    pub rail: RailOutput,
 }
 
 /// Where the gamepad hint goes for the main-screen content rect `content`
 /// (Story 4.8: 8 pt under the legend, `ui::gamepad::layout`; Story 4.9: 8
 /// pt under the compact grid when the content is narrower than 1280 pt).
+/// The song rail (Story 5.12) never moves the gamepad region, so the hint
+/// does not depend on it.
 #[must_use]
 pub fn hint_rect(ctx: &egui::Context, content: Rect) -> Rect {
     gamepad::hint_rect(

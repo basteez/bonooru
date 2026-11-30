@@ -7,8 +7,8 @@
 //! config dir macOS `~/Library/Application Support/Bonooru`, Windows
 //! `%APPDATA%\Bonooru\config`, Linux `$XDG_CONFIG_HOME/bonooru` (default
 //! `~/.config/bonooru`); user copies in `<config dir>/profiles/*.toml`; app
-//! settings in `<config dir>/settings.toml` (a separate file, AD-17; its
-//! contents come with Stories 5.12 and 5.13).
+//! settings in `<config dir>/settings.toml` (a separate file, AD-17; read
+//! and written by `ocb_services::settings`, Stories 5.12 and 5.13).
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -39,7 +39,7 @@ pub fn user_profiles_dir() -> Option<PathBuf> {
 }
 
 /// The app settings file: `<config dir>/settings.toml`, apart from the
-/// profiles (AD-17). Nothing reads or writes it yet.
+/// profiles (AD-17), owned by `ocb_services::settings` (Story 5.12).
 #[must_use]
 pub fn settings_path() -> Option<PathBuf> {
     Some(config_dir()?.join("settings.toml"))

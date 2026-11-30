@@ -1,11 +1,14 @@
 //! The song panel (Story 5.7, UX-DR14, UX-DR15, UX-DR47): the "Song" tab,
 //! the file row (♪ + the file name, or "No song loaded", and the Open…
 //! pill), the track picker for a MIDI file and the footer hint. Story 5.10
-//! adds the transpose and tempo controls under the picker.
+//! adds the transpose and tempo controls under the picker. Story 5.12 adds
+//! the collapse chevron at the tab row's right end (compact windows only)
+//! and the stable ids the song rail focuses.
 
-use egui::{Align2, Rect, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Id, Rect, Ui, UiBuilder, pos2, vec2};
 
 use super::paint;
+use super::song_rail::{self, RailItem};
 use super::symbols::{self, Symbol};
 use super::theme::{self, components::panel_tab, components::song_panel as sp};
 use super::widgets::{self, TextButtonLook};
@@ -24,6 +27,12 @@ pub struct SongPanelView<'a> {
     pub songs: usize,
     /// The BPM field's text while it is edited (D6).
     pub bpm_draft: Option<BpmDraft>,
+    /// The content is compact: the tab row shows the collapse chevron
+    /// (Story 5.12 AC 1, 2).
+    pub compact: bool,
+    /// Focus this control in this frame (Story 5.12 AC 4): the one a rail
+    /// icon stands for, or the collapse chevron for the expand chevron.
+    pub focus: Option<RailItem>,
 }
 
 /// What the panel reports for the frame.
@@ -37,6 +46,43 @@ pub struct SongPanelOutput {
     pub edit: Option<SongEdit>,
     /// The BPM field's text while it has the focus, else `None`.
     pub bpm_draft: Option<BpmDraft>,
+    /// The collapse chevron was activated (Story 5.12).
+    pub collapse: bool,
+    /// The keyboard focus is on a widget inside the panel at the end of the
+    /// frame (a collapse then moves it to the rail's expand chevron).
+    pub focus_inside: bool,
+}
+
+/// The collapse chevron's id (Story 5.12).
+#[must_use]
+pub fn collapse_id() -> Id {
+    Id::unique("song-panel-collapse")
+}
+
+/// The Open… pill's id (Story 5.12 D6).
+#[must_use]
+pub fn open_pill_id() -> Id {
+    Id::unique("song-panel-open")
+}
+
+/// The track picker's id (Story 5.12 D6).
+#[must_use]
+pub fn track_picker_id() -> Id {
+    Id::unique("song-panel-track")
+}
+
+/// The collapse chevron's rect for the tab `tab` in the panel's inner rect
+/// `inner`: 24 × 24 pt at the inner right edge, centred on the tab.
+#[must_use]
+pub fn collapse_rect(inner: Rect, tab: Rect) -> Rect {
+    use super::theme::components::song_rail as sr;
+    Rect::from_min_size(
+        pos2(
+            inner.right() - sr::CHEVRON,
+            tab.center().y - sr::CHEVRON / 2.0,
+        ),
+        vec2(sr::CHEVRON, sr::CHEVRON),
+    )
 }
 
 /// The BPM field's text while it is edited (Story 5.10 D6): digits only,
@@ -175,6 +221,29 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
         Align2::LEFT_TOP,
         panel_tab::FOREGROUND,
     );
+    // The collapse chevron (Story 5.12): compact windows only, after the
+    // tab text and before the Open… pill in the tab order.
+    if view.compact {
+        use super::theme::components::song_rail as sr;
+        let resp = widgets::icon_button(
+            ui,
+            collapse_rect(inner, tab),
+            collapse_id(),
+            &widgets::IconButton {
+                symbol: Symbol::TriangleLeft,
+                icon: sr::CHEVRON_ICON,
+                idle: sr::CHEVRON_COLOR,
+                active: sr::CHEVRON_COLOR,
+                name: song_rail::COLLAPSE,
+                tooltip: None,
+                enabled: true,
+            },
+        );
+        if view.focus == Some(RailItem::Chevron) {
+            resp.request_focus();
+        }
+        out.collapse = resp.clicked();
+    }
 
     // The file row: name (or "No song loaded") left, Open… pill right.
     let pill = TextButtonLook::button_small();
@@ -216,7 +285,11 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
         ui.set_clip_rect(name_rect.intersect(ui.clip_rect()));
         widgets::text_node_colored(ui, name_rect, name_galley, Align2::LEFT_TOP, color);
     });
-    out.open = widgets::text_button(ui, &pill, OPEN, Some(pill_rect)).clicked();
+    let pill_resp = widgets::text_button_with_id(ui, &pill, OPEN, pill_rect, open_pill_id());
+    if view.focus == Some(RailItem::Open) {
+        pill_resp.request_focus();
+    }
+    out.open = pill_resp.clicked();
 
     // The track picker (MIDI only).
     let mut y = row_top + row_h;
@@ -236,8 +309,16 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
             .scope_builder(
                 UiBuilder::new().max_rect(picker_rect).id_salt("track"),
                 |ui| {
-                    let (resp, chosen) =
-                        widgets::track_picker(ui, inner.width(), &rows, song.track);
+                    let (resp, chosen) = widgets::track_picker(
+                        ui,
+                        track_picker_id(),
+                        inner.width(),
+                        &rows,
+                        song.track,
+                    );
+                    if view.focus == Some(RailItem::Track) {
+                        resp.request_focus();
+                    }
                     out.track = chosen;
                     resp.rect.bottom()
                 },
@@ -261,6 +342,10 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
         vec2(galley.rect.width().ceil(), heights::HINT),
     );
     widgets::text_node_colored(ui, hrect, galley, Align2::LEFT_TOP, color);
+    out.focus_inside = ctx
+        .memory(egui::Memory::focused)
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| rect.contains(r.rect.center()));
     out
 }
 
@@ -346,7 +431,11 @@ fn controls(
         vec2(w, sb::HEIGHT),
     );
     let auto_on = settings.transpose.is_none();
-    if widgets::stepper_button(ui, ar, AUTO, AUTO, auto_on, true).clicked() && !auto_on {
+    let auto = widgets::stepper_button(ui, ar, AUTO, AUTO, auto_on, true);
+    if view.focus == Some(RailItem::Transpose) {
+        auto.request_focus();
+    }
+    if auto.clicked() && !auto_on {
         out.edit = Some(SongEdit::Transpose {
             from: settings.transpose,
             to: None,
@@ -562,6 +651,9 @@ fn controls(
         info.hint_text = None;
         info
     });
+    if view.focus == Some(RailItem::Tempo) {
+        resp.request_focus();
+    }
     let draft = BpmDraft::from_text(&text);
     // Esc clears the focus too, but it is STOP, never a commit (E4-A5).
     let esc = super::keyboard::fresh_esc(&ctx);
