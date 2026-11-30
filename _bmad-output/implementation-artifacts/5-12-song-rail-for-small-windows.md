@@ -4,7 +4,7 @@ baseline_commit: 4b25d4d
 
 # Story 5.12: Song rail for small windows
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -174,7 +174,7 @@ No new dependency (hand-written `key = value`, `directories` and `crossbeam-chan
 - [x] Task 3: the four symbols, `components::song_rail`, G.3; the rail (`ui::song_rail`), the collapse chevron in the tab, tooltips on hover and focus, stable focus ids (AC 2, 3, 4); G.39
 - [x] Task 4: App — load at start, the flag, the save job and its drain, focus requests, the outputs; G.40; G.25/G.18/G.19 counts on purpose (AC 4–7)
 - [x] Task 5: docs (test plan C.42/G.38/G.39/G.40/H.42, DESIGN spec, EXPERIENCE, README), red proofs, green, push, CI
-- [ ] Task 6: manual check with the owner (macOS), recorded as H.42
+- [x] Task 6: manual check with the owner (macOS), recorded as H.42
 
 ### Review Findings (2026-11-29)
 
@@ -317,7 +317,7 @@ After the review fixes: fmt, clippy clean, `cargo test --workspace` 772 passed o
 - **Review 2026-11-29:** `settings::Saver` (newest-only slot, retries, bounded shutdown) replaces the `Jobs` queue (D1 amended); unparseable lines commented out and unreadable files moved aside on a rewrite (D1, AC 5 amended); unique temp names; the BOM; the focus tooltip as a plain tooltip popup; disabled icons in one solid colour; "Track: none".
 - **Deviation (D3, `hint_rect`):** `main_screen::hint_rect` does not take the flag: the rail never moves the gamepad region, so the hint does not depend on it (documented on the function).
 - A test-harness lesson: a kittest `step()` can run more than one frame, so the G.39 harness keeps the outputs (`expand`, `collapse`) until the test takes them, and records only the first pass's output (as the app reads it).
-- Task 5's push and CI are left to the owner (instruction for this run: no commit, no push). Task 6 (H.42, the manual check on the Mac) is not done: "not run yet (Story 5.12 Task 6)" in the test plan.
+- Task 5's push and CI are left to the owner (instruction for this run: no commit, no push). Task 6 (H.42, the manual check on the Mac) passed on 2026-11-30 with the release build at `dfb7818`.
 
 ### File List
 
@@ -332,3 +332,4 @@ After the review fixes: fmt, clippy clean, `cargo test --workspace` 772 passed o
 - 2026-11-29: story created.
 - 2026-11-29: implemented (Tasks 1–5: the settings file, the collapsed regions, the four symbols, the rail and the collapse chevron, the app wiring, C.42, G.38, G.39, G.40, docs); manual check H.42 pending (Task 6).
 - 2026-11-29: code review handled (5 medium and the low items fixed, 1 deferred, 4 dismissed with reasons; the three decisions taken by the owner: unparseable lines commented out, unreadable files moved aside to `settings.toml.bad`, AccessKit descriptions kept; D1 and AC 5 amended).
+- 2026-11-30: H.42 passed on macOS (release build at `dfb7818`); Task 6 done; story done.
