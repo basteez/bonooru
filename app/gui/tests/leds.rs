@@ -95,6 +95,7 @@ fn empty() -> LinkSnapshot {
         connected_us: None,
         required_update: None,
         last_nak: None,
+        play: ocb_services::stream::PlayView::default(),
     }
 }
 

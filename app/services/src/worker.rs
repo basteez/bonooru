@@ -24,6 +24,7 @@ use ocb_core::protocol::{Info, Mode, NakReason, RxSide, State, decode_frame};
 
 use crate::log::LogHandle;
 use crate::port::{Backend, OpenError, OpenPort, PortLost, permission_message};
+use crate::stream::{PlayEnd, PlayEndReason, PlayView, Refusal, Streamer};
 
 /// Ports are listed this often, idle or connected (AC 4), µs.
 pub const SCAN_PERIOD_US: u64 = 1_000_000;
@@ -123,8 +124,20 @@ pub enum WorkerCommand {
     /// One DIRECT state from the virtual gamepad (Story 4.8): handed to
     /// `Session::set_state` in command order; refused and logged, never
     /// written, when the controller would refuse it (a refused NEUTRAL in
-    /// `Connected` becomes a STOP).
+    /// `Connected` becomes a STOP; not while a play runs, Story 6.1 D11).
     SetState(State),
+    /// Play a compiled timeline (Story 6.1, AD-15): prefill, `START
+    /// lead_us`, then stream. `id` names the play in
+    /// [`LinkSnapshot::play`]: exactly one [`PlayEnd`] carries it (E5-A4).
+    Play {
+        /// The app's id of this play.
+        id: u64,
+        /// `Timeline::wire()`: `(t_us, state)` in order, the last one
+        /// `NEUTRAL|END`. Never edited by the worker.
+        events: Arc<[(u32, State)]>,
+        /// `START lead_us` (the timeline's lead, from the profile).
+        lead_us: u32,
+    },
 }
 
 /// The controller mode as the `stop after` and `mode` lines write it.
@@ -338,6 +351,9 @@ pub struct LinkSnapshot {
     /// treat it like the STATUS flag until a newer STATUS. Cleared on open,
     /// reboot and loss.
     pub last_nak: Option<(NakReason, u64)>,
+    /// Playback (Story 6.1): the running play and the last one that ended,
+    /// each with its id. Kept across port losses.
+    pub play: PlayView,
 }
 
 /// The receiving ends and the command sender of a worker.
@@ -414,6 +430,10 @@ pub struct WorkerCore<B: Backend, C: Clock> {
     /// The mode of the previous STATUS of this session, for the `mode`
     /// line (Story 4.8); reset on close and on a controller reboot.
     prev_mode: Option<Mode>,
+    /// The running play (Story 6.1).
+    stream: Option<Streamer>,
+    /// The last play that ended (with its id).
+    last_end: Option<PlayEnd>,
 }
 
 /// When the worker ends (shutdown, or a panic unwinding its thread) its
@@ -492,6 +512,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             stop_cmd_us: None,
             stop_after_pending: false,
             prev_mode: None,
+            stream: None,
+            last_end: None,
         };
         let ends = Endpoints {
             commands: cmd_tx,
@@ -572,6 +594,11 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             match cmd {
                 WorkerCommand::Stop => self.handle_stop(now),
                 WorkerCommand::SetState(s) => self.handle_set_state(now, s),
+                WorkerCommand::Play {
+                    id,
+                    events,
+                    lead_us,
+                } => self.handle_play(id, events, lead_us),
                 WorkerCommand::Shutdown => {}
             }
         }
@@ -970,6 +997,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
     }
 
     fn close(&mut self, now: u64) {
+        self.end_play(PlayEndReason::Closed);
         if let Some(c) = self.take_conn() {
             self.log.log("port_closed", format!("port={}", c.name));
             self.emit(now, WorkerEvent::PortClosed { port: c.name });
@@ -977,6 +1005,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
     }
 
     fn lose(&mut self, now: u64, reason: String) {
+        self.end_play(PlayEndReason::PortLost);
         if let Some(c) = self.take_conn() {
             self.log
                 .log("port_lost", format!("port={} reason=\"{reason}\"", c.name));
@@ -1004,6 +1033,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         self.dirty = true;
         let Some(c) = self.conn.as_mut() else {
             self.log.log("stop", "skipped reason=no_port port=-");
+            self.end_play(PlayEndReason::Stopped);
             return;
         };
         let port = c.name.clone();
@@ -1013,12 +1043,14 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 let _ = c.session.stop();
                 self.stop_cmd_us = Some(now);
                 self.log.log("stop", format!("sent port={port}"));
+                self.end_play(PlayEndReason::Stopped);
             }
             Phase::Stopping => {
                 // The first unanswered command keeps its time; a session
                 // STOP (abandon) gets this command's.
                 self.stop_cmd_us.get_or_insert(now);
                 self.log.log("stop", format!("pending port={port}"));
+                self.end_play(PlayEndReason::Stopped);
             }
             phase @ (Phase::Opening | Phase::Incompatible | Phase::Closed) => {
                 let reason = match phase {
@@ -1028,6 +1060,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 };
                 self.log
                     .log("stop", format!("skipped reason={reason} port={port}"));
+                self.end_play(PlayEndReason::Stopped);
             }
         }
     }
@@ -1084,7 +1117,11 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 },
             },
         };
-        if state.is_neutral() && c.session.phase() == Phase::Connected {
+        // Story 6.1 D11: during a play the timeline owns the report (START
+        // put the real-time state to NEUTRAL): a `busy` refusal is only
+        // dropped, never a STOP that would end the piece.
+        let playing = self.stream.is_some() && reason == "busy";
+        if state.is_neutral() && c.session.phase() == Phase::Connected && !playing {
             // `stop()` cannot fail in `Connected`.
             let _ = c.session.stop();
             self.stop_cmd_us.get_or_insert(now);
@@ -1096,6 +1133,87 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         }
         self.log
             .log("pad", format!("dropped reason={reason} port={port}"));
+    }
+
+    // ------------------------------------------------------------ play
+
+    /// A `Play` command (Story 6.1): refused (one `play refused` line and a
+    /// [`PlayEnd`] with this id) or started: prefill, START, then streamed
+    /// by `io_pass`.
+    fn handle_play(&mut self, id: u64, events: Arc<[(u32, State)]>, lead_us: u32) {
+        self.dirty = true;
+        let total = events.len();
+        let started = match (self.stream.is_some(), self.conn.as_mut()) {
+            (_, None) => Err((Refusal::NoPort, "-".to_owned())),
+            (true, Some(c)) => Err((Refusal::Busy, c.name.clone())),
+            (false, Some(c)) => Streamer::start(id, events, lead_us, &mut c.session)
+                .map(|s| (s, c.name.clone()))
+                .map_err(|r| (r, c.name.clone())),
+        };
+        match started {
+            Ok((stream, port)) => {
+                self.log.log(
+                    "play",
+                    format!(
+                        "start id={id} port={port} events={total} prefill={} credit={} lead_us={lead_us}",
+                        stream.prefill(),
+                        stream.credit()
+                    ),
+                );
+                self.stream = Some(stream);
+            }
+            Err((r, port)) => {
+                self.log.log(
+                    "play",
+                    format!("refused id={id} reason={} port={port}", r.as_str()),
+                );
+                self.last_end = Some(PlayEnd {
+                    id,
+                    reason: PlayEndReason::Refused(r),
+                });
+            }
+        }
+    }
+
+    /// Ends the running play, if any: one `play end` line and its
+    /// [`PlayEnd`].
+    fn end_play(&mut self, reason: PlayEndReason) {
+        let Some(stream) = self.stream.take() else {
+            return;
+        };
+        let v = stream.view();
+        self.log.log(
+            "play",
+            format!(
+                "end id={} reason={} detail={} queued={} total={}",
+                v.id,
+                reason.as_str(),
+                reason.detail(),
+                v.queued,
+                v.total
+            ),
+        );
+        self.last_end = Some(PlayEnd { id: v.id, reason });
+        self.dirty = true;
+    }
+
+    /// Queues the running play's next events (greedy, AD-15). A local
+    /// refusal stops the session and ends the play.
+    fn feed_play(&mut self) {
+        let (Some(stream), Some(c)) = (self.stream.as_mut(), self.conn.as_mut()) else {
+            return;
+        };
+        match stream.feed(&mut c.session) {
+            Ok(added) => {
+                if added {
+                    self.dirty = true;
+                }
+            }
+            Err(e) => {
+                let _ = c.session.stop();
+                self.end_play(PlayEndReason::Failed(e));
+            }
+        }
     }
 
     // ------------------------------------------------------------ session
@@ -1120,6 +1238,11 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         if c.session.poll_timeout().is_some_and(|t| t <= now) {
             c.session.handle_timeout(now);
         }
+        // The running play's next events, before this pass's writes.
+        self.feed_play();
+        let Some(c) = self.conn.as_mut() else {
+            return;
+        };
         let mut lost = None;
         while let Some(bytes) = c.session.poll_transmit(now) {
             // Published, so the frame counters are never stale (HELLO every
@@ -1273,12 +1396,22 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 "event",
                 format!("code=0x{:02x} {code:?}", code.to_u8()),
             ),
-            LinkEvent::PlaybackDone => self.log.log("event", "PLAYBACK_DONE"),
+            // The session's piece and the running play are one and the same
+            // (only `handle_play` starts a piece; `Session::open` resets
+            // it). No EVENT of an earlier piece reaches a later one: after a
+            // STOP the session ignores EVENTs until the STOP's ACK, and the
+            // controller sends an EVENT before any later ACK (AD-19 TX
+            // priority).
+            LinkEvent::PlaybackDone => {
+                self.log.log("event", "PLAYBACK_DONE");
+                self.end_play(PlayEndReason::Done);
+            }
             LinkEvent::PieceAbandoned { reason } => {
                 if let AbandonReason::Nak(r @ (NakReason::NotReady | NakReason::NoLink)) = reason {
                     self.last_nak = Some((*r, now));
                 }
                 self.log.log("nak", format!("PieceAbandoned reason={reason:?}"));
+                self.end_play(PlayEndReason::Abandoned(*reason));
             }
             LinkEvent::Refused { reason, ty } => {
                 if matches!(reason, NakReason::NotReady | NakReason::NoLink) {
@@ -1349,6 +1482,10 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             connected_us: self.connected_us,
             required_update: self.required_update,
             last_nak: self.last_nak,
+            play: PlayView {
+                active: self.stream.as_ref().map(Streamer::view),
+                last_end: self.last_end,
+            },
         }
     }
 

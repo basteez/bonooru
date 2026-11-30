@@ -1,7 +1,8 @@
-//! The bottom bar (Story 4.7, UX-DR39): two reserved slots for Play from
-//! cursor and Play from start (empty until Epic 6: nothing drawn, no
-//! AccessKit node, nothing focusable), Listen in the third slot (Story
-//! 5.11, UX-DR33), the two-line safety note, and STOP at the right edge
+//! The bottom bar (Story 4.7, UX-DR39): a reserved slot for Play from
+//! cursor (empty until Story 6.2: nothing drawn, no AccessKit node, nothing
+//! focusable), Play from start in the second slot (Story 6.1), Listen in
+//! the third slot (Story 5.11, UX-DR33), the two-line safety note, and STOP
+//! at the right edge
 //! (`button-stop-idle`, always enabled). Laid out left to right with
 //! `components.bottom-bar` padding and gaps, every element vertically
 //! centred.
@@ -16,7 +17,7 @@ use crate::stop;
 pub struct BarLayout {
     /// Reserved: Play from cursor (Epic 6).
     pub play_cursor: Rect,
-    /// Reserved: Play from start (Epic 6).
+    /// Play from start (Story 6.1).
     pub play_start: Rect,
     /// Listen (Story 5.11).
     pub listen: Rect,
@@ -83,15 +84,32 @@ pub fn stop_id() -> Id {
     Id::unique("bottom-bar-stop")
 }
 
+/// Play from start's stable id (Story 6.1).
+#[must_use]
+pub fn play_start_id() -> Id {
+    Id::unique("bottom-bar-play-start")
+}
+
 /// Listen's stable id.
 #[must_use]
 pub fn listen_id() -> Id {
     Id::unique("bottom-bar-listen")
 }
 
+/// What Play from start shows (Story 6.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayStartView {
+    /// It can start a play now.
+    pub enabled: bool,
+    /// Its tooltip: what it does, or the first reason it is off.
+    pub tooltip: &'static str,
+}
+
 /// What the bar shows (Story 5.11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BarView {
+    /// Play from start (Story 6.1).
+    pub play_start: PlayStartView,
     /// Listen can start a preview (a song is loaded).
     pub listen_enabled: bool,
     /// The preview is starting or playing (Listen stops it).
@@ -105,18 +123,28 @@ pub struct BottomBarOutput {
     pub stop_clicked: bool,
     /// Listen was activated.
     pub listen_clicked: bool,
+    /// Play from start was activated (Story 6.1).
+    pub play_start_clicked: bool,
 }
 
 /// Draws the bar's content over `bar` (the region background is the
-/// caller's): nothing in the Play slots, Listen, the safety note, STOP.
+/// caller's): nothing in the Play from cursor slot, Play from start,
+/// Listen, the safety note, STOP.
 pub fn show(ui: &mut Ui, bar: Rect, view: &BarView) -> BottomBarOutput {
     let l = layout(bar, stop_width(ui.ctx()));
+    let play = widgets::play_start_button(
+        ui,
+        l.play_start,
+        view.play_start.enabled,
+        view.play_start.tooltip,
+    );
     let listen = widgets::listen_button(ui, l.listen, view.listen_enabled, view.listen_playing);
     safety_note(ui, l.safety);
     let resp = widgets::stop_button(ui, l.stop);
     BottomBarOutput {
         stop_clicked: resp.clicked(),
         listen_clicked: view.listen_enabled && listen.clicked(),
+        play_start_clicked: view.play_start.enabled && play.clicked(),
     }
 }
 

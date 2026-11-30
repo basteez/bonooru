@@ -17,8 +17,8 @@ mod common;
 use ocb_app::app::WorkerHealth;
 use ocb_app::gating::{
     self, Block, FirmwareWatch, Gate, GateTracker, HINT_BRIDGE_NOT_READY, HINT_CONTROLLER_LINK,
-    HINT_FIRMWARE, HINT_NO_BRIDGE, HINT_SWITCH_NOT_READY, HINT_WORKER, STRINGS, dialog_closed_line,
-    dialog_shown_line, gate_line,
+    HINT_FIRMWARE, HINT_NO_BRIDGE, HINT_PLAYING, HINT_SWITCH_NOT_READY, HINT_WORKER, STRINGS,
+    dialog_closed_line, dialog_shown_line, gate_line,
 };
 use ocb_app::leds::{self, LedState, Leds, Link3, Reason, banned_word};
 use ocb_core::device::Class;
@@ -72,6 +72,7 @@ fn empty() -> LinkSnapshot {
         connected_us: None,
         required_update: None,
         last_nak: None,
+        play: ocb_services::stream::PlayView::default(),
     }
 }
 
@@ -299,6 +300,7 @@ fn g17_table() {
             HINT_SWITCH_NOT_READY,
             "switch_not_ready",
         ),
+        (Block::Playing, HINT_PLAYING, "playing"),
     ];
     assert_eq!(
         Block::samples().to_vec(),
@@ -309,7 +311,7 @@ fn g17_table() {
     for (i, b) in Block::samples().iter().enumerate() {
         assert_eq!(b.rank(), i, "{b:?}");
     }
-    assert_eq!(Block::SwitchNotReady.rank() + 1, Block::samples().len());
+    assert_eq!(Block::Playing.rank() + 1, Block::samples().len());
     for (b, hint, name) in want {
         assert_eq!(b.gamepad_hint(), hint);
         assert_eq!(b.as_str(), name);
@@ -477,7 +479,7 @@ fn g17_gate_log_lines() {
 #[test]
 fn g17_no_online_wording() {
     assert_eq!(banned_word("Sync now"), Some("sync"));
-    assert_eq!(STRINGS.len(), 9);
+    assert_eq!(STRINGS.len(), 10);
     // Every block's hint comes from `samples()` (exhaustive: a new variant
     // does not compile until it is listed there), and every one is in
     // STRINGS.

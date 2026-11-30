@@ -47,14 +47,19 @@ pub const HINT_CONTROLLER_LINK: &str = "Gamepad clicks are ignored until the con
 /// mock `.ihint`).
 pub const HINT_SWITCH_NOT_READY: &str = "Gamepad clicks are ignored until the Switch is ready.";
 
+/// The gamepad hint while a song plays (Story 6.1 D7, draft; Story 6.5
+/// replaces it with the live view).
+pub const HINT_PLAYING: &str = "The gamepad is off while a song plays.";
+
 /// Every string the gate can show, for the banned-words check (G.17).
-pub const STRINGS: [&str; 9] = [
+pub const STRINGS: [&str; 10] = [
     HINT_WORKER,
     HINT_NO_BRIDGE,
     HINT_BRIDGE_NOT_READY,
     HINT_FIRMWARE,
     HINT_CONTROLLER_LINK,
     HINT_SWITCH_NOT_READY,
+    HINT_PLAYING,
     MODAL_TITLE,
     MODAL_BODY,
     MODAL_OK,
@@ -87,12 +92,15 @@ pub enum Block {
     ControllerLink,
     /// Controller↔Switch not `ok`.
     SwitchNotReady,
+    /// A play is requested, playing or stopping (Story 6.1 D10): added by
+    /// the app, after every link reason.
+    Playing,
 }
 
 impl Block {
     /// One block of every variant (G.17, finding 16).
     #[must_use]
-    pub fn samples() -> [Self; 6] {
+    pub fn samples() -> [Self; 7] {
         let all = [
             Self::Worker,
             Self::NoBridge,
@@ -103,6 +111,7 @@ impl Block {
             },
             Self::ControllerLink,
             Self::SwitchNotReady,
+            Self::Playing,
         ];
         // Every entry's rank (an exhaustive `match`: a new variant fails to
         // compile until it has one) must be its place here (its
@@ -123,6 +132,7 @@ impl Block {
             Self::FirmwareUpdate { .. } => 3,
             Self::ControllerLink => 4,
             Self::SwitchNotReady => 5,
+            Self::Playing => 6,
         }
     }
 
@@ -136,6 +146,7 @@ impl Block {
             Self::FirmwareUpdate { .. } => HINT_FIRMWARE,
             Self::ControllerLink => HINT_CONTROLLER_LINK,
             Self::SwitchNotReady => HINT_SWITCH_NOT_READY,
+            Self::Playing => HINT_PLAYING,
         }
     }
 
@@ -149,6 +160,7 @@ impl Block {
             Self::FirmwareUpdate { .. } => "firmware_update",
             Self::ControllerLink => "controller_link",
             Self::SwitchNotReady => "switch_not_ready",
+            Self::Playing => "playing",
         }
     }
 }

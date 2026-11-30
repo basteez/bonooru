@@ -1543,6 +1543,27 @@ fn g3_listen_tokens() {
         let w = px(parts.next().unwrap(), v);
         (w, colour(parts.last().unwrap()))
     };
+    // Story 6.1: `components.button-play-secondary` (Play from start).
+    {
+        use theme::components::button_play_secondary as bp;
+        assert_eq!(
+            colour(&field("button-play-secondary", "background")),
+            bp::FILL
+        );
+        assert_eq!(
+            border(&field("button-play-secondary", "border")),
+            (bp::BORDER, bp::BORDER_COLOR)
+        );
+        assert_eq!(
+            colour(&field("button-play-secondary", "foreground")),
+            bp::FG
+        );
+        assert_eq!(
+            rounded(&field("button-play-secondary", "radius")),
+            bp::RADIUS
+        );
+        assert!((bp::DISABLED_OPACITY - bl::DISABLED_OPACITY).abs() < f32::EPSILON);
+    }
     assert_eq!(colour(&field("button-listen", "background")), bl::FILL);
     assert_eq!(
         border(&field("button-listen", "border")),

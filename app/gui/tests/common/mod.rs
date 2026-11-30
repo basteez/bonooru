@@ -543,6 +543,7 @@ const BLOCK_OR_NONE: Pat = Pat::OneOf(&[
     "firmware_update",
     "controller_link",
     "switch_not_ready",
+    "playing",
 ]);
 
 /// Story 4.8 `gate` line (4.6 finding 14): `^gamepad=(on|off)

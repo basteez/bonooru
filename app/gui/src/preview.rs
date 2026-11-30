@@ -61,6 +61,8 @@ pub enum StopReason {
     Settings,
     /// A ruler click while playing (a restart from the new cursor follows).
     Ruler,
+    /// Play from start sends the song to the Switch (Story 6.1 D12).
+    Play,
 }
 
 impl StopReason {
@@ -75,6 +77,7 @@ impl StopReason {
             Self::Track => "track",
             Self::Settings => "settings",
             Self::Ruler => "ruler",
+            Self::Play => "play",
         }
     }
 
