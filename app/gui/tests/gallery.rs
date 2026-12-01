@@ -234,10 +234,21 @@ fn rings_for_focusable_nodes(h: &mut Harness<'_, App>, dialog: Option<&str>) -> 
         h.run();
         let node = h.get_by_role_and_label(*role, label);
         assert!(node.is_focused(), "`{label}` did not take focus");
-        assert!(
-            ring_around(h, node.rect()),
-            "`{label}` shows no focus ring at {:?}",
+        // A checkbox's ring is around its box (Story 6.3 D5): the 14 pt
+        // box at the node's left, vertically centred.
+        let ring_at = if *role == Role::CheckBox {
+            use ocb_app::ui::theme::components::checkbox as cb;
+            let r = node.rect();
+            egui::Rect::from_min_size(
+                egui::pos2(r.left(), r.center().y - cb::BOX / 2.0),
+                egui::vec2(cb::BOX, cb::BOX),
+            )
+        } else {
             node.rect()
+        };
+        assert!(
+            ring_around(h, ring_at),
+            "`{label}` shows no focus ring at {ring_at:?}"
         );
     }
     ids.len()
@@ -251,7 +262,8 @@ fn g3_every_focusable_node_shows_its_ring() {
         // Two dark samples, the parchment sample, two dialog openers.
         assert_eq!(page, 5, "ppp {ppp}: focusable nodes on the page");
         for (opener, title, buttons) in [
-            ("Open readiness dialog", "Ready to play?", 2),
+            // Play, Cancel and the "Don’t ask again" checkbox (Story 6.3).
+            ("Open readiness dialog", "Ready to play?", 3),
             ("Open update dialog", "Firmware update needed", 1),
         ] {
             h.get_by_label(opener).click();

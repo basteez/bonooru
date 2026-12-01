@@ -1,6 +1,7 @@
 //! The Settings modal (Story 5.13, UX-DR58; `DESIGN.md` › Settings modal,
 //! spine-only, no mock): a `modal-dialog` with the title and flourish of
-//! `ui::modal`, a × close button, two rows (Countdown, Preview volume) and
+//! `ui::modal`, a × close button, three rows (Countdown, Preview volume,
+//! and Story 6.3's "Ready to play?" with its reset of "Don't ask again") and
 //! the Advanced `collapsible-header` with the five `[timing]` fields of the
 //! mapping profile in use, Reset to defaults and Open profile file.
 //!
@@ -37,6 +38,14 @@ pub const COUNTDOWN: &str = "Countdown";
 pub const COUNTDOWN_EXPLANATION: &str = "Before a song starts on the Switch.";
 pub const VOLUME: &str = "Preview volume";
 pub const VOLUME_EXPLANATION: &str = "The Listen preview on this PC.";
+/// The readiness confirm's row (Story 6.3 D7).
+pub const READY_ROW: &str = "Ready to play?";
+/// Its explanation while the confirm is asked.
+pub const READY_ASKED: &str = "Asked before every Play.";
+/// Its explanation while "Don't ask again" is ticked.
+pub const READY_SKIPPED: &str = "Skipped: \u{201c}Don\u{2019}t ask again\u{201d} is ticked.";
+/// The `button-small` that clears "Don't ask again".
+pub const RESET_CONFIRM: &str = "Reset \u{201c}Don\u{2019}t ask again\u{201d}";
 /// The collapsible header's name (drawn uppercase).
 pub const ADVANCED: &str = "Advanced";
 pub const RESET: &str = "Reset to defaults";
@@ -211,6 +220,8 @@ impl ProfileView {
 pub struct SettingsView<'a> {
     pub countdown_s: u8,
     pub preview_volume: u8,
+    /// "Don't ask again" is set (Story 6.3): the reset is enabled.
+    pub skip_ready_confirm: bool,
     pub profile: &'a ProfileView,
 }
 
@@ -229,6 +240,8 @@ pub struct SettingsOutput {
     pub reset: bool,
     /// Open profile file.
     pub open_profile: bool,
+    /// Reset "Don't ask again" (Story 6.3).
+    pub reset_confirm: bool,
 }
 
 /// The modal's egui id (its area, AccessKit dialog node).
@@ -253,6 +266,12 @@ pub fn advanced_id() -> Id {
 #[must_use]
 pub fn reset_id() -> Id {
     Id::unique("bonooru-settings-reset")
+}
+
+/// The Reset "Don't ask again" button's stable id (Story 6.3).
+#[must_use]
+pub fn reset_confirm_id() -> Id {
+    Id::unique("bonooru-settings-reset-confirm")
 }
 
 /// The Open profile file button's stable id.
@@ -444,6 +463,10 @@ fn body(
                 .min(ocb_services::settings::VOLUME_MAX),
         );
     }
+    ui.add_space(sm::ROW_GAP);
+    if ready_row(ui, width, view.skip_ready_confirm) {
+        out.reset_confirm = true;
+    }
     ui.add_space(sm::SECTION_GAP);
     let rect = Rect::from_min_size(ui.cursor().min, vec2(width, ch::HEIGHT));
     let header =
@@ -532,6 +555,70 @@ fn stepper_row(ui: &mut Ui, width: f32, row: &Row<'_>) -> (bool, bool) {
     let up = widgets::stepper_button(ui, plus, "+", row.names.1, false, row.enabled.1).clicked();
     ui.advance_cursor_after_rect(row_rect);
     (down && row.enabled.0, up && row.enabled.1)
+}
+
+/// The "Ready to play?" row (Story 6.3 D7): the label in `body` and its
+/// explanation left, the `button-small` "Reset “Don’t ask again”" right,
+/// vertically centred, enabled only while `skipped`. Returns whether it was
+/// clicked (enabled).
+fn ready_row(ui: &mut Ui, width: f32, skipped: bool) -> bool {
+    let ctx = ui.ctx().clone();
+    let look = TextButtonLook::button_small();
+    let button = widgets::text_button_size(&ctx, &look, RESET_CONFIRM);
+    let text_w = (width - button.x - sm::COLUMN_GAP).max(1.0);
+    let left = ui.cursor().min;
+    let label = paint::layout(
+        &ctx,
+        &theme::BODY,
+        READY_ROW,
+        sf::LABEL_COLOR,
+        text_w,
+        Align::Min,
+    );
+    let text = if skipped { READY_SKIPPED } else { READY_ASKED };
+    let explanation = paint::layout(
+        &ctx,
+        &sf::EXPLANATION_STYLE,
+        text,
+        sf::EXPLANATION,
+        text_w,
+        Align::Min,
+    );
+    let lines = explanation.rows.len().max(1) as f32;
+    let label_h = label.rows.len().max(1) as f32 * sm::BODY_HEIGHT;
+    let text_h = label_h + sm::EXPLANATION_GAP + lines * sm::SMALL_HEIGHT;
+    let row_rect = Rect::from_min_size(left, vec2(width, text_h.max(button.y)));
+    let label_rect = Rect::from_min_size(left, vec2(text_w, label_h));
+    let _ = widgets::text_node_colored(ui, label_rect, label, Align2::LEFT_CENTER, sf::LABEL_COLOR);
+    let expl_rect = Rect::from_min_size(
+        pos2(left.x, label_rect.bottom() + sm::EXPLANATION_GAP),
+        vec2(text_w, lines * sm::SMALL_HEIGHT),
+    );
+    let _ = widgets::text_node_colored(
+        ui,
+        expl_rect,
+        explanation,
+        Align2::LEFT_TOP,
+        sf::EXPLANATION,
+    );
+    let button_rect = Rect::from_min_size(
+        pos2(
+            row_rect.right() - button.x,
+            row_rect.center().y - button.y / 2.0,
+        ),
+        button,
+    );
+    let clicked = widgets::text_button_enabled(
+        ui,
+        &look,
+        RESET_CONFIRM,
+        button_rect,
+        reset_confirm_id(),
+        skipped,
+    )
+    .clicked();
+    ui.advance_cursor_after_rect(row_rect);
+    clicked && skipped
 }
 
 /// Advanced: the refusal (if any), the five fields, the write error (if

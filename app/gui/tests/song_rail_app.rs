@@ -213,7 +213,7 @@ fn g40_chevrons_collapse_expand_and_save() {
     let mut r = rig(d.settings(), 1100.0);
     assert_eq!(
         r.lines("settings"),
-        ["loaded song_rail=false countdown_s=3 preview_volume=80"]
+        ["loaded song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=false"]
     );
     assert!(!r.h.state().rail_collapsed());
     assert!(!r.rail_shown());
@@ -221,7 +221,7 @@ fn g40_chevrons_collapse_expand_and_save() {
     assert!(r.h.state().rail_collapsed());
     r.until_line(
         "settings",
-        "saved song_rail=true countdown_s=3 preview_volume=80",
+        "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false",
         1,
     );
     assert_eq!(
@@ -235,7 +235,7 @@ fn g40_chevrons_collapse_expand_and_save() {
     assert!(!r.h.state().rail_collapsed());
     r.until_line(
         "settings",
-        "saved song_rail=false countdown_s=3 preview_volume=80",
+        "saved song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=false",
         1,
     );
     assert_eq!(
@@ -251,7 +251,7 @@ fn g40_chevrons_collapse_expand_and_save() {
     assert_eq!(
         r.count(
             "settings",
-            "saved song_rail=true countdown_s=3 preview_volume=80"
+            "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"
         ),
         1
     );
@@ -344,14 +344,14 @@ fn g40_fresh_app_and_bad_file() {
         r.click(song_rail::COLLAPSE);
         r.until_line(
             "settings",
-            "saved song_rail=true countdown_s=3 preview_volume=80",
+            "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false",
             1,
         );
     }
     let r = rig(d.settings(), 1100.0);
     assert_eq!(
         r.lines("settings"),
-        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+        ["loaded song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"]
     );
     assert!(r.h.state().rail_collapsed());
     assert!(r.rail_shown());
@@ -374,21 +374,21 @@ fn g40_fresh_app_and_bad_file() {
     r.click(song_rail::COLLAPSE);
     r.until_line(
         "settings",
-        "saved song_rail=true countdown_s=3 preview_volume=80",
+        "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false",
         1,
     );
     // Review 2026-11-29 (D1 amended): the line that could not be parsed is
     // kept commented out, so the next launch loads the file; review
-    // 2026-11-30: all three keys are written from the session.
+    // 2026-11-30: every key is written from the session.
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
-        "song_rail = true\n# ignored: what\ncountdown_s = 3\npreview_volume = 80\n"
+        "song_rail = true\n# ignored: what\ncountdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
     );
     drop(r);
     let r = rig(d.settings(), 1100.0);
     assert_eq!(
         r.lines("settings"),
-        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+        ["loaded song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"]
     );
     assert!(r.rail_shown());
     drop(r);
@@ -401,14 +401,15 @@ fn g40_fresh_app_and_bad_file() {
     r.click(song_rail::COLLAPSE);
     r.until_line(
         "settings",
-        "saved song_rail=true countdown_s=3 preview_volume=80",
+        "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false",
         1,
     );
     assert_eq!(
         r.lines("settings")[1..],
         [
             "moved to=settings.toml.bad reason=\"not UTF-8\"".to_owned(),
-            "saved song_rail=true countdown_s=3 preview_volume=80".to_owned()
+            "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"
+                .to_owned()
         ]
     );
     assert_eq!(
@@ -419,7 +420,7 @@ fn g40_fresh_app_and_bad_file() {
     let r = rig(d.settings(), 1100.0);
     assert_eq!(
         r.lines("settings"),
-        ["loaded song_rail=true countdown_s=3 preview_volume=80"]
+        ["loaded song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"]
     );
 }
 

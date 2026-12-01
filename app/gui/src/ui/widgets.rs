@@ -1091,3 +1091,67 @@ pub fn collapsible_header(
         .accesskit_node_builder(resp.id, |n| n.set_expanded(expanded));
     resp
 }
+
+/// The size of a [`checkbox`] with `label`: the box, the gap and the
+/// label's width; the taller of the box and the label's line.
+#[must_use]
+pub fn checkbox_size(ctx: &egui::Context, label: &str) -> egui::Vec2 {
+    use theme::components::checkbox as cb;
+    let galley = paint::layout_line(ctx, &cb::LABEL_STYLE, label, cb::LABEL);
+    vec2(
+        cb::BOX + cb::GAP + galley.rect.width().ceil(),
+        cb::BOX.max(galley.rect.height().ceil()),
+    )
+}
+
+/// `components.checkbox` (Story 6.3, DESIGN Checkbox) over `rect` with a
+/// stable `id`: the 14 pt `well` box (1 pt `rim` border, `rounded.xs`) at
+/// the left, vertically centred, the amber check (two stroked segments)
+/// when `checked`, then `label` in `text-muted` 8 pt from the box. The
+/// whole rect takes the click (box or label); a focused checkbox is
+/// clicked by Enter (egui), never by Space (the frame-start rule consumes
+/// it). The caller toggles on `clicked()`. The shared state layer on the
+/// box; the focus ring around the box. One `Role::CheckBox` node named
+/// `label` with its toggled state.
+pub fn checkbox(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str, checked: bool) -> Response {
+    use theme::components::checkbox as cb;
+    let resp = ui.interact(rect, id, Sense::click());
+    let boxr = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - cb::BOX / 2.0),
+        vec2(cb::BOX, cb::BOX),
+    );
+    if ui.is_rect_visible(rect) {
+        let state = ButtonState::of(&resp, true);
+        let painter = ui.painter();
+        let ppp = ui.ctx().pixels_per_point();
+        let corner = theme::corner(cb::RADIUS);
+        painter.rect_filled(boxr, corner, state.tint(cb::FILL));
+        painter.rect_stroke(
+            boxr,
+            corner,
+            paint::stroke(cb::BORDER, state.tint(cb::BORDER_COLOR), ppp),
+            StrokeKind::Inside,
+        );
+        if checked {
+            let points: Vec<egui::Pos2> = cb::CHECK_POINTS
+                .iter()
+                .map(|&(x, y)| boxr.min + vec2(x * cb::BOX, y * cb::BOX))
+                .collect();
+            painter.add(egui::Shape::line(
+                points,
+                paint::stroke(cb::CHECK_WIDTH, cb::CHECK, ppp),
+            ));
+        }
+        let galley = paint::layout_line(ui.ctx(), &cb::LABEL_STYLE, label, cb::LABEL);
+        let pos = egui::pos2(
+            boxr.right() + cb::GAP,
+            rect.center().y - galley.rect.height() / 2.0,
+        ) - galley.rect.min.to_vec2();
+        painter.galley(pos.round(), galley, cb::LABEL);
+    }
+    if resp.has_focus() {
+        paint::paint_focus_ring_around(ui, boxr, cb::RADIUS, false);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, label));
+    resp
+}

@@ -3,8 +3,8 @@
 //! ring on parchment, the `scrim`, a text-score sample and one specimen per
 //! typography token (Story 4.1 AC 11), then one section per painting helper
 //! of Story 4.3: focus ring, glow, text halo, dashed rects, convex fills,
-//! stroke floor, digit cells, the 14 painted symbols, corner brackets, a
-//! readiness-style sample dialog and the real firmware dialog of Story 4.6,
+//! stroke floor, digit cells, the 14 painted symbols, corner brackets,
+//! the real readiness confirm of Story 6.3 and the real firmware dialog of Story 4.6,
 //! then the Story 4.6 inline hint at two widths. Not reachable from normal
 //! navigation; the gallery never reads a dialog's outcome.
 //!
@@ -16,7 +16,7 @@
 use egui::epaint::PathShape;
 use egui::{Align2, Color32, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::modal::{ModalAction, ModalBody, ModalSpec, Modals};
+use super::modal::{ModalSpec, Modals};
 use super::paint;
 use super::symbols::Symbol;
 use super::theme::{self, ColorToken};
@@ -40,21 +40,13 @@ const HINT_SAMPLE_COMPACT: egui::Vec2 = egui::Vec2::new(200.0, 120.0);
 /// The symbol sizes the gallery shows.
 pub const SYMBOL_SIZES: [f32; 4] = [10.0, 12.0, 14.0, 18.0];
 
-/// The gallery's readiness-style sample dialog (copy from `EXPERIENCE.md`
-/// Microcopy, draft).
+/// The real readiness confirm of Story 6.3 (`ui::confirm`, sequence 0),
+/// so the gallery shows it for the owner's eye check. The app never uses
+/// sequence 0 (its first confirm is 1), and the gallery never runs with the
+/// main screen, so the ids never meet.
 #[must_use]
 pub fn readiness_dialog() -> ModalSpec {
-    ModalSpec::new(
-        "gallery-readiness",
-        "Ready to play?",
-        ModalBody::Checklist(vec![
-            "The ocarina is out in free play.".to_owned(),
-            "Don\u{2019}t touch the controller until the song ends.".to_owned(),
-            "Don\u{2019}t dock the Switch.".to_owned(),
-        ]),
-        ModalAction::new("Play"),
-    )
-    .with_secondary(ModalAction::new("Cancel"))
+    super::confirm::readiness_dialog(0)
 }
 
 /// The real "Firmware update needed" dialog of Story 4.6 (OK only, 440 pt),

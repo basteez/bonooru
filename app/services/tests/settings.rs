@@ -84,7 +84,7 @@ fn c42_missing_file_is_the_defaults() {
     assert!(!l.file.values.song_rail);
     assert_eq!(
         l.log_line(),
-        "loaded song_rail=false countdown_s=3 preview_volume=80"
+        "loaded song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=false"
     );
     // Loading never creates the file.
     assert!(!d.file().exists());
@@ -107,7 +107,9 @@ fn c42_reads_song_rail() {
         assert_eq!(l.file.values.song_rail, want, "{text:?}");
         assert_eq!(
             l.log_line(),
-            format!("loaded song_rail={want} countdown_s=3 preview_volume=80")
+            format!(
+                "loaded song_rail={want} countdown_s=3 preview_volume=80 skip_ready_confirm=false"
+            )
         );
     }
 }
@@ -230,7 +232,7 @@ fn c42_rewrite_keeps_other_lines() {
     let g = f.with_song_rail(true);
     assert_eq!(
         g.text(),
-        "song_rail = true\n# ignored: what is this\ncountdown_s = 3\npreview_volume = 80\n"
+        "song_rail = true\n# ignored: what is this\ncountdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
     );
     let back = settings::parse(&g.text()).unwrap();
     assert!(back.values.song_rail);
@@ -240,7 +242,7 @@ fn c42_rewrite_keeps_other_lines() {
 /// be parsed loads again after one rewrite: each bad line is written back
 /// as `# ignored: <line>`, a later duplicate of any key too; the BOM and
 /// CRLF line ends are read (a rewrite writes LF, no BOM). Review
-/// 2026-11-30: that rewrite writes all three keys (the session's values).
+/// 2026-11-30: that rewrite writes every key (the session's values).
 #[test]
 fn c42_rewrite_of_an_ignored_file_loads() {
     let d = TempDir::new("reload");
@@ -249,63 +251,63 @@ fn c42_rewrite_of_an_ignored_file_loads() {
             "song_rail = maybe\nwhat\n",
             concat!(
                 "song_rail = true\n# ignored: what\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "[ui]\nsong_rail = false\n",
             concat!(
                 "# ignored: [ui]\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "\"song_rail\" = true\n",
             concat!(
                 "# ignored: \"song_rail\" = true\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "x = 1_000\n",
             concat!(
                 "# ignored: x = 1_000\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "x = 1.5\n",
             concat!(
                 "# ignored: x = 1.5\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "name = \"a\"\n",
             concat!(
                 "# ignored: name = \"a\"\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "volume = 80\nvolume = 90\n",
             concat!(
                 "volume = 80\n# ignored: volume = 90\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "# mine\r\nvolume = 80\r\nvolume = 1\r\n",
             concat!(
                 "# mine\nvolume = 80\n# ignored: volume = 1\nsong_rail = true\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
         (
             "\u{feff}song_rail = 7\r\nhuh\r\n",
             concat!(
                 "song_rail = true\n# ignored: huh\n",
-                "countdown_s = 3\npreview_volume = 80\n"
+                "countdown_s = 3\npreview_volume = 80\nskip_ready_confirm = false\n"
             ),
         ),
     ] {
@@ -323,7 +325,7 @@ fn c42_rewrite_of_an_ignored_file_loads() {
         assert!(again.file.values.song_rail, "{text:?}");
         assert_eq!(
             again.log_line(),
-            "loaded song_rail=true countdown_s=3 preview_volume=80"
+            "loaded song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"
         );
     }
 }
@@ -538,7 +540,7 @@ fn c42_log_lines() {
             song_rail: true,
             ..UiSettings::default()
         }),
-        "saved song_rail=true countdown_s=3 preview_volume=80"
+        "saved song_rail=true countdown_s=3 preview_volume=80 skip_ready_confirm=false"
     );
     assert_eq!(
         settings::error_line("Permission denied (os error 13)"),
@@ -707,6 +709,7 @@ fn c43_countdown_and_volume_load() {
             song_rail: false,
             countdown_s: 3,
             preview_volume: 80,
+            skip_ready_confirm: false,
         }
     );
     for (text, countdown, volume) in [
@@ -726,7 +729,7 @@ fn c43_countdown_and_volume_load() {
         assert_eq!(
             l.log_line(),
             format!(
-                "loaded song_rail={} countdown_s={countdown} preview_volume={volume}",
+                "loaded song_rail={} countdown_s={countdown} preview_volume={volume} skip_ready_confirm=false",
                 l.file.values.song_rail
             )
         );
@@ -788,6 +791,7 @@ fn c43_writers() {
             song_rail: true,
             countdown_s: 3,
             preview_volume: 70,
+            skip_ready_confirm: false,
         }
     );
     let h = g.with_countdown_s(4);
@@ -801,6 +805,7 @@ fn c43_writers() {
             song_rail: true,
             countdown_s: 4,
             preview_volume: 70,
+            skip_ready_confirm: false,
         }
     );
     // The rail keeps the other values.
@@ -810,6 +815,7 @@ fn c43_writers() {
             song_rail: false,
             countdown_s: 4,
             preview_volume: 70,
+            skip_ready_confirm: false,
         }
     );
     // Clamped.
@@ -858,7 +864,7 @@ fn c43_writers() {
     let back = settings::parse(&g.text()).unwrap();
     assert_eq!(back.values.countdown_s, 1);
     assert_eq!(back.values.preview_volume, 30);
-    // The same lines as an ignored file (review 2026-11-30): all three keys
+    // The same lines as an ignored file (review 2026-11-30): every key
     // from the values, so the text holds what the session uses.
     let f = SettingsFile {
         lines,
@@ -869,7 +875,7 @@ fn c43_writers() {
     let g = f.with_countdown_s(0);
     assert_eq!(
         g.text(),
-        "countdown_s = 0\n# ignored: what\npreview_volume = 80\nsong_rail = false\n"
+        "countdown_s = 0\n# ignored: what\npreview_volume = 80\nsong_rail = false\nskip_ready_confirm = false\n"
     );
     assert!(!g.ignored);
     assert_eq!(settings::parse(&g.text()).unwrap().values, g.values);
@@ -877,7 +883,7 @@ fn c43_writers() {
 
 /// C.43, review 2026-11-30 (R2, owner decision): a file ignored at load
 /// (here a bad `countdown_s`) and rewritten on the first change gets the
-/// session's values for all three keys, replacing the file's valid ones;
+/// session's values for every key, replacing the file's valid ones;
 /// the bad line is commented out as before. The file and the session
 /// agree, and the `saved` line matches what a relaunch loads.
 #[test]
@@ -896,7 +902,7 @@ fn c43_rewrite_of_an_ignored_file_uses_the_session() {
     let saved = settings::save_to(&d.file(), &g).unwrap();
     assert_eq!(
         fs::read_to_string(d.file()).unwrap(),
-        "# mine\npreview_volume = 70\ncountdown_s = 3\nsong_rail = false\nx = 1\n"
+        "# mine\npreview_volume = 70\ncountdown_s = 3\nsong_rail = false\nx = 1\nskip_ready_confirm = false\n"
     );
     let again = settings::load_from(&d.file());
     assert_eq!(again.outcome, Outcome::Loaded);
@@ -907,15 +913,16 @@ fn c43_rewrite_of_an_ignored_file_uses_the_session() {
             song_rail: false,
             countdown_s: 3,
             preview_volume: 70,
+            skip_ready_confirm: false,
         }
     );
     assert_eq!(
         settings::saved_line(saved.values),
-        "saved song_rail=false countdown_s=3 preview_volume=70"
+        "saved song_rail=false countdown_s=3 preview_volume=70 skip_ready_confirm=false"
     );
     assert_eq!(
         again.log_line(),
-        "loaded song_rail=false countdown_s=3 preview_volume=70"
+        "loaded song_rail=false countdown_s=3 preview_volume=70 skip_ready_confirm=false"
     );
     // A bad line the key rules reject (out of range): commented out, the
     // key written from the session.
@@ -926,14 +933,14 @@ fn c43_rewrite_of_an_ignored_file_uses_the_session() {
     settings::save_to(&d.file(), &g).unwrap();
     assert_eq!(
         fs::read_to_string(d.file()).unwrap(),
-        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 3\n"
+        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 3\nskip_ready_confirm = false\n"
     );
     assert_eq!(settings::load_from(&d.file()).file.values, g.values);
     // Once rewritten, a later change writes its own key only.
     let h = settings::load_from(&d.file()).file.with_countdown_s(5);
     assert_eq!(
         h.text(),
-        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 5\n"
+        "preview_volume = 80 # loud\nsong_rail = true\ncountdown_s = 5\nskip_ready_confirm = false\n"
     );
 }
 
@@ -975,11 +982,11 @@ fn c43_round_trip_and_log_lines() {
     assert_eq!(l.file, g);
     assert_eq!(
         l.log_line(),
-        "loaded song_rail=true countdown_s=0 preview_volume=100"
+        "loaded song_rail=true countdown_s=0 preview_volume=100 skip_ready_confirm=false"
     );
     assert_eq!(
         settings::saved_line(g.values),
-        "saved song_rail=true countdown_s=0 preview_volume=100"
+        "saved song_rail=true countdown_s=0 preview_volume=100 skip_ready_confirm=false"
     );
     let h = l.file.with_countdown_s(5).with_preview_volume(0);
     settings::save_to(&d.file(), &h).unwrap();
@@ -990,10 +997,146 @@ fn c43_round_trip_and_log_lines() {
             song_rail: true,
             countdown_s: 5,
             preview_volume: 0,
+            skip_ready_confirm: false,
         }
     );
     assert_eq!(
         fs::read_to_string(d.file()).unwrap(),
         "# keep me\nother = 1\nsong_rail = true\ncountdown_s = 5\npreview_volume = 0\n"
     );
+}
+
+/// C.48 (Story 6.3 AC 3, D6): `skip_ready_confirm` missing is false; `true`
+/// and `false` parse; the other keys keep their values.
+#[test]
+fn c48_skip_ready_confirm_loads() {
+    let d = TempDir::new("c48load");
+    for (text, want) in [
+        ("song_rail = true\n", false),
+        ("skip_ready_confirm = true\n", true),
+        ("skip_ready_confirm = false\n", false),
+        (
+            "# mine\nskip_ready_confirm = true # ticked\ncountdown_s = 2\n",
+            true,
+        ),
+    ] {
+        fs::write(d.file(), text).unwrap();
+        let l = settings::load_from(&d.file());
+        assert_eq!(l.outcome, Outcome::Loaded, "{text:?}");
+        assert_eq!(l.file.values.skip_ready_confirm, want, "{text:?}");
+        assert!(
+            l.log_line()
+                .ends_with(&format!(" skip_ready_confirm={want}"))
+        );
+    }
+    let l = settings::load_from(&d.file());
+    assert_eq!(l.file.values.countdown_s, 2);
+    assert_eq!(
+        l.log_line(),
+        "loaded song_rail=false countdown_s=2 preview_volume=80 skip_ready_confirm=true"
+    );
+}
+
+/// C.48: a value that is not a boolean makes the file ignored with its
+/// reason and line number (the defaults apply, so the dialog is asked).
+#[test]
+fn c48_non_boolean_is_ignored() {
+    let d = TempDir::new("c48bad");
+    let rule = "skip_ready_confirm must be true or false";
+    let shape = "skip_ready_confirm is not a boolean or an integer";
+    for (text, reason) in [
+        ("skip_ready_confirm = 1\n", format!("line 1: {rule}")),
+        ("skip_ready_confirm = 0 # off\n", format!("line 1: {rule}")),
+        ("# c\nskip_ready_confirm = -3\n", format!("line 2: {rule}")),
+        (
+            "skip_ready_confirm = \"true\"\n",
+            format!("line 1: {shape}"),
+        ),
+        (
+            "song_rail = true\nskip_ready_confirm = yes\n",
+            format!("line 2: {shape}"),
+        ),
+    ] {
+        fs::write(d.file(), text).unwrap();
+        let l = settings::load_from(&d.file());
+        assert_eq!(l.outcome, Outcome::Ignored(reason.clone()), "{text:?}");
+        assert_eq!(l.file.values, UiSettings::default(), "{text:?}");
+        assert_eq!(l.log_line(), format!("ignored reason=\"{reason}\""));
+        // A rewrite comments the bad line out, so the file loads again.
+        let g = l.file.with_skip_ready_confirm(true);
+        settings::save_to(&d.file(), &g).unwrap();
+        let again = settings::load_from(&d.file());
+        assert_eq!(again.outcome, Outcome::Loaded, "{text:?}");
+        assert!(again.file.values.skip_ready_confirm, "{text:?}");
+    }
+}
+
+/// C.48: `with_skip_ready_confirm` replaces the line (keeping its comment)
+/// or appends it, keeps the other lines and values; the result parses.
+#[test]
+fn c48_writer() {
+    let f = settings::parse("# mine\ncountdown_s = 4\nx = 1\n").unwrap();
+    let g = f.with_skip_ready_confirm(true);
+    assert_eq!(
+        g.text(),
+        "# mine\ncountdown_s = 4\nx = 1\nskip_ready_confirm = true\n"
+    );
+    assert_eq!(
+        g.values,
+        UiSettings {
+            song_rail: false,
+            countdown_s: 4,
+            preview_volume: 80,
+            skip_ready_confirm: true,
+        }
+    );
+    assert_eq!(settings::parse(&g.text()).unwrap().values, g.values);
+    let h = settings::parse("skip_ready_confirm = true # ticked\nsong_rail = true\n")
+        .unwrap()
+        .with_skip_ready_confirm(false);
+    assert_eq!(
+        h.text(),
+        "skip_ready_confirm = false # ticked\nsong_rail = true\n"
+    );
+    assert!(!h.values.skip_ready_confirm);
+    assert!(h.values.song_rail);
+    // The other writers keep it.
+    let k = g.with_song_rail(true).with_countdown_s(1);
+    assert!(k.values.skip_ready_confirm);
+    assert_eq!(settings::parse(&k.text()).unwrap().values, k.values);
+}
+
+/// C.48: the log fields carry the fourth key; an ignored file rewritten by
+/// `with_skip_ready_confirm` writes all four keys from the session, and a
+/// relaunch loads what was saved.
+#[test]
+fn c48_log_fields_and_ignored_rewrite() {
+    let d = TempDir::new("c48ign");
+    assert_eq!(
+        UiSettings {
+            skip_ready_confirm: true,
+            ..UiSettings::default()
+        }
+        .log_fields(),
+        "song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=true"
+    );
+    fs::write(d.file(), "song_rail = true\nskip_ready_confirm = 2\n").unwrap();
+    let l = settings::load_from(&d.file());
+    assert!(l.file.ignored);
+    let g = l.file.with_skip_ready_confirm(true);
+    let saved = settings::save_to(&d.file(), &g).unwrap();
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        concat!(
+            "song_rail = false\nskip_ready_confirm = true\n",
+            "countdown_s = 3\npreview_volume = 80\n"
+        )
+    );
+    assert_eq!(
+        settings::saved_line(saved.values),
+        "saved song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=true"
+    );
+    let again = settings::load_from(&d.file());
+    assert_eq!(again.outcome, Outcome::Loaded);
+    assert_eq!(again.file.values, g.values);
 }

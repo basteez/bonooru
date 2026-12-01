@@ -6,14 +6,15 @@
 //!
 //! Story 5.12 stores `song_rail` (the collapsed song panel); Story 5.13 adds
 //! `countdown_s` and `preview_volume` (the Settings modal) with the same
-//! reader and writer. The file's other lines are kept verbatim and
+//! reader and writer; Story 6.3 adds `skip_ready_confirm` ("Don't ask
+//! again" on the readiness confirm). The file's other lines are kept verbatim and
 //! in order on a rewrite. A file that cannot be read or parsed is ignored
 //! (the defaults apply) and never overwritten until the owner changes a
 //! setting. Then (review 2026-11-29) a line that could not be parsed is
 //! written back commented out (`# ignored: <line>`), so the file loads on
 //! the next launch, and a file that could not be read at all is first moved
 //! aside to `settings.toml.bad`. That first rewrite of a file ignored for a
-//! line writes all three keys with the session's values (review
+//! line writes every key with the session's values (review
 //! 2026-11-30), so the file holds what the app used. Writes are atomic: a temp file with a name
 //! of its own in the same directory, `sync_all`, then a rename over the
 //! file. Saves run on a background thread ([`Saver`]), never on the UI
@@ -43,6 +44,10 @@ pub const COUNTDOWN_S: &str = "countdown_s";
 /// The key of the Listen preview volume, in percent (Story 5.13).
 pub const PREVIEW_VOLUME: &str = "preview_volume";
 
+/// The key of "Don't ask again" on the readiness confirm (Story 6.3):
+/// `true` skips the "Ready to play?" dialog.
+pub const SKIP_READY_CONFIRM: &str = "skip_ready_confirm";
+
 /// The longest countdown, in seconds (0 is no countdown).
 pub const COUNTDOWN_MAX: u8 = 5;
 
@@ -65,6 +70,9 @@ pub struct UiSettings {
     pub countdown_s: u8,
     /// The Listen preview volume, 0 to [`VOLUME_MAX`] percent.
     pub preview_volume: u8,
+    /// "Don't ask again" was ticked on the readiness confirm (Story 6.3):
+    /// Play skips the dialog.
+    pub skip_ready_confirm: bool,
 }
 
 impl Default for UiSettings {
@@ -73,18 +81,19 @@ impl Default for UiSettings {
             song_rail: false,
             countdown_s: COUNTDOWN_DEFAULT,
             preview_volume: VOLUME_DEFAULT,
+            skip_ready_confirm: false,
         }
     }
 }
 
 impl UiSettings {
-    /// The three values as log fields: `song_rail=<b> countdown_s=<n>
-    /// preview_volume=<n>`.
+    /// The values as log fields: `song_rail=<b> countdown_s=<n>
+    /// preview_volume=<n> skip_ready_confirm=<b>`.
     #[must_use]
     pub fn log_fields(&self) -> String {
         format!(
-            "{SONG_RAIL}={} {COUNTDOWN_S}={} {PREVIEW_VOLUME}={}",
-            self.song_rail, self.countdown_s, self.preview_volume
+            "{SONG_RAIL}={} {COUNTDOWN_S}={} {PREVIEW_VOLUME}={} {SKIP_READY_CONFIRM}={}",
+            self.song_rail, self.countdown_s, self.preview_volume, self.skip_ready_confirm
         )
     }
 }
@@ -100,7 +109,7 @@ pub struct SettingsFile {
     pub unreadable: bool,
     /// The file was read but not understood (a line could not be parsed),
     /// so `values` are the defaults, not its lines' values: the first
-    /// rewrite writes all three keys from `values` (review 2026-11-30), so
+    /// rewrite writes every key from `values` (review 2026-11-30), so
     /// the file and the session agree.
     pub ignored: bool,
 }
@@ -150,12 +159,24 @@ impl SettingsFile {
         )
     }
 
+    /// This file with `skip_ready_confirm` set (see [`Self::with_value`]).
+    #[must_use]
+    pub fn with_skip_ready_confirm(&self, skip: bool) -> Self {
+        self.with_value(
+            SKIP_READY_CONFIRM,
+            UiSettings {
+                skip_ready_confirm: skip,
+                ..self.values
+            },
+        )
+    }
+
     /// This file with `key` set to its value in `values`: the first `key`
     /// line is replaced (its trailing `# comment` kept; any later `key`
     /// line is dropped), a line that could not be parsed (or a key given
     /// twice) is commented out (`# ignored: <line>`), every other line is
     /// kept as it was; with no `key` line, one is appended. When the file
-    /// was [`Self::ignored`] at load, all three keys are written that way
+    /// was [`Self::ignored`] at load, every key is written that way
     /// from `values` (the session's values; review 2026-11-30). The result
     /// always parses; `values` are the values it holds.
     fn with_value(&self, key: &str, values: UiSettings) -> Self {
@@ -163,6 +184,7 @@ impl SettingsFile {
             (SONG_RAIL, values.song_rail.to_string()),
             (COUNTDOWN_S, values.countdown_s.to_string()),
             (PREVIEW_VOLUME, values.preview_volume.to_string()),
+            (SKIP_READY_CONFIRM, values.skip_ready_confirm.to_string()),
         ];
         let set: Vec<&(&str, String)> = all
             .iter()
@@ -235,7 +257,7 @@ pub struct Loaded {
 
 impl Loaded {
     /// The `settings` log line (without the kind tag): `loaded
-    /// song_rail=<b> countdown_s=<n> preview_volume=<n>` or `ignored
+    /// <log fields>` ([`UiSettings::log_fields`]) or `ignored
     /// reason="<text>"`.
     #[must_use]
     pub fn log_line(&self) -> String {
@@ -254,7 +276,7 @@ pub fn ignored_line(reason: &str) -> String {
     format!("ignored reason=\"{}\"", profiles::detail(reason))
 }
 
-/// `saved song_rail=<b> countdown_s=<n> preview_volume=<n>`.
+/// `saved <log fields>` ([`UiSettings::log_fields`]).
 #[must_use]
 pub fn saved_line(values: UiSettings) -> String {
     format!("saved {}", values.log_fields())
@@ -352,8 +374,8 @@ fn check_line(line: &str) -> Result<Option<(&str, Value)>, String> {
 /// The rule of a key the app reads (other keys take any value).
 fn check_known(k: &str, value: Value) -> Result<(), String> {
     match k {
-        SONG_RAIL if !matches!(value, Value::Bool(_)) => {
-            Err(format!("{SONG_RAIL} must be true or false"))
+        SONG_RAIL | SKIP_READY_CONFIRM if !matches!(value, Value::Bool(_)) => {
+            Err(format!("{k} must be true or false"))
         }
         COUNTDOWN_S if int_in(value, COUNTDOWN_MAX).is_none() => Err(format!(
             "{COUNTDOWN_S} must be an integer from 0 to {COUNTDOWN_MAX}"
@@ -372,7 +394,8 @@ fn check_known(k: &str, value: Value) -> Result<(), String> {
 /// # Errors
 ///
 /// A line that is not blank, a comment or `key = value` with a boolean or
-/// integer value; a `song_rail` that is not a boolean; a `countdown_s` or
+/// integer value; a `song_rail` or `skip_ready_confirm` that is not a
+/// boolean; a `countdown_s` or
 /// `preview_volume` that is not an integer in its range; a key given twice.
 pub fn parse(text: &str) -> Result<SettingsFile, (Vec<String>, String)> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
@@ -393,6 +416,7 @@ pub fn parse(text: &str) -> Result<SettingsFile, (Vec<String>, String)> {
         // Checked by `check_line`; other keys are kept verbatim.
         match (k, value) {
             (SONG_RAIL, Value::Bool(b)) => values.song_rail = b,
+            (SKIP_READY_CONFIRM, Value::Bool(b)) => values.skip_ready_confirm = b,
             (COUNTDOWN_S, v) => values.countdown_s = int_in(v, COUNTDOWN_MAX).unwrap_or_default(),
             (PREVIEW_VOLUME, v) => {
                 values.preview_volume = int_in(v, VOLUME_MAX).unwrap_or_default();

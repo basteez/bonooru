@@ -1734,3 +1734,64 @@ fn g3_settings_tokens() {
     );
     assert_eq!((ch::HEIGHT, ch::CHEVRON_ICON, ch::GAP), (28.0, 10.0, 8.0));
 }
+
+/// Story 6.3: `components.checkbox`, every field compared both ways (the
+/// box size and fill from `box: '14px {colors.well}'`, the border width and
+/// colour, the check colour, the radius, the label colour); the gap, check
+/// width and points are from the mock (`.cbox{gap:8px}`) and D5.
+#[test]
+fn g3_checkbox_tokens() {
+    use theme::components::checkbox as cb;
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let g = groups
+        .get("checkbox")
+        .expect("components.checkbox in DESIGN.md");
+    let keys: Vec<&str> = g.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["border", "box", "check", "label", "radius"],
+        "every field has a constant"
+    );
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let pair = |v: &str| -> (f32, egui::Color32) {
+        let (w, c) = v.split_once(' ').unwrap_or_else(|| panic!("`{v}`"));
+        (px(w, v), colour(c))
+    };
+    assert_eq!(pair(&g["box"]), (cb::BOX, cb::FILL), "checkbox.box");
+    assert_eq!(
+        pair(&g["border"]),
+        (cb::BORDER, cb::BORDER_COLOR),
+        "checkbox.border"
+    );
+    assert_eq!(colour(&g["check"]), cb::CHECK, "checkbox.check");
+    assert_eq!(colour(&g["label"]), cb::LABEL, "checkbox.label");
+    let radius = g["radius"]
+        .strip_prefix("{rounded.")
+        .and_then(|r| r.strip_suffix('}'))
+        .expect("checkbox.radius is a rounded reference");
+    let r = theme::rounded_tokens()
+        .iter()
+        .find(|(n, _)| *n == radius)
+        .expect("rounded token")
+        .1;
+    assert_eq!(r, cb::RADIUS, "checkbox.radius");
+    assert_eq!((cb::GAP, cb::CHECK_WIDTH), (8.0, 1.5));
+    assert_eq!(
+        cb::LABEL_STYLE,
+        theme::BODY,
+        "13.5 pt (`.cbox{{font-size:13.5px}}`)"
+    );
+}
