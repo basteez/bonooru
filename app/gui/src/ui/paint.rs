@@ -87,12 +87,18 @@ fn floored(painter: &Painter, s: Stroke) -> Stroke {
 /// still cuts it at its edge, the dialog fade-in fades it and an invisible
 /// `Ui` paints nothing.
 pub fn paint_focus_ring(ui: &Ui, resp: &Response, radius: f32, on_parchment: bool) {
-    if !resp.has_focus() {
-        return;
+    if resp.has_focus() {
+        paint_focus_ring_around(ui, resp.rect, radius, on_parchment);
     }
+}
+
+/// The focus ring of [`paint_focus_ring`] around `rect` (a part of a
+/// widget, e.g. the box of a checkbox whose response also covers its
+/// label, Story 6.3), drawn whatever the focus: the caller checks it.
+pub fn paint_focus_ring_around(ui: &Ui, rect: Rect, radius: f32, on_parchment: bool) {
     let offset = theme::spacing::FOCUS_RING_OFFSET;
     let width = theme::spacing::FOCUS_RING_WIDTH;
-    let ring = resp.rect.expand(offset);
+    let ring = rect.expand(offset);
     let painter = ui.painter().with_clip_rect(ring.expand(width + 1.0));
     let color = if on_parchment {
         theme::AMBER_INK

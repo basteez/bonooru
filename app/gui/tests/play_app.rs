@@ -13,6 +13,10 @@
 //! button or the gamepad panel focused), blocked shortcuts refused with the
 //! first reason, too-short notes, an invalid score and the Switch not ready
 //! disabling both buttons with one tooltip while Listen stays.
+//!
+//! Story 6.3: these rigs test streaming, not the readiness confirm, so each
+//! runs on a temp `settings.toml` with `skip_ready_confirm = true` (the
+//! confirm is skipped with a `confirm skipped` line; G.48 tests it).
 
 #![allow(
     clippy::unwrap_used,
@@ -42,6 +46,7 @@ use ocb_core::link::Phase;
 use ocb_core::protocol::consts::MSG_START;
 use ocb_core::protocol::{Mode as CtrlMode, NEUTRAL, NakReason, State};
 use ocb_services::log::{LogHandle, Logger, MemorySink};
+use ocb_services::settings::Store;
 use ocb_services::sim::{Device, FakeBackend, FakePort};
 use ocb_services::worker::FakeClock;
 use ocb_sim::{ControllerConfig, FakeController};
@@ -81,6 +86,8 @@ struct Rig {
     log: LogHandle,
     fake_audio: FakeControl,
     _logger: Logger,
+    /// The temp settings dir (`skip_ready_confirm = true`), removed on drop.
+    _settings: SettingsDir,
     /// Held for the whole test: the tests of this file run one at a time.
     _serial: std::sync::MutexGuard<'static, ()>,
 }
@@ -91,6 +98,30 @@ struct Rig {
 /// behind the fake clock, events went late and the controller aborted the
 /// piece (`ControllerAborted`).
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A temp dir holding a `settings.toml` that skips the readiness confirm
+/// (Story 6.3), removed on drop. One per rig (the rigs run one at a time).
+struct SettingsDir(std::path::PathBuf);
+
+impl SettingsDir {
+    fn new() -> Self {
+        let d = std::env::temp_dir().join(format!("ocb-play-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("settings.toml"), "skip_ready_confirm = true\n").unwrap();
+        Self(d)
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.0.join("settings.toml")
+    }
+}
+
+impl Drop for SettingsDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn rig() -> Rig {
     let serial = ONE_AT_A_TIME
@@ -110,6 +141,8 @@ fn rig() -> Rig {
     let app_log = log.clone();
     let fake_audio = FakeControl::new();
     let audio = fake_audio.clone();
+    let settings = SettingsDir::new();
+    let store = settings.file();
     let (c, b) = (clock.clone(), backend.clone());
     let mut slot = Some(b);
     let mut h = Harness::builder()
@@ -129,6 +162,7 @@ fn rig() -> Rig {
                 .led_log(log.clone())
                 .audio_backend(audio.backend())
                 .file_picker(Box::new(HoldPicker::default()))
+                .settings_store(Store::at(store.clone()))
         });
     h.step();
     Rig {
@@ -139,6 +173,7 @@ fn rig() -> Rig {
         log: app_log,
         fake_audio,
         _logger: logger,
+        _settings: settings,
         _serial: serial,
     }
 }

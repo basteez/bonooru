@@ -762,14 +762,56 @@ fn g18_queued_behind_another_dialog() {
         r.lines_now("dialog").is_empty(),
         "logged while not on screen"
     );
-    // Close the other dialog: the firmware dialog opens and is drawn in
-    // the next frame, its `shown` line written then.
+    // Close the other dialog (the readiness confirm's look, Story 6.3):
+    // the firmware dialog opens and is drawn in that very frame (review
+    // 2026-12-01: its sizing pass discarded, as after Settings), its
+    // `shown` line written then.
     r.h.get_by_role_and_label(Role::Button, "Cancel").click();
     r.h.step();
-    r.h.step();
+    let flat = common::shapes_flat(&r.h.output().shapes);
+    assert!(
+        flat.iter()
+            .any(|f| matches!(&f.shape, Shape::Text(t) if t.galley.text() == MODAL_TITLE)),
+        "the title drawn in the frame the other dialog closes"
+    );
     assert!(r.dialog_drawn(), "drawn in the frame it opens");
     let dialog = r.lines("dialog");
     assert_eq!(dialog.len(), 1, "{dialog:?}");
+    assert!(common::is_dialog_shown_line(&dialog[0]), "{dialog:?}");
+}
+
+/// Story 6.3 review 2026-12-01: the dialog ahead (the readiness confirm's
+/// look) closed with Esc: the queued firmware dialog is drawn and logged in
+/// that frame, and the same Esc does not dismiss it (no `closed` line).
+#[test]
+fn g18_queued_behind_a_dialog_closed_by_esc() {
+    let mut r = rig(vec![bridge(mismatched())]);
+    r.h.step();
+    r.h.state_mut()
+        .modals_mut()
+        .request(ocb_app::ui::gallery::readiness_dialog());
+    r.advance_until(1_000, |h| h.state().gate() == blocked());
+    for _ in 0..3 {
+        r.h.step();
+    }
+    assert_eq!(r.h.state().modals().queued(), 1, "firmware dialog queued");
+    r.h.key_press(Key::Escape);
+    r.h.step();
+    let flat = common::shapes_flat(&r.h.output().shapes);
+    assert!(
+        flat.iter()
+            .any(|f| matches!(&f.shape, Shape::Text(t) if t.galley.text() == MODAL_TITLE)),
+        "the title drawn in the frame Esc closed the other dialog"
+    );
+    for _ in 0..3 {
+        r.h.step();
+    }
+    assert!(
+        r.dialog_drawn(),
+        "still open: the Esc was the other dialog's"
+    );
+    let dialog = r.lines("dialog");
+    assert_eq!(dialog.len(), 1, "one shown, no closed: {dialog:?}");
     assert!(common::is_dialog_shown_line(&dialog[0]), "{dialog:?}");
 }
 

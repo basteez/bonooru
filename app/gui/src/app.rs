@@ -39,7 +39,7 @@ use crate::ui::modal::{ModalOutcome, Modals};
 use crate::ui::roll::{RollSong, RollView};
 use crate::ui::settings_modal::{ProfileView, SettingsModal, SettingsOutput, SettingsView};
 use crate::ui::song_rail::RailItem;
-use crate::ui::{firmware, gallery, main_screen, status_strip, theme};
+use crate::ui::{confirm, firmware, gallery, main_screen, status_strip, theme};
 
 /// Which screen the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +216,15 @@ impl Link {
     }
 }
 
+/// A readiness confirm on screen (Story 6.3 D2): the Play it asks for and
+/// the sequence number its dialog id is derived from (E5-A4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingConfirm {
+    seq: u64,
+    from: PlayFrom,
+    trigger: PlayTrigger,
+}
+
 /// The app.
 #[derive(Debug)]
 pub struct App {
@@ -378,6 +387,10 @@ pub struct App {
     /// A STOP for a play that the worker's full queue refused: resent from
     /// `logic` every frame until it is queued (D13), with its source.
     play_stop_retry: Option<StopSource>,
+    /// The readiness confirm on screen, if any (Story 6.3).
+    confirm: Option<PendingConfirm>,
+    /// The last confirm sequence number.
+    confirm_seq: u64,
 }
 
 impl App {
@@ -525,6 +538,8 @@ impl App {
             playback: Playback::Idle,
             play_seq: 0,
             play_stop_retry: None,
+            confirm: None,
+            confirm_seq: 0,
         }
     }
 
@@ -704,6 +719,11 @@ impl App {
     fn settings_output(&mut self, out: &SettingsOutput) {
         if let Some(n) = out.countdown {
             self.settings_file = self.settings_file.with_countdown_s(n);
+            self.save_settings();
+        }
+        if out.reset_confirm && self.settings_file.values.skip_ready_confirm {
+            // "Reset “Don’t ask again”" (Story 6.3 D7): the next Play asks.
+            self.settings_file = self.settings_file.with_skip_ready_confirm(false);
             self.save_settings();
         }
         if let Some(n) = out.volume {
@@ -1251,6 +1271,73 @@ impl App {
         let start_us = self.play_cursor_start_us();
         let b = |from| play::button(from, refusal, gate.play, leds, start_us, too_short);
         (b(PlayFrom::Cursor), b(PlayFrom::Start))
+    }
+
+    /// A Play request that passed the `stop` and `dialog` checks (Story 6.3
+    /// D1): refused with its line when a guard blocks it; else played at
+    /// once when "Don't ask again" is set (`confirm skipped`); else the
+    /// readiness confirm opens (`confirm shown`) and nothing is sent until
+    /// it is answered Play. 6.4's countdown and 6.6's Resume come in here.
+    fn request_play(&mut self, from: PlayFrom, trigger: PlayTrigger) {
+        let gate = self.gate();
+        if let Some(r) = self.play_refusal(&gate) {
+            self.log.log("play", play::refused_line(r, from, trigger));
+            return;
+        }
+        if self.settings_file.values.skip_ready_confirm {
+            self.log
+                .log("confirm", confirm::skipped_line(from, trigger));
+            self.play(from, trigger);
+            return;
+        }
+        self.confirm_seq += 1;
+        let seq = self.confirm_seq;
+        self.confirm = Some(PendingConfirm { seq, from, trigger });
+        self.modals.request(confirm::readiness_dialog(seq));
+        // A new area is drawn invisibly in egui's first pass (the sizing
+        // pass): discarding this pass shows the dialog in this very frame,
+        // as the firmware dialog (review 2026-12-01). The rerun pass gets no
+        // input, and every first-pass-only action (the `confirm shown` line,
+        // pad input, STOP) is not repeated there.
+        self.ctx.request_discard("readiness confirm opens");
+        self.log
+            .log("confirm", confirm::shown_line(seq, from, trigger));
+    }
+
+    /// The pending confirm's answer, if its dialog closed (Story 6.3 D3;
+    /// only the pending request's id is read, E5-A4). Play: "Don't ask
+    /// again" ticked is stored, then the Play runs through [`App::play`]
+    /// (which re-checks the guards), unless STOP was asked for in this
+    /// frame. Cancel and Esc play nothing and store nothing.
+    fn confirm_answer(&mut self, stop_frame: bool) {
+        let Some(p) = self.confirm else {
+            return;
+        };
+        let Some((outcome, checked)) = self.modals.take_outcome_checked(confirm::dialog_id(p.seq))
+        else {
+            return;
+        };
+        self.confirm = None;
+        // The checkbox counts only with a Play answer that is not refused
+        // for a STOP of the same frame (D3, review 2026-12-01): `dont_ask`
+        // is what is stored.
+        let play = outcome == ModalOutcome::Primary && !stop_frame;
+        let dont_ask = checked && play;
+        self.log
+            .log("confirm", confirm::answered_line(p.seq, outcome, dont_ask));
+        if outcome != ModalOutcome::Primary {
+            return;
+        }
+        if !play {
+            self.log
+                .log("play", play::refused_line(Refused::Stop, p.from, p.trigger));
+            return;
+        }
+        if dont_ask {
+            self.settings_file = self.settings_file.with_skip_ready_confirm(true);
+            self.save_settings();
+        }
+        self.play(p.from, p.trigger);
     }
 
     /// Play from cursor or from start (Story 6.1 AC 1–3, 6.2 D1): re-checks
@@ -2495,7 +2582,7 @@ impl eframe::App for App {
                             self.log
                                 .log("play", play::refused_line(Refused::Dialog, from, trigger));
                         } else {
-                            self.play(from, trigger);
+                            self.request_play(from, trigger);
                         }
                     }
                 }
@@ -2522,6 +2609,9 @@ impl eframe::App for App {
         // but not always: the firmware dialog ignores the Esc of its opening
         // frame (Story 4.6) and `Modals` ignores Esc with Cmd/Ctrl. STOP is
         // requested in every case.
+        // STOP was asked for in this frame (a confirm answered Play in the
+        // same frame does not play, Story 6.3 D3).
+        let stop_frame = first_pass && (stop_done || stop.is_some());
         if let Some(source) = stop
             && first_pass
             && !stop_done
@@ -2536,6 +2626,7 @@ impl eframe::App for App {
             let view = SettingsView {
                 countdown_s: self.settings_file.values.countdown_s,
                 preview_volume: self.settings_file.values.preview_volume,
+                skip_ready_confirm: self.settings_file.values.skip_ready_confirm,
                 profile: &self.profile_view,
             };
             let out = self.settings_modal.show(&ctx, &view);
@@ -2553,8 +2644,32 @@ impl eframe::App for App {
         // `take_outcome(id)`: the main screen reads the firmware dialog's,
         // the gallery's samples (its update sample is the same dialog) never
         // read theirs.
-        if !self.settings_modal.is_open() {
-            let _ = self.modals.show(&ctx);
+        let closed = if self.settings_modal.is_open() {
+            None
+        } else {
+            self.modals.show(&ctx)
+        };
+        // The readiness confirm's answer (Story 6.3), input of the first pass.
+        if self.mode == Mode::Main && first_pass {
+            self.confirm_answer(stop_frame);
+            // A firmware dialog that waited behind another dialog (the
+            // readiness confirm, Story 6.3) shows and is logged in the frame
+            // that dialog closes (review 2026-12-01; as after Settings): it
+            // is drawn once now (its sizing pass) and this pass discarded.
+            // This second `Modals::show` reads the frame's input again; it
+            // cannot answer the new dialog: the closing dialog consumed an
+            // Esc, a held Enter/Esc keeps it unarmed, its OK takes the
+            // focus only after the click check, and its widgets were not in
+            // the last pass's hit-test rects. (A press and release of Esc
+            // inside one frame after a mouse close could still dismiss it,
+            // as on the direct firmware path; accepted.)
+            if closed.is_some()
+                && self.firmware_pending.is_some()
+                && self.modals.open_id() == Some(firmware::dialog_id())
+            {
+                self.firmware_shows(&ctx);
+                let _ = self.modals.show(&ctx);
+            }
         }
         // The firmware dialog's answer: logged only; closing it never lifts
         // the gate (only a new connection with a matching INFO does).

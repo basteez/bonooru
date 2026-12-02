@@ -575,6 +575,29 @@ pub mod components {
         pub const PADDING_X: f32 = 11.0;
     }
 
+    /// `components.checkbox` (Story 6.3, "Don't ask again" on the readiness
+    /// confirm; `.cbox` in `mockups/key-dialogs.html`): a 14 pt `well` box
+    /// with a 1 pt `rim` border and `rounded.xs`, the amber check, the
+    /// label in `text-muted` 8 pt from the box.
+    pub mod checkbox {
+        /// The box side (`box: '14px {colors.well}'`).
+        pub const BOX: f32 = 14.0;
+        pub const FILL: egui::Color32 = super::super::WELL;
+        pub const BORDER: f32 = 1.0;
+        pub const BORDER_COLOR: egui::Color32 = super::super::RIM;
+        pub const RADIUS: f32 = super::super::rounded::XS;
+        /// The check: two stroked segments in amber.
+        pub const CHECK: egui::Color32 = super::super::AMBER;
+        pub const CHECK_WIDTH: f32 = 1.5;
+        /// The check's three points, as fractions of the box (x, y).
+        pub const CHECK_POINTS: [(f32, f32); 3] = [(0.22, 0.52), (0.42, 0.72), (0.78, 0.30)];
+        /// From the box to the label (`.cbox{gap:8px}`).
+        pub const GAP: f32 = 8.0;
+        pub const LABEL: egui::Color32 = super::super::TEXT_MUTED;
+        /// `.cbox{font-size:13.5px}`: `typography.body` (13.5 pt).
+        pub const LABEL_STYLE: super::super::TypeStyle = super::super::BODY;
+    }
+
     /// `components.panel-tab` (padding from `.ph span.tab` in the mock).
     pub mod panel_tab {
         pub const FILL: egui::Color32 = super::super::PARCHMENT;

@@ -299,7 +299,7 @@ fn g42_gear_countdown_and_fresh_app() {
     let mut r = rig(&d);
     assert!(r.has(
         "settings",
-        "loaded song_rail=false countdown_s=3 preview_volume=80"
+        "loaded song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=false"
     ));
     assert!(r.h.query_by_label("Countdown").is_none());
     r.open_settings();
@@ -308,7 +308,7 @@ fn g42_gear_countdown_and_fresh_app() {
     r.click("Increase countdown");
     r.until_line(
         "settings",
-        "saved song_rail=false countdown_s=4 preview_volume=80",
+        "saved song_rail=false countdown_s=4 preview_volume=80 skip_ready_confirm=false",
     );
     assert_eq!(
         std::fs::read_to_string(d.settings()).unwrap(),
@@ -318,7 +318,7 @@ fn g42_gear_countdown_and_fresh_app() {
     r.click("Decrease preview volume");
     r.until_line(
         "settings",
-        "saved song_rail=false countdown_s=4 preview_volume=70",
+        "saved song_rail=false countdown_s=4 preview_volume=70 skip_ready_confirm=false",
     );
     assert_eq!(r.h.state().ui_settings().countdown_s, 4);
     assert_eq!(r.h.state().ui_settings().preview_volume, 70);
@@ -326,7 +326,7 @@ fn g42_gear_countdown_and_fresh_app() {
     let mut r = rig(&d);
     assert!(r.has(
         "settings",
-        "loaded song_rail=false countdown_s=4 preview_volume=70"
+        "loaded song_rail=false countdown_s=4 preview_volume=70 skip_ready_confirm=false"
     ));
     r.open_settings();
     assert!(r.h.query_by_label("4 s").is_some());
@@ -349,7 +349,7 @@ fn g42_volume_while_playing() {
     r.until("volume 0.7", |r| (r.fake.volume() - 0.7).abs() < 1e-6);
     r.until_line(
         "settings",
-        "saved song_rail=false countdown_s=3 preview_volume=70",
+        "saved song_rail=false countdown_s=3 preview_volume=70 skip_ready_confirm=false",
     );
     assert_eq!(r.fake.plays(), 1, "no new play");
     // Down to 0: still playing (silent).

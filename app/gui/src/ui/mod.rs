@@ -2,6 +2,7 @@
 //! (`paint`, `symbols`), the themed widgets and the modal dialog host.
 
 pub mod bottom_bar;
+pub mod confirm;
 pub mod firmware;
 pub mod fonts;
 pub mod gallery;

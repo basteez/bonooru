@@ -34,6 +34,8 @@ struct Drawn {
     profile: ProfileView,
     countdown: u8,
     volume: u8,
+    /// "Don't ask again" is set (Story 6.3).
+    skip: bool,
     /// Outputs of the first passes, kept until a test takes them.
     out: SettingsOutput,
     status: StatusOutput,
@@ -79,6 +81,7 @@ fn host(w: f32, hgt: f32, ppp: f32, profile: ProfileView, open: bool) -> Harness
                 let view = SettingsView {
                     countdown_s: d.countdown,
                     preview_volume: d.volume,
+                    skip_ready_confirm: d.skip,
                     profile: &d.profile,
                 };
                 let out = d.modal.show(ui.ctx(), &view);
@@ -93,6 +96,7 @@ fn host(w: f32, hgt: f32, ppp: f32, profile: ProfileView, open: bool) -> Harness
                     d.out.timing = out.timing.or(d.out.timing);
                     d.out.reset |= out.reset;
                     d.out.open_profile |= out.open_profile;
+                    d.out.reset_confirm |= out.reset_confirm;
                 }
             },
             Drawn {
@@ -100,6 +104,7 @@ fn host(w: f32, hgt: f32, ppp: f32, profile: ProfileView, open: bool) -> Harness
                 profile,
                 countdown: 3,
                 volume: 80,
+                skip: false,
                 out: SettingsOutput::default(),
                 status: StatusOutput::default(),
                 content: Rect::NOTHING,
@@ -777,4 +782,69 @@ fn g41_copy_not_editable_here() {
     }
     assert!(disabled(&h, settings_modal::RESET));
     assert!(!disabled(&h, settings_modal::OPEN_PROFILE));
+}
+
+/// G.41, Story 6.3 AC 4 (D7): the "Ready to play?" row after Preview
+/// volume: the label and its explanation left, the `button-small` reset
+/// right (content edge), vertically centred on the row, enabled only while
+/// "Don't ask again" is set; a click reports `reset_confirm`; while asked
+/// the explanation says so and the button does nothing.
+#[test]
+fn g41_ready_row() {
+    for (w, hgt) in SIZES {
+        for ppp in [1.0, 2.0] {
+            let mut h = host(w, hgt, ppp, bundled_view(), true);
+            let f = frame_rect(&h);
+            let label = label_rect(&h, settings_modal::READY_ROW);
+            let expl = label_rect(&h, settings_modal::READY_ASKED);
+            assert!(h.query_by_label(settings_modal::READY_SKIPPED).is_none());
+            assert!(f.contains_rect(label) && f.contains_rect(expl));
+            assert!(near(label.left(), f.left() + 27.0), "{label:?}");
+            assert!(expl.top() >= label.bottom(), "{expl:?} {label:?}");
+            let volume = label_rect(&h, settings_modal::VOLUME_EXPLANATION);
+            assert!(label.top() > volume.bottom(), "after Preview volume");
+            let adv = h.get_by_role_and_label(Role::Button, "Advanced").rect();
+            assert!(adv.top() > expl.bottom(), "before Advanced");
+            let reset = button(&h, settings_modal::RESET_CONFIRM);
+            assert!(near(reset.right(), f.right() - 27.0), "{reset:?} {f:?}");
+            let row_mid = (label.top() + expl.bottom()) / 2.0;
+            assert!(
+                (reset.center().y - row_mid).abs() <= 2.0,
+                "{reset:?} {row_mid}"
+            );
+            assert!(reset.left() > expl.right().max(label.right()), "no overlap");
+            assert!(
+                disabled(&h, settings_modal::RESET_CONFIRM),
+                "off while asked"
+            );
+            click(&mut h, settings_modal::RESET_CONFIRM);
+            assert!(!take(&mut h).reset_confirm, "a disabled reset does nothing");
+            h.state_mut().skip = true;
+            h.run();
+            assert!(h.query_by_label(settings_modal::READY_ASKED).is_none());
+            assert!(f.contains_rect(label_rect(&h, settings_modal::READY_SKIPPED)));
+            assert!(!disabled(&h, settings_modal::RESET_CONFIRM));
+            click(&mut h, settings_modal::RESET_CONFIRM);
+            assert!(take(&mut h).reset_confirm);
+            assert!(h.state().modal.is_open(), "the reset keeps the modal open");
+        }
+    }
+    assert_eq!(settings_modal::READY_ROW, "Ready to play?");
+    assert_eq!(settings_modal::READY_ASKED, "Asked before every Play.");
+    assert_eq!(
+        settings_modal::READY_SKIPPED,
+        "Skipped: \u{201c}Don\u{2019}t ask again\u{201d} is ticked."
+    );
+    assert_eq!(
+        settings_modal::RESET_CONFIRM,
+        "Reset \u{201c}Don\u{2019}t ask again\u{201d}"
+    );
+    for s in [
+        settings_modal::READY_ROW,
+        settings_modal::READY_ASKED,
+        settings_modal::READY_SKIPPED,
+        settings_modal::RESET_CONFIRM,
+    ] {
+        assert_eq!(leds::banned_word(s), None, "{s}");
+    }
 }

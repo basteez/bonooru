@@ -12,7 +12,10 @@
 //! Space and Esc count only once each of them has been up since the dialog
 //! opened, so a held or auto-repeating key never answers a dialog that just
 //! appeared. Each outcome is kept for the requester ([`Modals::take_outcome`]).
-//! Tab and
+//! A dialog may carry a checkbox on the left of its action row
+//! ([`ModalSpec::with_checkbox`], Story 6.3: "Don't ask again"); it starts
+//! unticked every time the dialog opens and its state at the answer is kept
+//! with the outcome ([`Modals::take_outcome_checked`]). Tab and
 //! Shift+Tab stay inside the dialog: egui gives focus only to widgets on the
 //! top modal layer or above (`Memory::allows_interaction`).
 
@@ -88,6 +91,9 @@ pub struct ModalSpec {
     /// stays readable for STOP); the dialog answers Esc once every answer
     /// key has been up since it opened (the armed rule).
     pub opening_esc_dismisses: bool,
+    /// The label of a checkbox drawn on the left of the action row, if any
+    /// (Story 6.3). A dialog without one draws exactly as before.
+    pub checkbox: Option<String>,
 }
 
 impl ModalSpec {
@@ -107,7 +113,25 @@ impl ModalSpec {
             primary,
             secondary: None,
             opening_esc_dismisses: true,
+            checkbox: None,
         }
+    }
+
+    /// Adds a checkbox labelled `label` on the left of the action row
+    /// (unticked on open; its state comes back with the outcome,
+    /// [`Modals::take_outcome_checked`]).
+    #[must_use]
+    pub fn with_checkbox(self, label: impl Into<String>) -> Self {
+        Self {
+            checkbox: Some(label.into()),
+            ..self
+        }
+    }
+
+    /// The egui id of the checkbox (`id.with("checkbox")`).
+    #[must_use]
+    pub fn checkbox_id(&self) -> Id {
+        self.id.with("checkbox")
     }
 
     /// Adds the ghost secondary button.
@@ -164,6 +188,8 @@ struct Open {
     armed: bool,
     /// Frames shown so far (0 on the opening frame).
     frames: u32,
+    /// The checkbox's state (false on open; unused without a checkbox).
+    checked: bool,
 }
 
 impl Open {
@@ -172,6 +198,7 @@ impl Open {
             spec,
             armed: false,
             frames: 0,
+            checked: false,
         }
     }
 }
@@ -188,8 +215,9 @@ impl Open {
 pub struct Modals {
     open: Option<Open>,
     queue: VecDeque<ModalSpec>,
-    /// How each dialog closed, kept until the requester reads it.
-    outcomes: Vec<(Id, ModalOutcome)>,
+    /// How each dialog closed (and its checkbox's state then), kept until
+    /// the requester reads it.
+    outcomes: Vec<(Id, ModalOutcome, bool)>,
 }
 
 impl Modals {
@@ -229,8 +257,22 @@ impl Modals {
     /// that id: the requesting screen reads its answer here. The outcome is
     /// kept until read (a later close of the same id replaces it).
     pub fn take_outcome(&mut self, id: Id) -> Option<ModalOutcome> {
-        let i = self.outcomes.iter().position(|(o, _)| *o == id)?;
-        Some(self.outcomes.remove(i).1)
+        self.take_outcome_checked(id).map(|(o, _)| o)
+    }
+
+    /// [`Modals::take_outcome`] with the state of the dialog's checkbox
+    /// when it closed (`false` for a dialog without one).
+    pub fn take_outcome_checked(&mut self, id: Id) -> Option<(ModalOutcome, bool)> {
+        let i = self.outcomes.iter().position(|(o, _, _)| *o == id)?;
+        let (_, outcome, checked) = self.outcomes.remove(i);
+        Some((outcome, checked))
+    }
+
+    /// Whether the open dialog's checkbox is ticked (false with no dialog
+    /// or no checkbox).
+    #[must_use]
+    pub fn open_checked(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.checked)
     }
 
     /// Shows the open dialog, if any, over everything drawn before it in
@@ -245,10 +287,11 @@ impl Modals {
         let open = self.open.as_mut()?;
         let outcome = show_dialog(ctx, open);
         let id = open.spec.id;
+        let checked = open.checked;
         let outcome = outcome?;
         self.open = self.queue.pop_front().map(Open::new);
-        self.outcomes.retain(|(o, _)| *o != id);
-        self.outcomes.push((id, outcome));
+        self.outcomes.retain(|(o, _, _)| *o != id);
+        self.outcomes.push((id, outcome, checked));
         ctx.request_repaint();
         Some((id, outcome))
     }
@@ -284,7 +327,7 @@ fn show_dialog(ctx: &Context, open: &mut Open) -> Option<ModalOutcome> {
         .area(area)
         .backdrop_color(theme::SCRIM)
         .frame(frame)
-        .show(ctx, |ui| contents(ui, spec, content_w));
+        .show(ctx, |ui| contents(ui, spec, content_w, open.checked));
     // A fresh Esc press (not a repeat) in the opening frame dismisses even
     // though the key is still down: it was pressed with the dialog there.
     let fresh_esc = first_frame && spec.opening_esc_dismisses && keyboard::fresh_esc(ctx);
@@ -292,7 +335,12 @@ fn show_dialog(ctx: &Context, open: &mut Open) -> Option<ModalOutcome> {
         // A held Enter/Space/Esc from before the dialog opened: no answer.
         return None;
     }
-    let clicked = response.inner.filter(|_| open.armed);
+    let (clicked, toggled) = response.inner;
+    // Like an answer, a toggle counts once the dialog is armed.
+    if toggled && open.armed {
+        open.checked = !open.checked;
+    }
+    let clicked = clicked.filter(|_| open.armed);
     if clicked.is_some() {
         return clicked;
     }
@@ -311,8 +359,14 @@ fn show_dialog(ctx: &Context, open: &mut Open) -> Option<ModalOutcome> {
     None
 }
 
-/// The dialog content. Returns the clicked button, if any.
-fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcome> {
+/// The dialog content. Returns the clicked button, if any, and whether the
+/// checkbox (if any) was clicked; `checked` is its state to draw.
+fn contents(
+    ui: &mut Ui,
+    spec: &ModalSpec,
+    content_w: f32,
+    checked: bool,
+) -> (Option<ModalOutcome>, bool) {
     ui.set_width(content_w);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let ctx = ui.ctx().clone();
@@ -340,23 +394,42 @@ fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcom
         }
     }
 
-    // Actions, right-aligned: primary first in code so it is rightmost.
+    // Actions, right-aligned (the primary rightmost, the ghost to its
+    // left), and the checkbox, if any, on the left of the row. Registered
+    // in the order checkbox → secondary → primary, so that Tab cycles in
+    // that order (egui's Tab order is the registration order; Story 6.3):
+    // the row is laid out left to right after a leading space instead of
+    // right to left, the same rects.
     let mut clicked = None;
+    let mut toggled = false;
+    let row = Rect::from_min_size(ui.cursor().min, vec2(content_w, md::ACTION_HEIGHT));
+    let checkbox = spec.checkbox.as_ref().map(|label| {
+        let size = widgets::checkbox_size(&ctx, label);
+        let rect = Rect::from_min_size(pos2(row.left(), row.center().y - size.y / 2.0), size);
+        widgets::checkbox(ui, rect, spec.checkbox_id(), label, checked)
+    });
+    if checkbox.as_ref().is_some_and(Response::clicked) {
+        toggled = true;
+    }
+    let primary_w = widgets::button_size(ui, &spec.primary.label, false).x;
+    let secondary_w = spec.secondary.as_ref().map_or(0.0, |s| {
+        widgets::button_size(ui, &s.label, false).x + md::ACTION_GAP
+    });
+    // The checkbox is placed outside the row's layout: it must leave room
+    // for the buttons (review 2026-12-01; "Don’t ask again" with Play and
+    // Cancel fits in a 440 pt dialog with room to spare).
+    debug_assert!(
+        checkbox
+            .as_ref()
+            .is_none_or(|c| c.rect.width() + md::ACTION_GAP <= content_w - primary_w - secondary_w),
+        "the checkbox overlaps the buttons"
+    );
     ui.allocate_ui_with_layout(
         vec2(content_w, md::ACTION_HEIGHT),
-        Layout::right_to_left(Align::Center),
+        Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing = vec2(md::ACTION_GAP, 0.0);
-            let primary = widgets::button(
-                ui,
-                ButtonKind::Primary,
-                &spec.primary.label,
-                spec.primary.enabled,
-                None,
-            );
-            if primary.clicked() {
-                clicked = Some(ModalOutcome::Primary);
-            }
+            ui.add_space((content_w - primary_w - secondary_w).max(0.0));
             let secondary = spec.secondary.as_ref().map(|secondary| {
                 widgets::button(
                     ui,
@@ -369,14 +442,26 @@ fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcom
             if secondary.as_ref().is_some_and(Response::clicked) {
                 clicked = Some(ModalOutcome::Secondary);
             }
-            // The primary holds keyboard focus whenever no button of the
+            let primary = widgets::button(
+                ui,
+                ButtonKind::Primary,
+                &spec.primary.label,
+                spec.primary.enabled,
+                None,
+            );
+            if primary.clicked() {
+                clicked = Some(ModalOutcome::Primary);
+            }
+            // The primary holds keyboard focus whenever no control of the
             // dialog has it: on open, and again after a click on the
             // backdrop or the frame (egui drops focus on any click
             // elsewhere), so Enter always answers.
             if spec.primary.enabled {
                 let focused = ui.ctx().memory(|m| m.focused());
                 let inside = focused.is_some_and(|f| {
-                    f == primary.id || secondary.as_ref().is_some_and(|s| s.id == f)
+                    f == primary.id
+                        || secondary.as_ref().is_some_and(|s| s.id == f)
+                        || checkbox.as_ref().is_some_and(|c| c.id == f)
                 });
                 if !inside {
                     primary.request_focus();
@@ -384,7 +469,7 @@ fn contents(ui: &mut Ui, spec: &ModalSpec, content_w: f32) -> Option<ModalOutcom
             }
         },
     );
-    clicked
+    (clicked, toggled)
 }
 
 /// The dialog's title, centred in `dialog-title` / `parchment`, then the
