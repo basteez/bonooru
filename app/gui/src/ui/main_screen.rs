@@ -118,11 +118,6 @@ pub fn show_with(
                     },
                 );
             } else if id == RegionId::Song {
-                // Locked while busy (Story 6.4 D8): egui's disabled fade,
-                // no widget interacts or takes the focus.
-                if song.locked {
-                    ui.disable();
-                }
                 out.song_panel = song_panel::show(
                     ui,
                     rect,
@@ -134,6 +129,7 @@ pub fn show_with(
                         bpm_draft: song.bpm_draft,
                         compact: crate::ui::layout::is_compact(content),
                         focus: song.focus,
+                        locked: song.locked,
                     },
                 );
             }

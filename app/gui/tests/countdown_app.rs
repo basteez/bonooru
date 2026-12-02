@@ -92,6 +92,11 @@ struct Rig {
 }
 
 fn rig(d: &Dir) -> Rig {
+    rig_w(d, 1280.0)
+}
+
+/// [`rig`] on a window `w` pt wide (800 high).
+fn rig_w(d: &Dir, w: f32) -> Rig {
     let serial = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -113,7 +118,7 @@ fn rig(d: &Dir) -> Rig {
     let (c, b, u) = (clock.clone(), backend.clone(), ui.clone());
     let mut slot = Some(b);
     let mut h = Harness::builder()
-        .with_size(vec2(1280.0, 800.0))
+        .with_size(vec2(w, 800.0))
         .with_max_steps(10_000)
         .build_eframe(move |cc| {
             let handle = common::fake_worker_logged(
@@ -354,6 +359,18 @@ impl Rig {
         })
     }
 
+    /// Waits (bounded) until the fake audio output has started `n` plays
+    /// (the audio thread counts them on its own time, E4-A4), then checks
+    /// it is exactly `n`.
+    fn until_plays(&self, n: u32) {
+        let start = Instant::now();
+        while self.audio.plays() < n {
+            assert!(start.elapsed() < LIMIT, "{n} ticks not played");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.audio.plays(), n, "exactly {n} ticks");
+    }
+
     fn lead_us(&self) -> u32 {
         self.h.state().song().unwrap().compiled.timeline.lead_us
     }
@@ -385,7 +402,7 @@ fn g51_countdown_then_play() {
     ));
     r.h.step();
     assert!(r.has("countdown", "tick seq=1 n=3 sound=queued"));
-    assert_eq!(r.audio.plays(), 1, "one tick");
+    r.until_plays(1);
     assert_eq!(r.h.state().countdown(), Some((1, 3)));
     assert!(r.h.state().busy());
     assert_eq!(r.h.state().playback(), Playback::Idle, "nothing sent");
@@ -428,7 +445,7 @@ fn g51_countdown_then_play() {
     assert!(r.starts().is_empty());
     r.advance_ui(1_000_000);
     r.until_line("countdown", "done seq=1");
-    assert_eq!(r.audio.plays(), 3, "three ticks");
+    r.until_plays(3);
     let req = r.requested();
     assert_eq!(req.len(), 1, "{req:?}");
     assert!(
@@ -547,7 +564,10 @@ fn g51_zero_confirm_and_cursor() {
         r.click_play();
         assert!(r.has("countdown", "skipped from=start trigger=button"));
         assert_eq!(r.requested().len(), 1);
-        assert_eq!(r.audio.plays(), 0, "no tick");
+        assert!(
+            r.kind("countdown").iter().all(|l| !l.starts_with("tick ")),
+            "no tick"
+        );
         r.until_idle();
     }
     let d = Dir::new("confirm", "countdown_s = 2\n");
@@ -610,6 +630,21 @@ fn g51_guard_at_the_answer() {
     assert!(r.has("play", "refused reason=blocked from=start trigger=button"));
     assert!(r.kind("countdown").is_empty(), "no countdown");
     assert!(!r.h.state().busy());
+}
+
+/// AC 4, D8: on a compact window the song panel's collapse chevron still
+/// works while the countdown locks the rest of the panel.
+#[test]
+fn g51_chevron_while_counting() {
+    let d = Dir::new("chevron", "countdown_s = 3\nskip_ready_confirm = true\n");
+    let mut r = rig_w(&d, 1100.0);
+    r.ready_with_song();
+    r.click_play();
+    assert_eq!(r.h.state().countdown(), Some((1, 3)));
+    assert!(!r.h.state().rail_collapsed());
+    r.click(Role::Button, ocb_app::ui::song_rail::COLLAPSE);
+    assert!(r.h.state().rail_collapsed(), "collapsed while counting");
+    assert_eq!(r.h.state().countdown(), Some((1, 3)), "still counting");
 }
 
 /// Clicks the Roll's ruler `dx` pt into the lanes (as G.46).

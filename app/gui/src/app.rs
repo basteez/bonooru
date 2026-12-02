@@ -396,6 +396,9 @@ pub struct App {
     countdown: Option<Countdown>,
     /// The last countdown sequence number.
     countdown_seq: u64,
+    /// When the countdown's next numeral is due, asked again on every pass
+    /// (a discarded first pass loses its repaint request, D9).
+    countdown_wake: Option<Duration>,
 }
 
 impl App {
@@ -547,6 +550,7 @@ impl App {
             confirm_seq: 0,
             countdown: None,
             countdown_seq: 0,
+            countdown_wake: None,
         }
     }
 
@@ -1384,6 +1388,17 @@ impl App {
             self.log.log("play", play::refused_line(r, from, trigger));
             return;
         }
+        let from_us = match from {
+            PlayFrom::Cursor => self.play_cursor_start_us(),
+            PlayFrom::Start => 0,
+        };
+        // A slice from the cursor that would drop a note is refused now,
+        // not after the countdown (review 2026-12-02).
+        if self.slice_too_short(from_us) {
+            self.log
+                .log("play", play::refused_line(Refused::TooShort, from, trigger));
+            return;
+        }
         let seconds = self.settings_file.values.countdown_s;
         if seconds == 0 {
             self.log
@@ -1394,24 +1409,41 @@ impl App {
         // The countdown starts the Play sequence: the preview stops now,
         // not under the ticks (AC 3).
         self.preview_stop(StopReason::Play);
+        // A preview stop on its way must not move the cursor the countdown
+        // shows and plays from (review 2026-12-02).
+        if from == PlayFrom::Cursor {
+            self.cursor_taken();
+        }
         self.countdown_seq += 1;
-        let c = Countdown {
+        let mut c = Countdown {
             seq: self.countdown_seq,
             from,
             trigger,
             seconds,
-            from_us: match from {
-                PlayFrom::Cursor => self.play_cursor_start_us(),
-                PlayFrom::Start => 0,
-            },
+            from_us,
             started: self.clock.now(),
             ticked: None,
         };
-        self.countdown = Some(c);
         self.log.log("countdown", countdown::start_line(&c));
-        // The first numeral and its tick in this very frame's `logic` is
-        // past; the next pass draws "n" and ticks (D2).
+        // The first numeral ticks at once (review 2026-12-02: not a frame
+        // later); the next ones in `countdown_drain`.
+        let sound = self.countdown_tick();
+        c.ticked = Some(seconds);
+        self.log
+            .log("countdown", countdown::tick_line(c.seq, seconds, sound));
+        self.countdown = Some(c);
         self.ctx.request_repaint();
+    }
+
+    /// Play from cursor at `from_us` would compile a slice that drops a
+    /// note (Story 6.2 review 2026-11-30): refused like the song's own
+    /// too-short notes.
+    fn slice_too_short(&self, from_us: u64) -> bool {
+        from_us > 0
+            && self.song.as_ref().is_some_and(|song| {
+                song::from_cursor(song, from_us, &self.profile.profile)
+                    .is_some_and(|c| !c.report.too_short.is_empty())
+            })
     }
 
     /// The countdown's advance (Story 6.4 D2; first pass of `logic`, so a
@@ -1421,6 +1453,7 @@ impl App {
     /// the Play goes through [`App::play`]. Only the pending countdown (by
     /// seq) is ever advanced (E5-A4).
     fn countdown_drain(&mut self, ctx: &Context) {
+        self.countdown_wake = None;
         let Some(c) = self.countdown else {
             return;
         };
@@ -1443,7 +1476,8 @@ impl App {
             CountdownPhase::Done => {
                 self.countdown = None;
                 self.log.log("countdown", countdown::done_line(c.seq));
-                self.play(c.from, c.trigger);
+                // From where the overlay said (review 2026-12-02).
+                self.play_at(c.from, c.trigger, Some(c.from_us));
             }
             CountdownPhase::Count { numeral, next_in } => {
                 if c.ticked != Some(numeral) {
@@ -1455,6 +1489,7 @@ impl App {
                     self.log
                         .log("countdown", countdown::tick_line(c.seq, numeral, sound));
                 }
+                self.countdown_wake = Some(next_in);
                 ctx.request_repaint_after(next_in);
             }
         }
@@ -1468,6 +1503,12 @@ impl App {
         let Some(audio) = self.audio.as_ref() else {
             return "no_audio";
         };
+        // A preview stop the audio queue refused is still to be resent: a
+        // tick now would replace the preview without its stop (review
+        // 2026-12-02).
+        if self.stop_retry.is_some() {
+            return "queue_full";
+        }
         self.play_id += 1;
         if audio.try_tick(self.play_id, volume) {
             "queued"
@@ -1493,13 +1534,19 @@ impl App {
     /// the wire events and lead (an immutable copy, D9 of 6.1) under a new
     /// id; one `play requested` or `play refused` line.
     fn play(&mut self, from: PlayFrom, trigger: PlayTrigger) {
+        self.play_at(from, trigger, None);
+    }
+
+    /// [`App::play`]; Play from cursor starts at `cursor_from` when given
+    /// (the countdown's shown start, Story 6.4), else at the cursor now.
+    fn play_at(&mut self, from: PlayFrom, trigger: PlayTrigger, cursor_from: Option<u64>) {
         let gate = self.gate();
         if let Some(r) = self.play_refusal(&gate) {
             self.log.log("play", play::refused_line(r, from, trigger));
             return;
         }
         let from_us = match from {
-            PlayFrom::Cursor => self.play_cursor_start_us(),
+            PlayFrom::Cursor => cursor_from.unwrap_or_else(|| self.play_cursor_start_us()),
             PlayFrom::Start => 0,
         };
         let Some(song) = self.song.as_ref() else {
@@ -2776,6 +2823,10 @@ impl eframe::App for App {
                 }
                 // Every pass: a discarded first pass loses its request.
                 if let Some(d) = self.last_pad_wake {
+                    ui.ctx().request_repaint_after(d);
+                }
+                // The countdown's next numeral, likewise (Story 6.4 D9).
+                if let Some(d) = self.countdown_wake.filter(|_| self.countdown.is_some()) {
                     ui.ctx().request_repaint_after(d);
                 }
                 // The playhead moves while the preview starts or plays.

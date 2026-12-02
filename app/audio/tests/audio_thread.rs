@@ -481,6 +481,21 @@ fn c50_tick_plays_the_wood_block() {
             at_us: WOOD_BLOCK_US
         }
     );
+    // A full queue refuses the tick: the thread is held inside the stop of
+    // a playing preview, so nothing after the stop is taken (FIFO).
+    assert!(h.try_play(5, tones(), 0, 0.8));
+    assert_eq!(next(&h), Event::Started { id: 5, from_us: 0 });
+    fake.hold_stops();
+    assert!(h.try_stop());
+    let mut refused = false;
+    for i in 0..=QUEUE {
+        if !h.try_tick(10 + u64::try_from(i).unwrap(), 0.8) {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "a full queue refuses the tick");
+    fake.release_stops();
     assert!(h.shut_down(Duration::from_secs(5)));
     assert!(!h.try_tick(4, 0.8));
 }
