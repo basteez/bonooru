@@ -4,7 +4,7 @@ baseline_commit: 65cb2cc
 
 # Story 6.3: Readiness confirm
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -245,7 +245,7 @@ Not changed: R6 (the Listen preview keeps playing behind the dialog and stops wh
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
-- AC 1–8, 10 implemented and tested (C.48, G.47, G.48, G.41 row, G.3 tokens; G.44/G.46 rigs skip the confirm); AC 9 (H.46) is manual, row added with an empty result.
+- AC 1–8, 10 implemented and tested (C.48, G.47, G.48, G.41 row, G.3 tokens; G.44/G.46 rigs skip the confirm); AC 9 (H.46) is manual: PASS on the Switch with OoT, macOS, 2026-12-02, all 16 steps (owner; result in `docs/test-plan.md`).
 - No new crate; `Cargo.lock` unchanged. fmt, clippy (`-D warnings`) and the whole workspace test suite green on macOS.
 
 ### File List
@@ -260,3 +260,4 @@ Not changed: R6 (the Listen preview keeps playing behind the dialog and stops wh
 
 - 2026-11-30: Story 6.3 created (ready-for-dev).
 - 2026-12-01: implemented (dev), red proofs 38/38; two reviews, fixes and proofs V1–V5; AC 3 and D3 amended; status review.
+- 2026-12-02: H.46 PASS (owner, all 16 steps); status done.
