@@ -265,6 +265,10 @@ Not changed: the tautological token asserts (kept as documentation of the mappin
 | B2b | `countdown_s = 0` never skipped | g51_zero_confirm_and_cursor | RED (assertion), as expected |
 | B2c | a tick line on the skipped path | g51_zero_confirm_and_cursor | RED (assertion), as expected |
 
+### CI fix (2026-12-02, macOS push run at `d76e84b`)
+
+`g51_countdown_then_play` failed with "no fresh STATUS": `advance_ui` waited in real time for a STATUS at most 80 ms old while the fake clock stood still, so a STATUS due a little later on the fake clock never came (E4-A4). The helper now moves the worker clock on 1 ms per try until a STATUS at most 100 ms old is held (100 + the 20 ms UI step stays under the LEDs' 150 ms), and dumps the snapshot and the last log lines if it still times out. Only the helper's wait changed, no assertion: the G.51 red proofs stand (declared, E5-A3; no mutation of the helper can make a correct app fail except by the bounded wait itself).
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created

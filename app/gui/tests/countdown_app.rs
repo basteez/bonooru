@@ -214,9 +214,12 @@ impl Rig {
     }
 
     /// Moves both clocks forward by `us` in [`UI_STEP_US`] steps: the
-    /// worker's first, then, once the app holds a STATUS at most 80 ms old
-    /// on the worker clock, the UI's, then one frame. The LEDs never see a
-    /// stale link from the test's own clock steps.
+    /// worker's first, then, once the app holds a STATUS at most 100 ms old
+    /// on the worker clock, the UI's, then one frame. The LEDs (150 ms
+    /// staleness) never see a stale link from the test's own clock steps.
+    /// While no such STATUS has come, the worker clock moves on 1 ms per
+    /// try (the next STATUS is due on the fake clock: waiting in real time
+    /// alone could wait for ever, macOS CI 2026-12-02).
     fn advance_ui(&mut self, us: u64) {
         use ocb_services::worker::Clock as _;
         let mut left = us;
@@ -224,16 +227,17 @@ impl Rig {
             let d = left.min(UI_STEP_US);
             self.clock.advance(d);
             self.catch_up();
-            let target = self.clock.now_us();
             let start = Instant::now();
+            let mut tries = 0u32;
             loop {
                 self.h.step();
+                let now = self.clock.now_us();
                 let fresh = self
                     .h
                     .state()
                     .link_snapshot()
                     .and_then(|s| s.status)
-                    .is_some_and(|(_, rx)| rx + 80_000 >= target);
+                    .is_some_and(|(_, rx)| rx + 100_000 >= now);
                 if fresh {
                     break;
                 }
@@ -248,9 +252,14 @@ impl Rig {
                     let lines = self.all_now();
                     let tail = &lines[lines.len().saturating_sub(40)..];
                     panic!(
-                        "no fresh STATUS: target {target}, snapshot {snap:?}\n{}",
+                        "no fresh STATUS: now {now}, snapshot {snap:?}\n{}",
                         tail.join("\n")
                     );
+                }
+                tries += 1;
+                if tries > 5 {
+                    self.clock.advance(1_000);
+                    self.catch_up();
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
