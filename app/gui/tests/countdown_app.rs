@@ -237,7 +237,21 @@ impl Rig {
                 if fresh {
                     break;
                 }
-                assert!(start.elapsed() < LIMIT, "no fresh STATUS");
+                if start.elapsed() >= LIMIT {
+                    let snap = self.h.state().link_snapshot().map(|s| {
+                        (
+                            s.now_us,
+                            s.phase,
+                            s.status.map(|(v, rx)| (v.link_ok, v.console_ready, rx)),
+                        )
+                    });
+                    let lines = self.all_now();
+                    let tail = &lines[lines.len().saturating_sub(40)..];
+                    panic!(
+                        "no fresh STATUS: target {target}, snapshot {snap:?}\n{}",
+                        tail.join("\n")
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             self.ui.advance_us(d);
