@@ -1409,8 +1409,9 @@ impl App {
         // The countdown starts the Play sequence: the preview stops now,
         // not under the ticks (AC 3).
         self.preview_stop(StopReason::Play);
-        // A preview stop on its way must not move the cursor the countdown
-        // shows and plays from (review 2026-12-02).
+        // A user stop of the preview (Listen, Space, ■) already on its way
+        // must not move the cursor the countdown shows and plays from
+        // (review 2026-12-02; the `Play` stop just asked keeps it anyway).
         if from == PlayFrom::Cursor {
             self.cursor_taken();
         }
@@ -1561,10 +1562,7 @@ impl App {
         // The recompile rounds onsets to frames from the new time 0, so a
         // gap can lose a frame; a note it would drop is never sent silently
         // (review 2026-11-30): refused like the song's own too-short notes.
-        if sliced
-            .as_ref()
-            .is_some_and(|c| !c.report.too_short.is_empty())
-        {
+        if self.slice_too_short(from_us) {
             self.log
                 .log("play", play::refused_line(Refused::TooShort, from, trigger));
             return;

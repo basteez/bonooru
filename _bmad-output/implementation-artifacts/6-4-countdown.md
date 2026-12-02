@@ -51,7 +51,7 @@ Source:
 ### Decisions
 
 - **D1 Where the countdown sits.** New `App::begin_play(from, trigger)` called where 6.3 calls `App::play` (the `confirm skipped` branch of `request_play` and the Play answer of `confirm_answer`): re-check `play_refusal` (refused → `play refused` line, return); **review 2026-12-02:** also refuse `too_short` when the slice from the cursor would drop a note (`slice_too_short`, the check `App::play` already makes, now before the countdown); `countdown_s == 0` → `countdown skipped …` + `App::play`; else stop the preview (`StopReason::Play`), `countdown_seq += 1`, `self.countdown = Some(Countdown { seq, from, trigger, seconds, from_us, started: clock.now(), ticked: None })`, `countdown start …` line, request a repaint. `from_us` = `play_cursor_start_us()` for Cursor, 0 for Start. **Review 2026-12-02:** the first numeral ticks at once in `begin_play` (`ticked = Some(seconds)`); for Play from cursor `cursor_taken()` keeps a preview stop on its way from moving the cursor; the fire plays from the countdown's `from_us` (`App::play_at(from, trigger, Some(from_us))`), so the time shown is the time played.
-- **D2 Advance (`countdown_drain`, in `logic` first pass, after `play_drain`).** With a pending countdown: (a) cancel when `any_dialog_open() || self.dialog.is_open()` → `reason=dialog`; (b) cancel when `play_refusal` against `gate_with(false)` (the live link gate without the countdown's `playing` block; playback is idle by invariant while counting) and `active = false` is `Some(r)` → `reason=<r>`, `detail=<gate.play block name>` for `Blocked`, else `-`; (c) `k = (now − started).as_secs()`; `k ≥ seconds` → take the countdown, `countdown done seq=<n>`, `App::play(from, trigger)`; (d) else the numeral `n = seconds − k`; if `ticked != Some(n)` → `ticked = Some(n)`, send one tick, `tick` line; (e) `ctx.request_repaint_after(next whole second − elapsed)` (min 1 ms) so the next numeral and the fire land on time; **review 2026-12-02:** the delay is kept in `countdown_wake` and asked again on every `ui` pass (a discarded first pass loses its request, as `last_pad_wake`).
+- **D2 Advance (`countdown_drain`, in `logic` first pass, after `play_drain`).** With a pending countdown: (a) cancel when `any_dialog_open() || self.dialog.is_open()` → `reason=dialog`; (b) cancel when `play_refusal` against `gate_with(false)` (the live link gate without the countdown's `playing` block; playback is idle by invariant while counting) and `active = false` is `Some(r)` → `reason=<r>`, `detail=<gate.play block name>` for `Blocked`, else `-`; (c) `k = (now − started).as_secs()`; `k ≥ seconds` → take the countdown, `countdown done seq=<n>`, `App::play_at(from, trigger, Some(from_us))` (review 2026-12-02; first `App::play(from, trigger)`); (d) else the numeral `n = seconds − k`; if `ticked != Some(n)` → `ticked = Some(n)`, send one tick, `tick` line; (e) `ctx.request_repaint_after(next whole second − elapsed)` (min 1 ms) so the next numeral and the fire land on time; **review 2026-12-02:** the delay is kept in `countdown_wake` and asked again on every `ui` pass (a discarded first pass loses its request, as `last_pad_wake`).
 - **D3 Busy.** `App::busy() = playback.active() || countdown.is_some()`. `gate()` = `gate_with(self.busy())` (adds `Block::Playing` to gamepad and play as today); `play_refusal` uses `active: self.busy()`; `preview_allowed()` uses `!self.busy()`. `App::play` is called only after the countdown was taken (else its own re-check would see `Playing` and refuse).
 - **D4 Cancel by STOP.** In `request_stop` (before the existing play handling): a pending countdown is taken and logged `cancelled seq=<n> reason=stop detail=<StopSource>`; the STOP command is sent as always. Add a `fn countdown_cancel(&mut self, reason: &str, detail: &str)` shared by D2/D4.
 - **D5 Tick sound (`ocb-core` + `ocb-audio`).** `ocb_core::preview`: `pub const WOOD_BLOCK_US: u64 = 150_000`, `pub const WOOD_BLOCK_HZ: f64` (~1000), `Synth::wood_block(rate)`: a `Timbre::{Ocarina, WoodBlock}` field on `Synth` (`new` keeps `Ocarina`, its samples bit-identical); the wood-block sample is a function of time only: two exponentially decaying partials (≈1 kHz τ≈25 ms, ≈2.6 kHz τ≈10 ms, the second ≈0.35 of the first), a ≈1 ms raised-cosine attack and a ≈3 ms deterministic noise click (`noise`), scaled to a peak well under 1.0; `finished` after `WOOD_BLOCK_US`. Original, no sample data (DESIGN:606). Keep the C.4 purity gate green (no `std::f64::consts`; methods like `exp`, `sin` are used already). `ocb-audio`: `Command::Tick { id, volume }`, `AudioHandle::try_tick(id, volume) -> bool`; the thread's `play` is split so `Tick` plays `Synth::wood_block(rate)` from 0 with the same `Started`/`Ended`/`Failed`/watchdog handling as a preview play. The app: `self.play_id += 1` (the preview id counter, so tick ids never equal a preview id; `audio_drain` already ignores events of other ids, a `Failed` for a tick only logs `preview device error` and sets the header line, as for any audio failure).
@@ -168,7 +168,7 @@ Claude Opus 5.5 (claude-opus-5-5), story coordinator, 2026-12-02.
 
 - Pure model in `app/gui/src/countdown.rs` (`Countdown`, `Phase`, the lines and the sub-line copy; no egui, checked by G.51), the overlay in `app/gui/src/ui/countdown.rs`.
 - `App::play_refusal_with(gate, active)` and `App::gate_with(busy)` let the countdown's drop check see the live link gate without its own `playing` block (D2, D3).
-- The countdown starts in the frame of the answer (ui); its first tick is in the next frame's `logic` (`countdown_drain`), which also requests the repaint at the next whole second.
+- The countdown starts in the frame of the answer (ui) with its first tick (review 1; first implemented a frame later in `logic`); the next ticks and the repaint at the next whole second are in `countdown_drain` (`logic`).
 - G.51's UI clock moves in 20 ms steps, each after the app holds a STATUS at most 80 ms old (the LEDs judge STATUS age partly on the UI clock: a bare 1 s jump would read as a stale link and cancel the countdown).
 - G.51's unplug case accepts `no_bridge`, `bridge_not_ready` or `controller_link` (whichever LED changes first when the port leaves the listing).
 - Red proofs with `tools/red-proof.sh`, specs `spec64a`–`spec64d` run in chunks: 50 of 50 as expected (after three test fixes below), `.rs` checksums matched every run. P5 first stayed GREEN (`noise(n)`: the click lasts 3 ms, inside the first chunk of both renders, so it cannot differ); a mutation of the time base (`t` from the chunk index) goes red. V1 first failed at an `unwrap` (not counted); the test now counts the veil rects. V8 first stayed GREEN (one Tab focused the widget under the veil first); the test now tabs three times. B4, B5 and R1 go red at the 90 s bounded wait of `pump` (an assertion on the elapsed time: the line or state never comes).
@@ -252,9 +252,23 @@ Not changed: the tautological token asserts (kept as documentation of the mappin
 | R2c | G.48 rig `countdown_s = 3` | g48_dont_ask_again_and_reset | RED (assertion, bounded wait), as expected |
 | R1b | G.44/G.46 rig `countdown_s = 3` | g46_play_from_cursor_streams_from_the_cursor | RED (assertion, bounded wait), as expected |
 
+### Review 2 (2026-12-02, fresh subagent on the fix commit; no blocker)
+
+- The changed "no tick" assertion of `g51_zero_confirm_and_cursor` gets its own proof (B2c; B2b reran "never skipped", red one assertion earlier).
+- C.50 and G.51 rows in `docs/test-plan.md` describe the queue-full case, the chevron case, the first tick at the start and the fire from the shown start.
+- `App::play_at` uses `slice_too_short` (one too-short guard for both places).
+- Stale spec text fixed (Debug Log first-tick line, D2 (c)); the `cursor_taken()` comment says when it matters.
+- Accepted: a first numeral that finds a preview stop still to be resent stays silent (`tick … sound=queue_full`, logged).
+
+| Proof | Mutation | Test(s) | Result |
+|---|---|---|---|
+| B2b | `countdown_s = 0` never skipped | g51_zero_confirm_and_cursor | RED (assertion), as expected |
+| B2c | a tick line on the skipped path | g51_zero_confirm_and_cursor | RED (assertion), as expected |
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
+- Two reviews (no blocker), fixes and proofs recorded above (66 proofs in all).
 - AC 1–8, 11 implemented and tested (C.49, C.50, G.49, G.50, G.51, G.3 tokens; G.44/G.46/G.48 rigs on `countdown_s = 0`); AC 10 (H.47) is manual, row added with an empty result cell.
 - No new crate; `Cargo.lock` unchanged. fmt, clippy (`-D warnings`) and the whole workspace test suite green on macOS.
 
@@ -272,3 +286,4 @@ Not changed: the tautological token asserts (kept as documentation of the mappin
 - 2026-12-02: Story 6.4 created (ready-for-dev).
 - 2026-12-02: implemented (dev), red proofs 50/50 with three test fixes; status review.
 - 2026-12-02: review 1 fixes (chevron, too-short slice before the countdown, shown start played, repaint every pass, test waits, C.50 queue full) and 14 more proofs; AC 1, D1, D2, D8, D9 amended.
+- 2026-12-02: review 2 fixes (shared too-short guard, docs and spec text) and proofs B2b, B2c.
