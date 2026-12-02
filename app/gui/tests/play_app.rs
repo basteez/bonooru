@@ -16,7 +16,9 @@
 //!
 //! Story 6.3: these rigs test streaming, not the readiness confirm, so each
 //! runs on a temp `settings.toml` with `skip_ready_confirm = true` (the
-//! confirm is skipped with a `confirm skipped` line; G.48 tests it).
+//! confirm is skipped with a `confirm skipped` line; G.48 tests it). Story
+//! 6.4: and `countdown_s = 0` (a `countdown skipped` line; G.51 tests the
+//! countdown).
 
 #![allow(
     clippy::unwrap_used,
@@ -86,7 +88,8 @@ struct Rig {
     log: LogHandle,
     fake_audio: FakeControl,
     _logger: Logger,
-    /// The temp settings dir (`skip_ready_confirm = true`), removed on drop.
+    /// The temp settings dir (`countdown_s = 0`, `skip_ready_confirm =
+    /// true`), removed on drop.
     _settings: SettingsDir,
     /// Held for the whole test: the tests of this file run one at a time.
     _serial: std::sync::MutexGuard<'static, ()>,
@@ -100,7 +103,8 @@ struct Rig {
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A temp dir holding a `settings.toml` that skips the readiness confirm
-/// (Story 6.3), removed on drop. One per rig (the rigs run one at a time).
+/// (Story 6.3) and the countdown (`countdown_s = 0`, Story 6.4), removed on
+/// drop. One per rig (the rigs run one at a time).
 struct SettingsDir(std::path::PathBuf);
 
 impl SettingsDir {
@@ -108,7 +112,11 @@ impl SettingsDir {
         let d = std::env::temp_dir().join(format!("ocb-play-app-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("settings.toml"), "skip_ready_confirm = true\n").unwrap();
+        std::fs::write(
+            d.join("settings.toml"),
+            "countdown_s = 0\nskip_ready_confirm = true\n",
+        )
+        .unwrap();
         Self(d)
     }
 

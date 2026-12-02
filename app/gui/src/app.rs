@@ -19,6 +19,7 @@ use ocb_services::worker::{
 };
 use raw_window_handle::HasWindowHandle as _;
 
+use crate::countdown::{self, Countdown, Phase as CountdownPhase};
 use crate::gamepad::{self, KeysOff, KeysOn, Pad, PadKey, Release, Target};
 use crate::gating::{self, FirmwareWatch, Gate, GateTracker};
 use crate::leds::{self, LedTracker, Leds};
@@ -391,6 +392,10 @@ pub struct App {
     confirm: Option<PendingConfirm>,
     /// The last confirm sequence number.
     confirm_seq: u64,
+    /// The countdown on its way, if any (Story 6.4).
+    countdown: Option<Countdown>,
+    /// The last countdown sequence number.
+    countdown_seq: u64,
 }
 
 impl App {
@@ -540,6 +545,8 @@ impl App {
             play_stop_retry: None,
             confirm: None,
             confirm_seq: 0,
+            countdown: None,
+            countdown_seq: 0,
         }
     }
 
@@ -1203,11 +1210,30 @@ impl App {
         }
     }
 
-    /// Whether a preview can start now: a song is loaded and nothing plays
-    /// on the Switch (Story 6.1 D12; Story 6.4 adds the countdown).
+    /// Whether a preview can start now: a song is loaded, nothing plays
+    /// on the Switch and no countdown runs (Story 6.1 D12, 6.4 D3).
     #[must_use]
     pub fn preview_allowed(&self) -> bool {
-        self.song.is_some() && !self.playback.active()
+        self.song.is_some() && !self.busy()
+    }
+
+    /// A countdown runs or a play is not idle (Story 6.4 D3): STOP is live,
+    /// the gamepad and the song panel are locked, Play and the preview are
+    /// off.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.playback.active() || self.countdown.is_some()
+    }
+
+    /// The countdown on its way as (seq, numeral now), if any (Story 6.4;
+    /// test hook, read only).
+    #[must_use]
+    pub fn countdown(&self) -> Option<(u64, u8)> {
+        let c = self.countdown?;
+        match c.phase(self.clock.now()) {
+            CountdownPhase::Count { numeral, .. } => Some((c.seq, numeral)),
+            CountdownPhase::Done => Some((c.seq, 0)),
+        }
     }
 
     // ------------------------------------------------------------ play
@@ -1231,6 +1257,13 @@ impl App {
     /// Why Play cannot start now with `gate` (first match), `None` when it
     /// can (D8; the order of AC 2).
     fn play_refusal(&self, gate: &Gate) -> Option<Refused> {
+        self.play_refusal_with(gate, self.busy())
+    }
+
+    /// [`App::play_refusal`] with `active` standing for "a play or a
+    /// countdown is on its way" (the countdown's own drop check passes
+    /// false, Story 6.4 D2).
+    fn play_refusal_with(&self, gate: &Gate, active: bool) -> Option<Refused> {
         play::first_refusal(play::Facts {
             gate: gate.play,
             song: self.song.is_some(),
@@ -1239,7 +1272,7 @@ impl App {
             current: self.song_current() && !self.bpm_draft_pending(),
             too_short: self.song.as_ref().map_or(0, Song::too_short_count),
             score_errors: self.song.as_ref().map_or(0, |s| s.score_errors),
-            active: self.playback.active(),
+            active,
             pad: self.pad.is_active(),
             // A STOP still to be resent would stop the new play (review
             // 2026-11-30: `WorkerCommand::Stop` carries no id).
@@ -1287,7 +1320,7 @@ impl App {
         if self.settings_file.values.skip_ready_confirm {
             self.log
                 .log("confirm", confirm::skipped_line(from, trigger));
-            self.play(from, trigger);
+            self.begin_play(from, trigger);
             return;
         }
         self.confirm_seq += 1;
@@ -1337,7 +1370,121 @@ impl App {
             self.settings_file = self.settings_file.with_skip_ready_confirm(true);
             self.save_settings();
         }
-        self.play(p.from, p.trigger);
+        self.begin_play(p.from, p.trigger);
+    }
+
+    /// A confirmed Play (Story 6.4 D1): re-checks the guards (refused with
+    /// its line); with `countdown_s = 0` plays at once (`countdown
+    /// skipped`); else stops a preview and starts the countdown (`countdown
+    /// start`). Nothing is sent to the worker until it runs out
+    /// ([`App::countdown_drain`]).
+    fn begin_play(&mut self, from: PlayFrom, trigger: PlayTrigger) {
+        let gate = self.gate();
+        if let Some(r) = self.play_refusal(&gate) {
+            self.log.log("play", play::refused_line(r, from, trigger));
+            return;
+        }
+        let seconds = self.settings_file.values.countdown_s;
+        if seconds == 0 {
+            self.log
+                .log("countdown", countdown::skipped_line(from, trigger));
+            self.play(from, trigger);
+            return;
+        }
+        // The countdown starts the Play sequence: the preview stops now,
+        // not under the ticks (AC 3).
+        self.preview_stop(StopReason::Play);
+        self.countdown_seq += 1;
+        let c = Countdown {
+            seq: self.countdown_seq,
+            from,
+            trigger,
+            seconds,
+            from_us: match from {
+                PlayFrom::Cursor => self.play_cursor_start_us(),
+                PlayFrom::Start => 0,
+            },
+            started: self.clock.now(),
+            ticked: None,
+        };
+        self.countdown = Some(c);
+        self.log.log("countdown", countdown::start_line(&c));
+        // The first numeral and its tick in this very frame's `logic` is
+        // past; the next pass draws "n" and ticks (D2).
+        self.ctx.request_repaint();
+    }
+
+    /// The countdown's advance (Story 6.4 D2; first pass of `logic`, so a
+    /// hidden window still ticks, cancels and starts on time, E4-A5): a
+    /// dialog or a Play guard that turned blocking cancels it (the cause
+    /// logged); a new numeral ticks; at the end the countdown is taken and
+    /// the Play goes through [`App::play`]. Only the pending countdown (by
+    /// seq) is ever advanced (E5-A4).
+    fn countdown_drain(&mut self, ctx: &Context) {
+        let Some(c) = self.countdown else {
+            return;
+        };
+        if self.any_dialog_open() || self.dialog.is_open() {
+            self.countdown_cancel("dialog", "-");
+            return;
+        }
+        // The live gate without the countdown's own `playing` block (the
+        // playback is idle while a countdown runs).
+        let gate = self.gate_with(self.playback.active());
+        if let Some(r) = self.play_refusal_with(&gate, self.playback.active()) {
+            let detail = match (r, gate.play) {
+                (Refused::Blocked, Some(b)) => b.as_str(),
+                _ => "-",
+            };
+            self.countdown_cancel(r.as_str(), detail);
+            return;
+        }
+        match c.phase(self.clock.now()) {
+            CountdownPhase::Done => {
+                self.countdown = None;
+                self.log.log("countdown", countdown::done_line(c.seq));
+                self.play(c.from, c.trigger);
+            }
+            CountdownPhase::Count { numeral, next_in } => {
+                if c.ticked != Some(numeral) {
+                    let sound = self.countdown_tick();
+                    self.countdown = Some(Countdown {
+                        ticked: Some(numeral),
+                        ..c
+                    });
+                    self.log
+                        .log("countdown", countdown::tick_line(c.seq, numeral, sound));
+                }
+                ctx.request_repaint_after(next_in);
+            }
+        }
+    }
+
+    /// One wood-block tick through the audio thread at the preview volume
+    /// (Story 6.4 D5), under a new id of the preview's counter (its events
+    /// never match the preview's id). Never blocks; what became of it.
+    fn countdown_tick(&mut self) -> &'static str {
+        let volume = self.preview_volume();
+        let Some(audio) = self.audio.as_ref() else {
+            return "no_audio";
+        };
+        self.play_id += 1;
+        if audio.try_tick(self.play_id, volume) {
+            "queued"
+        } else {
+            "queue_full"
+        }
+    }
+
+    /// Ends the pending countdown with its `cancelled` line; nothing was
+    /// sent to the worker (Story 6.4 AC 5, 6).
+    fn countdown_cancel(&mut self, reason: &str, detail: &str) {
+        if let Some(c) = self.countdown.take() {
+            self.log.log(
+                "countdown",
+                countdown::cancelled_line(c.seq, reason, detail),
+            );
+        }
     }
 
     /// Play from cursor or from start (Story 6.1 AC 1–3, 6.2 D1): re-checks
@@ -1763,9 +1910,16 @@ impl App {
     /// the three LEDs and a required firmware update.
     #[must_use]
     pub fn gate(&self) -> Gate {
+        self.gate_with(self.busy())
+    }
+
+    /// The gate with `busy` standing for "a play or a countdown is on its
+    /// way" (Story 6.4 D3).
+    fn gate_with(&self, busy: bool) -> Gate {
         let mut g = gating::evaluate(self.link_snapshot().map(AsRef::as_ref), &self.leds());
-        // Story 6.1 D10: a play blocks both, after every link reason.
-        if self.playback.active() {
+        // Story 6.1 D10: a play blocks both, after every link reason (Story
+        // 6.4: a countdown too).
+        if busy {
             g.gamepad.get_or_insert(gating::Block::Playing);
             g.play.get_or_insert(gating::Block::Playing);
         }
@@ -1863,7 +2017,9 @@ impl App {
     /// became of it (also returned). Harmless without a worker. Epic 6's countdown and Play
     /// reuse it.
     pub fn request_stop(&mut self, source: StopSource) -> CommandResult {
-        // "Esc stops at any time": the preview too (Story 5.11 D5).
+        // "Esc stops at any time": the preview too (Story 5.11 D5), and a
+        // countdown never reaches its START (Story 6.4 AC 5).
+        self.countdown_cancel("stop", source.as_str());
         self.preview_stop(StopReason::Stop);
         let result = self.send_stop();
         self.log.log(
@@ -2330,6 +2486,8 @@ impl eframe::App for App {
             self.profile_drain();
             // The play follows the snapshot just drained (Story 6.1, E4-A5).
             self.play_drain();
+            // The countdown ticks, cancels or starts the Play (Story 6.4).
+            self.countdown_drain(ctx);
         }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
@@ -2419,6 +2577,20 @@ impl eframe::App for App {
                     None
                 };
                 let (play_cursor, play_start) = self.play_buttons(&gate, &leds);
+                // Story 6.4: STOP live and the locks while a countdown runs
+                // or a play is not idle; the overlay while counting.
+                let busy = self.busy();
+                let countdown_view = self
+                    .countdown
+                    .and_then(|c| match c.phase(self.clock.now()) {
+                        CountdownPhase::Count { numeral, .. } => {
+                            Some(crate::ui::countdown::CountdownView {
+                                numeral,
+                                from_us: c.from_us,
+                            })
+                        }
+                        CountdownPhase::Done => None,
+                    });
                 let song_view = SongView {
                     song: self.song.as_ref(),
                     banner: self.banner.as_deref(),
@@ -2448,6 +2620,9 @@ impl eframe::App for App {
                     },
                     rail_collapsed: self.rail_collapsed,
                     focus,
+                    locked: busy,
+                    stop_live: busy,
+                    countdown: countdown_view,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
@@ -2455,13 +2630,19 @@ impl eframe::App for App {
                         self.open_path(path);
                     }
                     let shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
-                    if out.song_panel.open || out.note_view.open || shortcut_open {
+                    // Story 6.4 D8: while busy the song panel's edits, track
+                    // and Open… and the note view's actions are ignored
+                    // (the panel is drawn disabled, the veil covers the
+                    // note view); scrolling and the collapse still work.
+                    let panel_open = out.song_panel.open && !busy;
+                    let note_open = out.note_view.open && !busy;
+                    if panel_open || note_open || shortcut_open {
                         self.open_dialog(frame);
                     }
-                    if let Some(i) = out.note_view.example {
+                    if let Some(i) = out.note_view.example.filter(|_| !busy) {
                         let _ = self.submit(Job::Example(i));
                     }
-                    if let Some(row) = out.song_panel.track {
+                    if let Some(row) = out.song_panel.track.filter(|_| !busy) {
                         self.choose_track(row);
                     }
                     // The song rail (Story 5.12 AC 2, 4): collapse with the
@@ -2488,7 +2669,7 @@ impl eframe::App for App {
                         ui.ctx().request_repaint();
                     }
                     self.bpm_draft = out.song_panel.bpm_draft;
-                    if let Some(edit) = out.song_panel.edit {
+                    if let Some(edit) = out.song_panel.edit.filter(|_| !busy) {
                         self.apply_edit(edit);
                     }
                     if out.note_view.dismiss {
@@ -2496,7 +2677,7 @@ impl eframe::App for App {
                     }
                     if let Some(roll) = out.note_view.roll {
                         self.roll_view = roll.view;
-                        if let Some(t) = roll.cursor {
+                        if let Some(t) = roll.cursor.filter(|_| !busy) {
                             // A ruler click while previewing restarts there
                             // (the stop first, so the end line is written).
                             let restart = self.preview.active();
@@ -2516,13 +2697,13 @@ impl eframe::App for App {
                     if out.listen_clicked {
                         self.preview_toggle(Trigger::Listen, StopReason::Listen);
                     }
-                    if out.note_view.play && !self.preview.active() {
+                    if out.note_view.play && !busy && !self.preview.active() {
                         self.preview_start(Trigger::Header);
                     }
-                    if out.note_view.stop {
+                    if out.note_view.stop && !busy {
                         self.preview_stop(StopReason::Header);
                     }
-                    if out.note_view.retry {
+                    if out.note_view.retry && !busy {
                         self.preview_start(Trigger::Retry);
                     }
                     // The gear (Story 5.13 AC 1).

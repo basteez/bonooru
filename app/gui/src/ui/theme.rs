@@ -1026,6 +1026,43 @@ pub mod components {
         pub const DISABLED_OPACITY: f32 = 0.45;
     }
 
+    /// `components.button-stop-live` (Story 6.4, DESIGN.md:442–446): STOP
+    /// during a countdown or a play: ember fill, on-ember foreground, no
+    /// border, no fade, the ember glow (blur `glow::STOP_LIVE`).
+    pub mod button_stop_live {
+        pub const FILL: egui::Color32 = super::super::EMBER;
+        pub const FG: egui::Color32 = super::super::ON_EMBER;
+        pub const GLOW_COLOR: egui::Color32 = super::super::EMBER;
+        pub const RADIUS: f32 = super::super::rounded::XL;
+    }
+
+    /// The countdown overlay (Story 6.4, DESIGN.md:472–479, :740; mock
+    /// direction 3 `.cd-veil`, `.cd-num`, `.cd-sub`).
+    pub mod countdown {
+        use super::super::{Family, TypeStyle};
+        /// `countdown-veil`: `veil` (80 %) over the note-view card.
+        pub const VEIL: egui::Color32 = super::super::VEIL;
+        /// The card's corner radius (the veil follows it).
+        pub const RADIUS: f32 = super::super::rounded::XL;
+        /// `countdown-numeral`: cream (`text`).
+        pub const NUMERAL: egui::Color32 = super::super::TEXT;
+        /// Its outline: `frame`, 2 pt, drawn as 8 offset copies.
+        pub const OUTLINE: egui::Color32 = super::super::FRAME;
+        pub const OUTLINE_WIDTH: f32 = 2.0;
+        pub const OUTLINE_COPIES: usize = 8;
+        /// The soft amber halo behind the numeral (`amber-glow`), a CSS
+        /// blur of 24 px as the mock's `.cd-num` text-shadow.
+        pub const HALO: egui::Color32 = super::super::AMBER_GLOW;
+        pub const HALO_BLUR: u8 = 24;
+        /// The halo rect: the numeral's ink bounds grown by this.
+        pub const HALO_PAD: f32 = 10.0;
+        /// The sub-line, 4 pt under the numeral (`.cd-sub{margin-top:4px}`):
+        /// 14 pt semibold cream.
+        pub const SUB_GAP: f32 = 4.0;
+        pub const SUB_STYLE: TypeStyle = TypeStyle::new(Family::Body, 14.0, 600.0);
+        pub const SUB: egui::Color32 = super::super::TEXT;
+    }
+
     /// `components.button-play-primary` (Story 6.2, UX-DR39): Play from
     /// cursor, the primary big button (`.big.primary` in the mocks).
     pub mod button_play_primary {

@@ -162,6 +162,10 @@ pub enum Command {
         from_us: u64,
         volume: f32,
     },
+    /// Play one countdown tick (Story 6.4, [`Synth::wood_block`]) from its
+    /// onset; `id` comes back in its events like a preview play's. It
+    /// replaces anything playing.
+    Tick { id: u64, volume: f32 },
     /// Stop what plays.
     Stop,
     /// Change the volume (0.0–1.0) of what plays now; the next `Play`
@@ -227,6 +231,12 @@ impl AudioHandle {
             from_us,
             volume,
         })
+    }
+
+    /// Asks to play one countdown tick (Story 6.4); false when the queue is
+    /// full or the thread is gone.
+    pub fn try_tick(&self, id: u64, volume: f32) -> bool {
+        self.submit(Command::Tick { id, volume })
     }
 
     /// Asks to stop; false when the queue is full or the thread is gone.
@@ -436,7 +446,8 @@ impl AudioThread {
                     tones,
                     from_us,
                     volume,
-                }) => self.play(id, tones, from_us, volume),
+                }) => self.play(id, from_us, volume, |rate| Synth::new(tones, from_us, rate)),
+                Ok(Command::Tick { id, volume }) => self.play(id, 0, volume, Synth::wood_block),
                 Ok(Command::Stop) => self.stop(),
                 Ok(Command::SetVolume(v)) => self.set_volume(v),
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -507,7 +518,9 @@ impl AudioThread {
             .wrapping_add(1)
     }
 
-    fn play(&mut self, id: u64, tones: Vec<Tone>, from_us: u64, volume: f32) {
+    /// Plays the synth `make` builds for the output's rate (a preview or a
+    /// countdown tick) under `id`, from `from_us`.
+    fn play(&mut self, id: u64, from_us: u64, volume: f32, make: impl FnOnce(u32) -> Synth) {
         if self.playing.is_some() {
             self.stop_quietly();
         }
@@ -524,12 +537,7 @@ impl AudioThread {
         self.clock.from_us.store(from_us, Ordering::Relaxed);
         self.clock.rate.store(rate, Ordering::Relaxed);
         let volume = clamp_volume(volume);
-        out.play(
-            Synth::new(tones, from_us, rate),
-            volume,
-            Arc::clone(&self.clock),
-            generation,
-        );
+        out.play(make(rate), volume, Arc::clone(&self.clock), generation);
         self.playing = Some(Playing {
             id,
             frames: 0,

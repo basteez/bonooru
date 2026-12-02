@@ -61,6 +61,14 @@ pub struct SongView<'a> {
     /// icon stands for (`Chevron`: the collapse chevron); on the rail,
     /// `Chevron` is the expand chevron.
     pub focus: Option<RailItem>,
+    /// A countdown runs or a play is not idle (Story 6.4 D8): the song
+    /// panel is drawn disabled.
+    pub locked: bool,
+    /// STOP's live look (Story 6.4 D7).
+    pub stop_live: bool,
+    /// The countdown overlay over the note-view card, while one runs
+    /// (Story 6.4 D6).
+    pub countdown: Option<super::countdown::CountdownView>,
 }
 
 /// What the preview controls show (Story 5.11).
@@ -110,6 +118,11 @@ pub fn show_with(
                     },
                 );
             } else if id == RegionId::Song {
+                // Locked while busy (Story 6.4 D8): egui's disabled fade,
+                // no widget interacts or takes the focus.
+                if song.locked {
+                    ui.disable();
+                }
                 out.song_panel = song_panel::show(
                     ui,
                     rect,
@@ -138,6 +151,10 @@ pub fn show_with(
                         preview: song.preview,
                     },
                 );
+                // Over the note view only, after it (on top in hit-testing).
+                if let Some(cd) = song.countdown {
+                    super::countdown::show(ui, card, &cd);
+                }
             }
             if id == RegionId::Gamepad {
                 let mut view = *pad;
@@ -158,6 +175,7 @@ pub fn show_with(
                         play_start: song.play_start,
                         listen_enabled: song.preview.allowed,
                         listen_playing: song.preview.playing,
+                        stop_live: song.stop_live,
                     },
                 );
                 out.stop_clicked = bar.stop_clicked;

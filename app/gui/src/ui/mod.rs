@@ -3,6 +3,7 @@
 
 pub mod bottom_bar;
 pub mod confirm;
+pub mod countdown;
 pub mod firmware;
 pub mod fonts;
 pub mod gallery;

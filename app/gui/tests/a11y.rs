@@ -53,7 +53,7 @@ fn g10_buttons_are_named_buttons() {
 fn g10_stop_is_a_described_button() {
     let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(190.0, 60.0));
     let h = harness(move |ui| {
-        widgets::stop_button(ui, rect);
+        widgets::stop_button(ui, rect, false);
     });
     let node = h.get_by_role_and_label(Role::Button, ocb_app::stop::STOP_A11Y_NAME);
     assert!(!node.accesskit_node().is_disabled());
