@@ -4,7 +4,7 @@ baseline_commit: cc540fc
 
 # Story 6.4: Countdown
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -273,7 +273,7 @@ Not changed: the tautological token asserts (kept as documentation of the mappin
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
 - Two reviews (no blocker), fixes and proofs recorded above (66 proofs in all).
-- AC 1–8, 11 implemented and tested (C.49, C.50, G.49, G.50, G.51, G.3 tokens; G.44/G.46/G.48 rigs on `countdown_s = 0`); AC 10 (H.47) is manual, row added with an empty result cell.
+- AC 1–8, 11 implemented and tested (C.49, C.50, G.49, G.50, G.51, G.3 tokens; G.44/G.46/G.48 rigs on `countdown_s = 0`); AC 10 (H.47) is manual: PASS on the Switch with OoT, macOS, 2026-12-03, all 10 steps (owner; result in `docs/test-plan.md`).
 - No new crate; `Cargo.lock` unchanged. fmt, clippy (`-D warnings`) and the whole workspace test suite green on macOS.
 
 ### File List
@@ -291,3 +291,4 @@ Not changed: the tautological token asserts (kept as documentation of the mappin
 - 2026-12-02: implemented (dev), red proofs 50/50 with three test fixes; status review.
 - 2026-12-02: review 1 fixes (chevron, too-short slice before the countdown, shown start played, repaint every pass, test waits, C.50 queue full) and 14 more proofs; AC 1, D1, D2, D8, D9 amended.
 - 2026-12-02: review 2 fixes (shared too-short guard, docs and spec text) and proofs B2b, B2c.
+- 2026-12-03: H.47 PASS (owner, all 10 steps); status done.
