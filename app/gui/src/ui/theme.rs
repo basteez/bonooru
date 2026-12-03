@@ -374,6 +374,37 @@ pub mod components {
         pub const RADIUS: f32 = super::super::rounded::FULL;
     }
 
+    /// `components.chip-locked` (Story 6.5, mock `.cd-pad .locked`): the
+    /// chip while the gamepad is a live view. Same padding as the
+    /// keys-active chip, so both chips are one size.
+    pub mod chip_locked {
+        /// Fill.
+        pub const FILL: egui::Color32 = super::super::WELL;
+        /// Text colour.
+        pub const FOREGROUND: egui::Color32 = super::super::TEXT_MUTED;
+        /// Border colour.
+        pub const BORDER: egui::Color32 = super::super::RULE_STRONG;
+        /// Border width.
+        pub const BORDER_WIDTH: f32 = 1.0;
+        /// Left and right padding.
+        pub const PADDING_X: f32 = 8.0;
+        /// Top and bottom padding.
+        pub const PADDING_Y: f32 = 1.0;
+        /// Corner radius (`rounded.full`).
+        pub const RADIUS: f32 = super::super::rounded::FULL;
+    }
+
+    /// `components.gamepad-control-lit` (Story 6.5): a control the playing
+    /// song presses.
+    pub mod gamepad_control_lit {
+        /// Fill.
+        pub const FILL: egui::Color32 = super::super::AMBER;
+        /// Letters and symbols.
+        pub const FOREGROUND: egui::Color32 = super::super::INK;
+        /// The glow colour (blur: `glow::GAMEPAD_LIT`).
+        pub const GLOW: egui::Color32 = super::super::AMBER_GLOW;
+    }
+
     /// `components.bottom-bar` layout (Story 4.7, lifted from
     /// `mockups/key-empty-state.html`: `.bottom{gap:14px;padding:0 16px}`).
     pub mod bottom_bar {
@@ -1161,6 +1192,9 @@ pub mod glow {
     pub const ORB: u8 = 8;
     /// `components.modal-dialog.glow` (the primary action button).
     pub const MODAL_PRIMARY: u8 = 12;
+    /// `components.gamepad-control-lit.glow` (Story 6.5; the mock's
+    /// `stdDeviation=3`, σ = n / 2).
+    pub const GAMEPAD_LIT: u8 = 6;
 }
 
 /// Every glow constant by the `DESIGN.md` component that names it.
@@ -1174,6 +1208,7 @@ pub fn glow_tokens() -> &'static [(&'static str, u8)] {
         ("button-stop-live", STOP_LIVE),
         ("fairy-orb-icon", ORB),
         ("modal-dialog", MODAL_PRIMARY),
+        ("gamepad-control-lit", GAMEPAD_LIT),
     ]
 }
 

@@ -55,6 +55,9 @@ struct Piece {
     started: bool,
     /// `abs` of the START frame once it was sent.
     start_abs: Option<u64>,
+    /// A STATUS covered the START frame (its `last_seq` maps at or past
+    /// `start_abs`): later STATUS frames describe this piece (Story 6.5).
+    start_covered: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -192,6 +195,15 @@ impl Session {
     #[must_use]
     pub fn is_playing(&self) -> bool {
         self.piece.started
+    }
+
+    /// A STATUS covered this piece's START frame (Story 6.5, E5-A4): from
+    /// here on, a STATUS in mode PLAYING describes this piece, never an
+    /// earlier one. False with no piece, and again after STOP, an abandon
+    /// or a reopen.
+    #[must_use]
+    pub fn start_covered(&self) -> bool {
+        self.piece.start_covered
     }
 
     fn piece_active(&self) -> bool {
@@ -431,6 +443,12 @@ impl Session {
             return;
         }
         let mapped = self.send.status(s.free, s.last_seq, now_us);
+        if self.piece.started
+            && let (Some(start), Some(at)) = (self.piece.start_abs, mapped)
+            && at >= start
+        {
+            self.piece.start_covered = true;
+        }
 
         // The abort latch: a rise the session has not accounted for (no
         // EVENT reached it: lost, or a cause that sends none).

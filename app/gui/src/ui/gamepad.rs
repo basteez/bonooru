@@ -29,10 +29,16 @@ use egui::{
 };
 
 use super::paint::{self, ButtonState};
+use super::roll::{self, Piece};
 use super::symbols::{self, Symbol};
 use super::theme::{self, TypeStyle};
 use super::widgets;
-use crate::gamepad::{self, CAPTION, CHIP_DPAD, Control, LEGEND, MOUSE, Stick, TAB, Target};
+use crate::gamepad::{
+    self, CAPTION, CHIP_DPAD, Control, Effect, LEGEND, MOUSE, Stick, TAB, Target,
+};
+use crate::live;
+use ocb_core::protocol::State;
+use ocb_core::protocol::consts::STICK_CENTER;
 
 /// The letters on the controls ([`theme::GAMEPAD_LETTER`]).
 pub const CONTROL_LETTER: TypeStyle = theme::GAMEPAD_LETTER;
@@ -647,6 +653,15 @@ impl PadGeometry {
     }
 }
 
+/// The live view's data (Story 6.5): what the playing song holds now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveView {
+    /// The controller state at the play's interpolated time.
+    pub state: State,
+    /// The pitch being played, if a note's button is held.
+    pub pitch: Option<u8>,
+}
+
 /// What the panel shows this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PadView {
@@ -666,6 +681,9 @@ pub struct PadView {
     /// The panel to draw (`main_screen::show` sets it from the content
     /// rect, `Variant::for_content`).
     pub variant: Variant,
+    /// While a countdown runs or a play is not idle (Story 6.5): the
+    /// locked chip, the lit controls, the live caption and the "Now:" line.
+    pub live: Option<LiveView>,
 }
 
 impl Default for PadView {
@@ -678,6 +696,7 @@ impl Default for PadView {
             dragging: None,
             sticks: [(128, 128); 2],
             variant: Variant::Full,
+            live: None,
         }
     }
 }
@@ -747,7 +766,7 @@ pub fn show(ui: &mut Ui, region: Rect, view: &PadView) -> PadInput {
         GROUP_KEYS_OFF
     };
     panel.widget_info(|| WidgetInfo::labeled(Role::Group, true, name));
-    if focused {
+    if focused && view.live.is_none() {
         paint_focus_look(ui, region, ppp);
     }
     let builder = UiBuilder::new()
@@ -815,12 +834,23 @@ fn show_full(ui: &mut Ui, region: Rect, view: &PadView, focused: bool) -> PadInp
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let lay = layout(region, TextHeights::measure(&ctx));
-    let caption = paint::layout_line(&ctx, &theme::SMALL, CAPTION, theme::TEXT_MUTED);
+    let text = if view.live.is_some() {
+        live::LIVE_CAPTION
+    } else {
+        CAPTION
+    };
+    let caption = paint::layout_line(&ctx, &theme::SMALL, text, theme::TEXT_MUTED);
+    let inner_right = region
+        .shrink(theme::components::gamepad_panel::PADDING)
+        .right();
     paint_header(
         ui,
         &Header {
             tab: lay.tab,
-            chip: focused.then_some(lay.chip),
+            chip: (focused && view.live.is_none()).then_some(lay.chip),
+            locked: view
+                .live
+                .map(|_| locked_chip_rect(&ctx, inner_right, lay.tab)),
             underline_y: lay.underline_y,
             underline_x: lay.underline_x,
             caption: lay.caption,
@@ -831,7 +861,9 @@ fn show_full(ui: &mut Ui, region: Rect, view: &PadView, focused: bool) -> PadInp
     paint_body(ui, &geo, ppp);
     let input = sense_and_paint(ui, &geo, view, false);
     paint_legend(ui, &lay);
-    if let Some(text) = view.hint {
+    if let Some(l) = view.live {
+        paint_now(ui, lay.hint, &l);
+    } else if let Some(text) = view.hint {
         let _ = widgets::inline_hint(ui, lay.hint, text);
     }
     input
@@ -840,19 +872,30 @@ fn show_full(ui: &mut Ui, region: Rect, view: &PadView, focused: bool) -> PadInp
 fn show_compact(ui: &mut Ui, region: Rect, view: &PadView, focused: bool) -> PadInput {
     let ctx = ui.ctx().clone();
     let lay = compact_layout(region, TextHeights::measure(&ctx));
+    let text = if view.live.is_some() {
+        live::LIVE_CAPTION
+    } else {
+        CAPTION
+    };
     let caption = paint::layout(
         &ctx,
         &theme::SMALL,
-        CAPTION,
+        text,
         theme::TEXT_MUTED,
         lay.caption.width(),
         Align::Min,
     );
+    let inner_right = region
+        .shrink(theme::components::gamepad_panel::PADDING)
+        .right();
     paint_header(
         ui,
         &Header {
             tab: lay.tab,
-            chip: focused.then_some(lay.chip),
+            chip: (focused && view.live.is_none()).then_some(lay.chip),
+            locked: view
+                .live
+                .map(|_| locked_chip_rect(&ctx, inner_right, lay.tab)),
             underline_y: lay.underline_y,
             underline_x: lay.underline_x,
             caption: lay.caption,
@@ -861,7 +904,9 @@ fn show_compact(ui: &mut Ui, region: Rect, view: &PadView, focused: bool) -> Pad
     );
     let geo = PadGeometry::compact(lay.grid.min);
     let input = sense_and_paint(ui, &geo, view, true);
-    if let Some(text) = view.hint {
+    if let Some(l) = view.live {
+        paint_now(ui, lay.hint, &l);
+    } else if let Some(text) = view.hint {
         let _ = widgets::inline_hint(ui, lay.hint, text);
     }
     input
@@ -953,7 +998,7 @@ fn sense_and_paint(ui: &mut Ui, geo: &PadGeometry, view: &PadView, tooltips: boo
         Target::Control(c) if r.clicked() && !released => Some(*c),
         _ => None,
     });
-    let hovered = if view.enabled && on_pad(Response::hovered) {
+    let hovered = if view.enabled && view.live.is_none() && on_pad(Response::hovered) {
         hover.and_then(|p| geo.hit(p))
     } else {
         None
@@ -963,7 +1008,7 @@ fn sense_and_paint(ui: &mut Ui, geo: &PadGeometry, view: &PadView, tooltips: boo
             Target::Control(c) => view.pressed(c),
             Target::Stick(s) => view.dragging == Some(s),
         };
-        if !view.enabled {
+        if !view.enabled || view.live.is_some() {
             ButtonState::Idle
         } else if held {
             ButtonState::Pressed
@@ -982,6 +1027,8 @@ struct Header {
     tab: Rect,
     /// The chip, while the panel has focus.
     chip: Option<Rect>,
+    /// The locked chip, while the panel is a live view (Story 6.5).
+    locked: Option<Rect>,
     underline_y: f32,
     underline_x: (f32, f32),
     caption: Rect,
@@ -1026,6 +1073,26 @@ fn paint_header(ui: &mut Ui, lay: &Header, caption: std::sync::Arc<egui::Galley>
             - g.rect.min.to_vec2();
         painter.galley(pos, g, FOREGROUND);
     }
+    if let Some(chip) = lay.locked {
+        use theme::components::chip_locked::{BORDER, BORDER_WIDTH, FILL, FOREGROUND, RADIUS};
+        let painter = ui.painter();
+        painter.rect(
+            chip,
+            theme::corner(RADIUS),
+            FILL,
+            paint::stroke(BORDER_WIDTH, BORDER, ppp),
+            StrokeKind::Inside,
+        );
+        let g = paint::layout_line(&ctx, &theme::CHIP, live::CHIP_LOCKED, FOREGROUND);
+        let label = g.text().to_owned();
+        let pos = Align2::CENTER_CENTER
+            .align_size_within_rect(g.rect.size(), chip)
+            .min
+            - g.rect.min.to_vec2();
+        painter.galley(pos, g, FOREGROUND);
+        let resp = ui.allocate_rect(chip, Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+    }
     let _ = widgets::text_node_colored(
         ui,
         lay.caption,
@@ -1069,12 +1136,41 @@ fn paint_controls(
     ppp: f32,
 ) {
     use theme::components::gamepad_control::{BORDER, BORDER_COLOR, FILL, FOREGROUND, WELL};
+    use theme::components::gamepad_control_lit as lit_tok;
     let ctx = ui.ctx().clone();
     let painter = ui.painter();
     let border = |s: ButtonState| paint::stroke(BORDER, s.tint(BORDER_COLOR), ppp);
+    // Story 6.5: what the playing song presses (the live view).
+    let lit = |c: Control| view.live.is_some_and(|l| live::presses(&l.state, c));
+    let sticks = view
+        .live
+        .map_or(view.sticks, |l| live::stick_values(&l.state));
+    let stick_lit =
+        |i: usize| view.live.is_some() && sticks.get(i).is_some_and(|v| live::stick_lit(*v));
+    let fill = |c: Control, st: ButtonState| {
+        if lit(c) { lit_tok::FILL } else { st.tint(FILL) }
+    };
+    let fg = |c: Control| {
+        if lit(c) {
+            lit_tok::FOREGROUND
+        } else {
+            FOREGROUND
+        }
+    };
     // Wells under the controls.
     painter.circle_filled(geo.dpad_well.center, geo.dpad_well.radius, WELL);
     painter.circle_filled(geo.abxy_well.center, geo.abxy_well.radius, WELL);
+    // The lit glows, under every control (DESIGN.md:675: rounded rects and
+    // circles; a D-pad arm is its rect).
+    for (c, shape) in &geo.controls {
+        if lit(*c) {
+            let (r, radius) = match shape {
+                ControlShape::Rect(r, radius) => (*r, *radius),
+                ControlShape::Circle(k) => (k.rect(), k.radius),
+            };
+            paint::paint_glow(painter, r, radius, theme::glow::GAMEPAD_LIT, lit_tok::GLOW);
+        }
+    }
     for (i, s) in Stick::ALL
         .into_iter()
         .enumerate()
@@ -1084,9 +1180,22 @@ fn paint_controls(
         let st = state(Target::Stick(s));
         // The well's ring is the stick's border: tinted with its knob.
         painter.circle(well.center, well.radius, WELL, border(st));
-        let (x, y) = view.sticks.get(i).copied().unwrap_or((128, 128));
+        let (x, y) = sticks.get(i).copied().unwrap_or((128, 128));
         let knob = well.center + knob_offset(x, y);
-        painter.circle(knob, geo.knob_radius, st.tint(FILL), border(st));
+        let knob_fill = if stick_lit(i) {
+            let r = Rect::from_center_size(knob, vec2(2.0, 2.0) * geo.knob_radius);
+            paint::paint_glow(
+                painter,
+                r,
+                geo.knob_radius,
+                theme::glow::GAMEPAD_LIT,
+                lit_tok::GLOW,
+            );
+            lit_tok::FILL
+        } else {
+            st.tint(FILL)
+        };
+        painter.circle(knob, geo.knob_radius, knob_fill, border(st));
     }
     // The D-pad: the centre square, the four arms (each tinted on its own),
     // one outline around the cross, the arrows.
@@ -1096,13 +1205,13 @@ fn paint_controls(
         match shape {
             ControlShape::Rect(r, radius) => {
                 let cr = theme::corner(*radius);
-                painter.rect_filled(*r, cr, st.tint(FILL));
+                painter.rect_filled(*r, cr, fill(*c, st));
                 if !is_dpad(*c) {
                     painter.rect_stroke(*r, cr, border(st), StrokeKind::Middle);
                 }
             }
             ControlShape::Circle(k) => {
-                painter.circle(k.center, k.radius, st.tint(FILL), border(st));
+                painter.circle(k.center, k.radius, fill(*c, st), border(st));
             }
         }
     }
@@ -1130,7 +1239,7 @@ fn paint_controls(
         (Control::DRight, Symbol::TriangleRight),
     ] {
         let r = Rect::from_center_size(geo.control(c).rect().center(), vec2(6.0, 6.0));
-        symbols::paint_symbol(painter, r, sym, FOREGROUND, ppp);
+        symbols::paint_symbol(painter, r, sym, fg(c), ppp);
     }
     // Letters.
     for c in [
@@ -1143,27 +1252,32 @@ fn paint_controls(
         Control::A,
         Control::B,
     ] {
-        let g = paint::layout_line(&ctx, &CONTROL_LETTER, c.a11y_name(), FOREGROUND);
+        let g = paint::layout_line(&ctx, &CONTROL_LETTER, c.a11y_name(), fg(c));
         let rect = geo.control(c).rect();
         let pos = Align2::CENTER_CENTER
             .align_size_within_rect(g.rect.size(), rect)
             .min
             - g.rect.min.to_vec2();
-        painter.galley(pos, g, FOREGROUND);
+        painter.galley(pos, g, fg(c));
     }
     // − and + as bars, Capture's dot, Home's house.
     let bar = |center: Pos2, w: f32, h: f32| Rect::from_center_size(center, vec2(w, h));
     let minus = geo.control(Control::Minus).rect().center();
-    painter.rect_filled(bar(minus, 6.0, 1.5), CornerRadius::ZERO, FOREGROUND);
+    painter.rect_filled(bar(minus, 6.0, 1.5), CornerRadius::ZERO, fg(Control::Minus));
     let plus = geo.control(Control::Plus).rect().center();
-    painter.rect_filled(bar(plus, 6.0, 1.5), CornerRadius::ZERO, FOREGROUND);
-    painter.rect_filled(bar(plus, 1.5, 6.0), CornerRadius::ZERO, FOREGROUND);
+    painter.rect_filled(bar(plus, 6.0, 1.5), CornerRadius::ZERO, fg(Control::Plus));
+    painter.rect_filled(bar(plus, 1.5, 6.0), CornerRadius::ZERO, fg(Control::Plus));
     painter.circle_filled(
         geo.control(Control::Capture).rect().center(),
         2.6,
-        FOREGROUND,
+        fg(Control::Capture),
     );
-    let _ = paint::fill_convex(painter, geo.house.clone(), FOREGROUND, egui::Stroke::NONE);
+    let _ = paint::fill_convex(
+        painter,
+        geo.house.clone(),
+        fg(Control::Home),
+        egui::Stroke::NONE,
+    );
     paint_chips(ui, geo, ppp);
 }
 
@@ -1281,5 +1395,130 @@ pub fn view_of(pad: &gamepad::Pad, enabled: bool, hint: Option<&'static str>) ->
         sticks: [pad.stick_value(Stick::Left), pad.stick_value(Stick::Right)],
         // `main_screen::show` sets it from the content rect.
         variant: Variant::Full,
+        live: None,
     }
+}
+
+/// The "Now:" line's control names (Story 6.5): buttons in
+/// [`Control::ALL`] order, then the D-pad, then the sticks.
+fn now_parts(state: &State) -> Vec<(Vec<Piece>, String)> {
+    let mut v = Vec::new();
+    for c in Control::ALL {
+        if matches!(c.effect(), Effect::Button(_)) && live::presses(state, c) {
+            v.push((
+                vec![Piece::Text(c.a11y_name().to_owned())],
+                c.a11y_name().to_owned(),
+            ));
+        }
+    }
+    for (c, piece) in [
+        (Control::DUp, Some(Piece::Up)),
+        (Control::DDown, Some(Piece::Down)),
+        (Control::DLeft, None),
+        (Control::DRight, None),
+    ] {
+        if live::presses(state, c) {
+            let pieces = match piece {
+                Some(p) => vec![Piece::Text("D".to_owned()), p],
+                None => vec![Piece::Text(c.a11y_name().to_owned())],
+            };
+            v.push((pieces, c.a11y_name().to_owned()));
+        }
+    }
+    for (i, (x, y)) in live::stick_values(state).into_iter().enumerate() {
+        if !live::stick_lit((x, y)) {
+            continue;
+        }
+        let (short, word) = if i == 0 {
+            ("S", "stick")
+        } else {
+            ("RS", "right stick")
+        };
+        if x == STICK_CENTER {
+            // `ly` 0x00 = up.
+            let (p, w) = if y < STICK_CENTER {
+                (Piece::Up, "up")
+            } else {
+                (Piece::Down, "down")
+            };
+            v.push((
+                vec![Piece::Text(short.to_owned()), p],
+                format!("{word} {w}"),
+            ));
+        } else {
+            let w = format!("{word} {x},{y}");
+            v.push((vec![Piece::Text(w.clone())], w));
+        }
+    }
+    v
+}
+
+/// The "Now:" line as painted pieces: "Now: Y + D↑ (C5)", or "Now: –"
+/// when nothing is pressed (↑ ↓ ♯ painted).
+#[must_use]
+pub fn now_pieces(state: &State, pitch: Option<u8>) -> Vec<Piece> {
+    let parts = now_parts(state);
+    let mut v = vec![Piece::Text(live::NOW_PREFIX.to_owned())];
+    if parts.is_empty() {
+        v.push(Piece::Text(live::NOW_NOTHING.to_owned()));
+        return v;
+    }
+    for (i, (p, _)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            v.push(Piece::Text(" + ".to_owned()));
+        }
+        v.extend(p);
+    }
+    if let Some(pitch) = pitch {
+        v.push(Piece::Text(" (".to_owned()));
+        v.extend(roll::name_pieces(pitch));
+        v.push(Piece::Text(")".to_owned()));
+    }
+    v
+}
+
+/// The "Now:" line's AccessKit name, in words ("Now: Y + D-pad up (C5)",
+/// "Now: nothing").
+#[must_use]
+pub fn now_spoken(state: &State, pitch: Option<u8>) -> String {
+    let parts = now_parts(state);
+    if parts.is_empty() {
+        return format!("{}nothing", live::NOW_PREFIX);
+    }
+    let names: Vec<String> = parts.into_iter().map(|(_, w)| w).collect();
+    let mut s = format!("{}{}", live::NOW_PREFIX, names.join(" + "));
+    if let Some(p) = pitch {
+        s.push_str(&format!(" ({})", roll::spoken_name(p)));
+    }
+    s
+}
+
+/// The "Now:" line in the hint slot: painted pieces, one `Label` node.
+fn paint_now(ui: &mut Ui, rect: Rect, live_view: &LiveView) {
+    let pieces = now_pieces(&live_view.state, live_view.pitch);
+    let label = now_spoken(&live_view.state, live_view.pitch);
+    let h = paint::layout_line(ui.ctx(), &theme::SMALL, "0", theme::TEXT)
+        .rect
+        .height();
+    let box_rect = Rect::from_min_size(rect.min, vec2(rect.width(), h)).intersect(rect);
+    let resp = ui.allocate_rect(box_rect, Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+    let ppp = ui.ctx().pixels_per_point();
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    roll::paint_pieces(&painter, rect.min, &pieces, &theme::SMALL, theme::TEXT, ppp);
+}
+
+/// The locked chip's rect (the keys-active chip's slot, its own width).
+#[must_use]
+pub fn locked_chip_rect(ctx: &egui::Context, inner_right: f32, tab: Rect) -> Rect {
+    let w = paint::layout_line(
+        ctx,
+        &theme::CHIP,
+        live::CHIP_LOCKED,
+        theme::components::chip_locked::FOREGROUND,
+    )
+    .rect
+    .width()
+    .ceil();
+    chip_rect(inner_right, tab, vec2(w, CHIP_TEXT_HEIGHT))
 }

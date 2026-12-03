@@ -620,3 +620,23 @@ proptest! {
         prop_assert_eq!(c.report.played + c.report.too_short.len() + c.report.dropped + c.report.beyond_limit.len(), fit.notes.len());
     }
 }
+
+/// C.51 (Story 6.5): the song time 0 of a timeline is at
+/// `round(modifier_lead_frames × 10^6 / frame_rate)` µs.
+#[test]
+fn c51_song_offset_us() {
+    let p = oot();
+    let lead = u64::from(p.timing.modifier_lead_frames);
+    let fr = u64::from(p.frame_rate);
+    assert_eq!(
+        u64::from(ocb_core::pipeline::song_offset_us(&p)),
+        (lead * 1_000_000 + fr / 2) / fr
+    );
+    let mut q = p.clone();
+    q.frame_rate = 50;
+    q.timing.modifier_lead_frames = 3;
+    assert_eq!(ocb_core::pipeline::song_offset_us(&q), 60_000);
+    q.frame_rate = 60;
+    q.timing.modifier_lead_frames = 1;
+    assert_eq!(ocb_core::pipeline::song_offset_us(&q), 16_667);
+}

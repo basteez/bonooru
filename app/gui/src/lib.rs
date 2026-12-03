@@ -8,6 +8,7 @@ pub mod countdown;
 pub mod gamepad;
 pub mod gating;
 pub mod leds;
+pub mod live;
 pub mod loader;
 pub mod play;
 pub mod preview;

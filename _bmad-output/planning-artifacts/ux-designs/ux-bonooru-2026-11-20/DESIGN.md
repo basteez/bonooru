@@ -367,7 +367,7 @@ components:
   gamepad-control-lit:
     background: '{colors.amber}'
     foreground: '{colors.ink}'
-    glow: '{colors.amber-glow}'
+    glow: 'Shadow blur 6px {colors.amber-glow}'   # Story 6.5: the mock's feGaussianBlur stdDeviation 3 (σ = n / 2)
   gamepad-key-chip:
     background: '{colors.well}'
     border: '1px {colors.rim}'
