@@ -666,3 +666,136 @@ fn c46_set_state_during_play_is_no_stop() {
         "{pad:?}"
     );
 }
+
+/// C.51 (Story 6.5, E5-A4): the play's clock is `None` until a STATUS in
+/// mode PLAYING covers its START, then the last such STATUS (`now_us` and
+/// its arrival time), never a STATUS of an earlier play; one `play clock`
+/// line per play.
+#[test]
+fn c51_play_clock_names_its_play() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let events = piece(100);
+    g.play(1, &events);
+    let mut first = None;
+    let limit = g.r.clock.now_us() + 2_000_000;
+    let later = loop {
+        assert!(g.r.clock.now_us() < limit, "no PLAYING clock");
+        g.r.step();
+        let snap = g.r.snapshot.clone().unwrap();
+        let Some(a) = snap.play.active else { continue };
+        assert_eq!(a.id, 1);
+        match (a.clock, first) {
+            (None, Some(_)) => panic!("the clock went away"),
+            (None, None) => {
+                // No clock yet: the controller has not reported PLAYING for
+                // this START.
+            }
+            (Some(c), None) => {
+                // The clock is the snapshot's STATUS.
+                let (v, rx) = snap.status.unwrap();
+                assert_eq!(v.mode, Mode::Playing);
+                assert_eq!((c.now_us, c.rx_us), (v.now_us, rx));
+                first = Some(c);
+            }
+            (Some(c), Some(f)) => {
+                if c.rx_us > f.rx_us && c.now_us > 0 {
+                    assert!(c.now_us >= f.now_us, "the clock goes forward");
+                    break c;
+                }
+            }
+        }
+    };
+    assert!(later.now_us > 0 && first.is_some());
+    g.send(WorkerCommand::Stop);
+    let _ = g.until_end(1, 1_000_000);
+    g.r.run_until(g.r.clock.now_us() + 300_000);
+    // A second play: no clock until its own START is covered, even though
+    // the last STATUS of the first play said PLAYING.
+    g.play(2, &events);
+    let limit = g.r.clock.now_us() + 2_000_000;
+    let mut saw_none = false;
+    loop {
+        assert!(g.r.clock.now_us() < limit, "no clock for play 2");
+        g.r.step();
+        let snap = g.r.snapshot.clone().unwrap();
+        let Some(a) = snap.play.active else { continue };
+        assert_eq!(a.id, 2);
+        match a.clock {
+            None => saw_none = true,
+            Some(c) => {
+                let (v, rx) = snap.status.unwrap();
+                assert_eq!(v.mode, Mode::Playing);
+                assert!(rx >= c.rx_us);
+                break;
+            }
+        }
+    }
+    assert!(saw_none, "play 2 started with play 1's clock");
+    let lines = g.play_lines();
+    let clocks: Vec<&String> = lines.iter().filter(|l| l.starts_with("clock ")).collect();
+    assert_eq!(clocks.len(), 2, "{lines:?}");
+    assert!(clocks[0].starts_with("clock id=1 now_us="), "{clocks:?}");
+    assert!(clocks[1].starts_with("clock id=2 now_us="), "{clocks:?}");
+    assert!(clocks[1].ends_with(&format!(" port={CU}")), "{clocks:?}");
+}
+
+/// C.51 (E5-A4): `Streamer::observe_status` keeps a STATUS only when it
+/// covers START and says PLAYING; the first kept one is reported once.
+#[test]
+fn c51_observe_status_guards() {
+    use ocb_core::link::{SessionConfig, StatusView};
+    use ocb_core::protocol::EventCode;
+    use ocb_services::stream::{PlayClock, Streamer};
+    let mut sim = ocb_sim::Sim::new(SessionConfig::default(), ControllerConfig::default());
+    assert!(sim.connect());
+    let mut st = Streamer::start(4, piece(5), LEAD_US, &mut sim.session).unwrap();
+    let v = |mode: Mode, now_us: u32| StatusView {
+        free: 100,
+        now_us,
+        last_seq: 0,
+        mode,
+        abort_count: 0,
+        last_event: EventCode::None,
+        link_ok: true,
+        console_ready: true,
+    };
+    assert!(
+        !st.observe_status(&v(Mode::Playing, 5_000), 10, false),
+        "not covered"
+    );
+    assert_eq!(st.view().clock, None);
+    assert!(
+        !st.observe_status(&v(Mode::Idle, 0), 20, true),
+        "not PLAYING"
+    );
+    assert_eq!(st.view().clock, None);
+    assert!(
+        st.observe_status(&v(Mode::Playing, 0), 30, true),
+        "the first"
+    );
+    assert_eq!(
+        st.view().clock,
+        Some(PlayClock {
+            now_us: 0,
+            rx_us: 30
+        })
+    );
+    assert!(
+        !st.observe_status(&v(Mode::Playing, 50_000), 80, true),
+        "not the first"
+    );
+    assert_eq!(
+        st.view().clock,
+        Some(PlayClock {
+            now_us: 50_000,
+            rx_us: 80
+        })
+    );
+    assert!(!st.observe_status(&v(Mode::Idle, 0), 90, true));
+    assert_eq!(
+        st.view().clock.unwrap().rx_us,
+        80,
+        "an IDLE STATUS kept nothing"
+    );
+}

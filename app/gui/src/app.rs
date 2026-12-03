@@ -23,17 +23,18 @@ use crate::countdown::{self, Countdown, Phase as CountdownPhase};
 use crate::gamepad::{self, KeysOff, KeysOn, Pad, PadKey, Release, Target};
 use crate::gating::{self, FirmwareWatch, Gate, GateTracker};
 use crate::leds::{self, LedTracker, Leds};
+use crate::live::{self, PlayRun};
 use crate::loader::{
     self, Dialog, FilePicker, Job, Loader, NativePicker, NoPicker, Outcome, Request,
 };
-use crate::play::{self, PlayButton, PlayFrom, PlayTrigger, Playback, Refused};
+use crate::play::{self, PlayButton, PlayFrom, PlayTrigger, Playback, Refused, SettledBy};
 use crate::preview::{self, Preview, StopReason, Trigger};
 use crate::smoke::{self, Report, Smoke};
 use crate::song::{self, Song};
 use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
 use crate::ui::bottom_bar::PlayButtonView;
-use crate::ui::gamepad::{PadInput, Variant, panel_id, view_of};
+use crate::ui::gamepad::{LiveView, PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
 use crate::ui::modal::{ModalOutcome, Modals};
@@ -399,6 +400,12 @@ pub struct App {
     /// When the countdown's next numeral is due, asked again on every pass
     /// (a discarded first pass loses its repaint request, D9).
     countdown_wake: Option<Duration>,
+    /// The play the app sent, for the live playhead and gamepad view (Story
+    /// 6.5): built when its Play was queued, dropped at idle.
+    play_run: Option<PlayRun>,
+    /// While [`Playback::Settling`]: the worker's end (logged at idle) and
+    /// when the settle began (UI clock).
+    settle: Option<(ocb_services::stream::PlayEnd, Duration)>,
 }
 
 impl App {
@@ -551,6 +558,8 @@ impl App {
             countdown: None,
             countdown_seq: 0,
             countdown_wake: None,
+            play_run: None,
+            settle: None,
         }
     }
 
@@ -1572,6 +1581,9 @@ impl App {
             .map_or(&song.compiled.timeline, |c| &c.timeline);
         let events: Arc<[(u32, ocb_core::protocol::State)]> = timeline.wire().into();
         let lead_us = timeline.lead_us;
+        // The live view's copy (Story 6.5 D3), with the notes.
+        let timed: Arc<[ocb_core::pipeline::TimedState]> = timeline.events.clone().into();
+        let offset_us = u64::from(ocb_core::pipeline::song_offset_us(&self.profile.profile));
         self.play_seq += 1;
         let id = self.play_seq;
         let n = events.len();
@@ -1602,6 +1614,14 @@ impl App {
                 self.cursor_taken();
             }
             self.playback = Playback::Requested { id };
+            self.play_run = Some(PlayRun {
+                id,
+                from,
+                from_us,
+                offset_us,
+                events: timed,
+                held_t: 0,
+            });
         }
     }
 
@@ -1631,7 +1651,30 @@ impl App {
             self.play_worker_gone();
             return;
         }
-        let Some(view) = self.link_snapshot().map(|s| s.play) else {
+        let snapshot = self.link_snapshot().map(|s| (s.play, s.phase));
+        let now = self.clock.now();
+        // Story 6.5 D7: the play settles until the session's STOP is ACKed
+        // (or the port went, or the limit passed), then it is idle. Before
+        // the snapshot check, so the limit holds without one (review
+        // 2026-12-03).
+        if let Playback::Settling { id } = self.playback {
+            let Some((end, since)) = self.settle else {
+                self.play_idle(None);
+                return;
+            };
+            let waited = now.saturating_sub(since);
+            let by = match snapshot.map(|(_, p)| p) {
+                Some(ocb_core::link::Phase::Stopping) if waited < play::SETTLE_LIMIT => return,
+                Some(ocb_core::link::Phase::Stopping) => SettledBy::Timeout,
+                Some(ocb_core::link::Phase::Connected) => SettledBy::Ack,
+                _ => SettledBy::Port,
+            };
+            self.log
+                .log("play", play::settled_line(id, micros(waited), by));
+            self.play_idle(Some(end));
+            return;
+        }
+        let Some((view, phase)) = snapshot else {
             return;
         };
         let (next, end) = self.playback.observe(&view);
@@ -1639,14 +1682,75 @@ impl App {
         if let Some(end) = end {
             debug_assert_eq!(end.id, id);
             self.play_stop_retry = None;
+            if phase == ocb_core::link::Phase::Stopping {
+                self.playback = Playback::Settling { id };
+                self.settle = Some((end, now));
+            } else {
+                self.play_idle(Some(end));
+            }
+        }
+    }
+
+    /// The play is over for the app: its `idle` line (when the worker's end
+    /// is known), the live run dropped (Story 6.5).
+    fn play_idle(&mut self, end: Option<ocb_services::stream::PlayEnd>) {
+        self.playback = Playback::Idle;
+        self.settle = None;
+        self.play_run = None;
+        if let Some(end) = end {
             self.log.log("play", play::idle_line(&end));
         }
+    }
+
+    /// The play's timeline time for this frame (Story 6.5 D3; E5-A4): only
+    /// the stamp of the snapshot's active play with the run's id moves it,
+    /// and only while playing; otherwise the last time shown is held.
+    fn live_t(&mut self) -> Option<u64> {
+        let now = self.clock.now();
+        let (snap, since) = self
+            .link
+            .as_ref()
+            .and_then(|l| {
+                l.snapshot
+                    .as_ref()
+                    .map(|s| (Arc::clone(s), l.last_snapshot_at))
+            })
+            .unzip();
+        let playing = matches!(self.playback, Playback::Playing { .. });
+        let run = self.play_run.as_mut()?;
+        if playing
+            && let (Some(snap), Some(since)) = (snap, since)
+            && let Some(a) = snap.play.active.filter(|a| a.id == run.id)
+            && a.clock.is_some()
+        {
+            // Never backwards within a play (review 2026-12-03): a STATUS
+            // that arrived late would resync the extrapolated time back.
+            let t = live::timeline_now(a.clock, snap.now_us, micros(now.saturating_sub(since)));
+            run.held_t = run.held_t.max(t);
+        }
+        Some(run.held_t)
+    }
+
+    /// The play as (id, timeline µs, song µs, the timeline's state at that
+    /// time), while a play is not idle (Story 6.5; test hook, read only:
+    /// the time last computed by a frame; the panel itself is neutral once
+    /// STOP is asked for).
+    #[must_use]
+    pub fn play_view(&self) -> Option<(u64, u64, u64, ocb_core::protocol::State)> {
+        let run = self.play_run.as_ref()?;
+        let t = run.held_t;
+        Some((
+            run.id,
+            t,
+            live::song_us(run, t, self.song_end_us()),
+            live::state_at(&run.events, t),
+        ))
     }
 
     /// The worker cannot answer: the play is over for the app.
     fn play_worker_gone(&mut self) {
         if let Some(id) = self.playback.id() {
-            self.playback = Playback::Idle;
+            self.play_idle(None);
             self.play_stop_retry = None;
             self.log.log("play", play::worker_gone_line(id));
         }
@@ -2598,11 +2702,32 @@ impl eframe::App for App {
                 // Not while Settings is open: the dialog waits behind it
                 // (Story 5.13 D3) and is logged when it shows.
                 self.firmware_shows(ui.ctx());
-                let view = view_of(
+                let mut view = view_of(
                     &self.pad,
                     gate.gamepad_enabled(),
                     gate.gamepad.map(|b| b.gamepad_hint()),
                 );
+                // Story 6.5: the live view while busy (NEUTRAL during the
+                // countdown), the play's playhead while a play is not idle.
+                let t = self.live_t();
+                let play_head_us = self.play_view().map(|(_, _, us, _)| us);
+                if self.busy() {
+                    // Only while the play runs (review 2026-12-03): after
+                    // STOP the controller is neutral, the playhead holds.
+                    let running = matches!(
+                        self.playback,
+                        Playback::Requested { .. } | Playback::Playing { .. }
+                    );
+                    let (state, pitch) = match (t.filter(|_| running), self.play_run.as_ref()) {
+                        (Some(t), Some(run)) => (
+                            live::state_at(&run.events, t),
+                            live::pitch_at(&run.events, t),
+                        ),
+                        _ => (ocb_core::protocol::NEUTRAL, None),
+                    };
+                    view.live = Some(LiveView { state, pitch });
+                }
+                let playing = self.playback.active();
                 // Story 5.7: the loader's results, a hovering or dropped file.
                 let (hovering, dropped) = ui.ctx().input(|i| {
                     (
@@ -2610,6 +2735,8 @@ impl eframe::App for App {
                         i.raw.dropped_files.first().map(|f| f.path().to_path_buf()),
                     )
                 });
+                // Story 6.5 D6: no drop highlight while a play is not idle.
+                let hovering = hovering && !playing;
                 if first_pass {
                     self.song_drain();
                 }
@@ -2668,13 +2795,23 @@ impl eframe::App for App {
                     locked: busy,
                     stop_live: busy,
                     countdown: countdown_view,
+                    play_head_us,
+                    gear_locked: playing,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
                 if first_pass {
                     if let Some(path) = dropped.filter(|_| !self.any_dialog_open()) {
-                        self.open_path(path);
+                        if playing {
+                            self.log.log("play", play::locked_line("drop"));
+                        } else {
+                            self.open_path(path);
+                        }
                     }
-                    let shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
+                    let mut shortcut_open = keys.shortcuts.contains(&Shortcut::Open);
+                    if shortcut_open && playing {
+                        self.log.log("play", play::locked_line("open"));
+                        shortcut_open = false;
+                    }
                     // Story 6.4 D8: while busy the song panel's edits, track
                     // and Open… and the note view's actions are ignored
                     // (the panel is drawn disabled, the veil covers the
@@ -2752,7 +2889,7 @@ impl eframe::App for App {
                         self.preview_start(Trigger::Retry);
                     }
                     // The gear (Story 5.13 AC 1).
-                    if out.status.open_settings {
+                    if out.status.open_settings && !playing {
                         self.open_settings();
                     }
                     // The focus back on the gear after Settings closed.
@@ -2827,8 +2964,9 @@ impl eframe::App for App {
                 if let Some(d) = self.countdown_wake.filter(|_| self.countdown.is_some()) {
                     ui.ctx().request_repaint_after(d);
                 }
-                // The playhead moves while the preview starts or plays.
-                if self.preview != Preview::Idle {
+                // The playhead moves while the preview starts or plays, and
+                // while a play is not idle (Story 6.5).
+                if self.preview != Preview::Idle || playing {
                     ui.ctx().request_repaint_after(PREVIEW_FRAME);
                 }
             }

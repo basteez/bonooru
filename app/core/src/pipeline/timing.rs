@@ -141,6 +141,17 @@ fn time_of(k: i64, fr: u64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
+/// The timeline time of song time 0 (Story 6.5): every press is at
+/// `time_of(onset + lead)`, so song µs = timeline µs − this offset (within
+/// a µs of rounding). `round(modifier_lead_frames × 10^6 / frame_rate)`.
+#[must_use]
+pub fn song_offset_us(p: &Profile) -> u32 {
+    time_of(
+        i64::from(p.timing.modifier_lead_frames),
+        u64::from(p.frame_rate),
+    )
+}
+
 pub(crate) fn button_bit(b: Button) -> u16 {
     match b {
         Button::L => BTN_L,

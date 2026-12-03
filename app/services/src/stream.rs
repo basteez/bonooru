@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
-use ocb_core::link::{AbandonReason, CommandError, Phase, Session};
-use ocb_core::protocol::State;
+use ocb_core::link::{AbandonReason, CommandError, Phase, Session, StatusView};
+use ocb_core::protocol::{Mode, State};
 
 /// The most `QUEUE_EVENT`s kept queued in the session and not yet written
 /// (the go-back-N window). The session writes them only when credit
@@ -113,6 +113,17 @@ impl PlayEndReason {
     }
 }
 
+/// The last STATUS a play may use for its playhead (Story 6.5, E5-A4): a
+/// STATUS in mode PLAYING that arrived after a STATUS covered this play's
+/// START, so it describes this play and never an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayClock {
+    /// The STATUS `now_us` (µs since t0; 0 during the lead).
+    pub now_us: u32,
+    /// When it arrived (worker clock, µs).
+    pub rx_us: u64,
+}
+
 /// The play the worker runs now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivePlay {
@@ -122,6 +133,8 @@ pub struct ActivePlay {
     pub queued: usize,
     /// Events in the timeline.
     pub total: usize,
+    /// This play's last usable STATUS (`None` until one covers its START).
+    pub clock: Option<PlayClock>,
 }
 
 /// The end of a play.
@@ -151,6 +164,7 @@ pub struct Streamer {
     next: usize,
     prefill: usize,
     credit: i64,
+    clock: Option<PlayClock>,
 }
 
 impl Streamer {
@@ -199,6 +213,7 @@ impl Streamer {
             next: 0,
             prefill,
             credit,
+            clock: None,
         };
         while s.next < prefill {
             if s.queue_next(session).is_err() {
@@ -241,6 +256,22 @@ impl Streamer {
         Ok(added)
     }
 
+    /// A STATUS `v` that arrived at `rx_us` (worker clock), `covered` being
+    /// the session's [`Session::start_covered`] after it: kept as the play's
+    /// clock when it covers START and says PLAYING (E5-A4). Returns whether
+    /// it is the play's first clock.
+    pub fn observe_status(&mut self, v: &StatusView, rx_us: u64, covered: bool) -> bool {
+        if !covered || v.mode != Mode::Playing {
+            return false;
+        }
+        let first = self.clock.is_none();
+        self.clock = Some(PlayClock {
+            now_us: v.now_us,
+            rx_us,
+        });
+        first
+    }
+
     /// The id of its `Play` command.
     #[must_use]
     pub fn id(&self) -> u64 {
@@ -266,6 +297,7 @@ impl Streamer {
             id: self.id,
             queued: self.next,
             total: self.events.len(),
+            clock: self.clock,
         }
     }
 }

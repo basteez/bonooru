@@ -7,8 +7,8 @@
 //!
 //! The "Set up / Reflash…" link arrives with Epic 8: it is not drawn here,
 //! not even disabled, so Tab and the screen reader never reach a dead
-//! control (Story 4.5 D9). The gear is always enabled until Play exists
-//! (Epic 6 disables it during Play).
+//! control (Story 4.5 D9). The gear is disabled while a play is not idle
+//! (Story 6.5, UX-DR44: [`show_with`]).
 
 use egui::containers::{Popup, PopupKind, Tooltip};
 use egui::{Align2, Painter, Pos2, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
@@ -62,6 +62,12 @@ pub fn gear_rect(rect: Rect) -> Rect {
 /// Draws the brand, the three LEDs and the gear in the strip `rect` (AC
 /// 1–3, 11; Story 5.13 AC 1).
 pub fn show(ui: &mut Ui, rect: Rect, leds: &Leds) -> StatusOutput {
+    show_with(ui, rect, leds, true)
+}
+
+/// [`show`] with the gear enabled or not (Story 6.5: off while a song
+/// plays, with its own description).
+pub fn show_with(ui: &mut Ui, rect: Rect, leds: &Leds, gear_enabled: bool) -> StatusOutput {
     let ctx = ui.ctx().clone();
     let brand = paint::layout_line(&ctx, &theme::BRAND, BRAND_NAME, theme::PARCHMENT);
     let size = brand.rect.size();
@@ -89,12 +95,16 @@ pub fn show(ui: &mut Ui, rect: Rect, leds: &Leds) -> StatusOutput {
             idle: status_strip::GEAR_COLOR,
             active: status_strip::GEAR_ACTIVE,
             name: SETTINGS,
-            tooltip: Some(SETTINGS),
-            enabled: true,
+            tooltip: Some(if gear_enabled {
+                SETTINGS
+            } else {
+                crate::live::SETTINGS_OFF_PLAYING
+            }),
+            enabled: gear_enabled,
         },
     );
     StatusOutput {
-        open_settings: gear.clicked(),
+        open_settings: gear_enabled && gear.clicked(),
     }
 }
 

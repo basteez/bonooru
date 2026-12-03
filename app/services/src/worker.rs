@@ -1461,6 +1461,24 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             LinkEvent::Status(v) => {
                 self.status = Some((*v, now));
                 self.dirty = true;
+                // The running play's clock (Story 6.5, E5-A4): only a
+                // STATUS after one covered its START.
+                let covered = self
+                    .conn
+                    .as_ref()
+                    .is_some_and(|c| c.session.start_covered());
+                if let Some(stream) = self.stream.as_mut()
+                    && stream.observe_status(v, now, covered)
+                {
+                    self.log.log(
+                        "play",
+                        format!(
+                            "clock id={} now_us={} port={port}",
+                            stream.id(),
+                            v.now_us
+                        ),
+                    );
+                }
                 if let Some(prev) = self.prev_mode.replace(v.mode)
                     && prev != v.mode
                 {

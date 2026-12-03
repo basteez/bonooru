@@ -32,6 +32,54 @@ pub enum Playback {
         /// The play's id.
         id: u64,
     },
+    /// The worker ended the play while the session's STOP still waits for
+    /// its ACK (Story 6.5 D7): still busy until the session leaves
+    /// `Stopping` or [`SETTLE_LIMIT`] passed. [`Playback::observe`] is not
+    /// called in this state.
+    Settling {
+        /// The play's id.
+        id: u64,
+    },
+}
+
+/// The longest a play stays [`Playback::Settling`] (Story 6.5 D7): the
+/// worker's own wait for a STOP's ACK before a Play (`PLAY_WAIT_US`).
+pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How a settle ended (the `play settled` line's `by=`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledBy {
+    /// The session left `Stopping` for `Connected` (the STOP's ACK).
+    Ack,
+    /// The session left `Stopping` otherwise (the port went or reopened).
+    Port,
+    /// [`SETTLE_LIMIT`] passed.
+    Timeout,
+}
+
+impl SettledBy {
+    /// The log value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ack => "ack",
+            Self::Port => "port",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// The text of the `play settled` line.
+#[must_use]
+pub fn settled_line(id: u64, after_us: u64, by: SettledBy) -> String {
+    format!("settled id={id} after_us={after_us} by={}", by.as_str())
+}
+
+/// The text of the `play locked` line (Story 6.5 D6): an action ignored
+/// while a play is not idle (`drop`, `open`).
+#[must_use]
+pub fn locked_line(action: &str) -> String {
+    format!("locked action={action}")
 }
 
 impl Playback {
@@ -40,7 +88,10 @@ impl Playback {
     pub fn id(self) -> Option<u64> {
         match self {
             Self::Idle => None,
-            Self::Requested { id } | Self::Playing { id } | Self::Stopping { id } => Some(id),
+            Self::Requested { id }
+            | Self::Playing { id }
+            | Self::Stopping { id }
+            | Self::Settling { id } => Some(id),
         }
     }
 

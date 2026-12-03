@@ -1442,7 +1442,7 @@ pub fn pieces_width(ctx: &egui::Context, pieces: &[Piece], style: &theme::TypeSt
 
 /// Paints `pieces` from `pos` (top-left of a line of `style`): text as
 /// galleys, ♯ and the arrows as painted symbols.
-fn paint_pieces(
+pub(crate) fn paint_pieces(
     painter: &Painter,
     pos: egui::Pos2,
     pieces: &[Piece],
