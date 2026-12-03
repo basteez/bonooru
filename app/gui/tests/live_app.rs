@@ -296,6 +296,44 @@ impl Rig {
             .and_then(|a| a.clock)
     }
 
+    /// A frame, then `us` of UI clock and a frame, both on the same
+    /// snapshot (retried, bounded): `check(t before, t after, stamp now_us
+    /// + LIVE_HOLD_US)`.
+    fn ui_step_on_same_snapshot(&mut self, us: u64, check: impl Fn(u64, u64, u64)) {
+        for _ in 0..200 {
+            self.h.step();
+            let snap = Arc::clone(self.h.state().link_snapshot().unwrap());
+            let Some(c) = snap.play.active.and_then(|a| a.clock) else {
+                continue;
+            };
+            let base = self.h.state().play_view().unwrap().1;
+            self.ui.advance_us(us);
+            self.h.step();
+            if Arc::ptr_eq(&snap, self.h.state().link_snapshot().unwrap()) {
+                let t = self.h.state().play_view().unwrap().1;
+                check(base, t, u64::from(c.now_us) + LIVE_HOLD_US);
+                return;
+            }
+        }
+        panic!("no two frames on one snapshot");
+    }
+
+    /// Cuts the controller off (its replies too) from now on.
+    fn mute(&self) {
+        use ocb_services::worker::Clock as _;
+        let now = self.clock.now_us();
+        self.backend.state().ports[0].mutes.push((now, None));
+    }
+
+    /// Ends the open mute now.
+    fn unmute(&self) {
+        use ocb_services::worker::Clock as _;
+        let now = self.clock.now_us();
+        if let Some(m) = self.backend.state().ports[0].mutes.last_mut() {
+            m.1 = Some(now);
+        }
+    }
+
     fn has_label(&self, label: &str) -> bool {
         self.h.query_by_role_and_label(Role::Label, label).is_some()
     }
@@ -354,19 +392,15 @@ fn g54_playhead_and_live_view_follow_the_stamp() {
     assert_eq!(state, live::state_at(&events, t), "the timeline at t");
     let spoken = gamepad::now_spoken(&state, live::pitch_at(&events, t));
     assert!(r.has_label(&spoken), "the Now line: {spoken}");
-    // The UI clock alone moves it on (same snapshot), up to the cap.
-    r.ui.advance_us(20_000);
-    r.h.step();
-    if Arc::ptr_eq(&snap, r.h.state().link_snapshot().unwrap()) {
-        let t2 = r.h.state().play_view().unwrap().1;
-        assert_eq!(t2, (want + 20_000).min(u64::from(c.now_us) + LIVE_HOLD_US));
-    }
-    r.ui.advance_us(1_000_000);
-    r.h.step();
-    if Arc::ptr_eq(&snap, r.h.state().link_snapshot().unwrap()) {
-        let t3 = r.h.state().play_view().unwrap().1;
-        assert_eq!(t3, u64::from(c.now_us) + LIVE_HOLD_US, "capped");
-    }
+    // The UI clock alone moves it on, up to the cap: checked on a pair of
+    // frames that share one snapshot (retried until one does; review
+    // 2026-12-03: never skipped).
+    r.ui_step_on_same_snapshot(20_000, |base, t, cap| {
+        assert_eq!(t, (base + 20_000).min(cap), "the UI clock moves t");
+    });
+    r.ui_step_on_same_snapshot(1_000_000, |_, t, cap| {
+        assert_eq!(t, cap, "capped");
+    });
     let play = r.kind("play");
     assert!(
         play.iter()
@@ -411,18 +445,31 @@ fn g54_settles_until_the_stop_ack() {
     r.until_ready();
     r.load_example(0);
     r.click_play();
-    r.pump("playing", TICK_US, |r| r.stamp(1).is_some());
-    r.esc();
-    let mut saw_settling = false;
-    r.pump("idle", 1_000, |r| {
-        if matches!(r.h.state().playback(), Playback::Settling { id: 1 }) {
-            saw_settling = true;
-            assert!(r.h.state().busy(), "busy while settling");
-            assert!(r.h.state().gate().play.is_some(), "Play gated");
-        }
-        r.h.state().playback() == Playback::Idle
+    // Mid-note: the timeline holds a button at the shown time.
+    r.pump("a note held", TICK_US, |r| {
+        r.stamp(1).is_some() && r.h.state().play_view().is_some_and(|v| v.3.buttons != 0)
     });
-    assert!(saw_settling, "never settled");
+    // The controller's ACK is held back until the app is seen settling
+    // (review 2026-12-03: the end and the ACK could land between two app
+    // frames on a slow runner), then released.
+    r.mute();
+    r.esc();
+    r.pump("settling", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Settling { id: 1 })
+    });
+    assert!(r.h.state().busy(), "busy while settling");
+    assert!(r.h.state().gate().play.is_some(), "Play gated");
+    // Live view after STOP: nothing lit (the controller is neutral), the
+    // playhead held at a time the timeline holds a note.
+    r.h.step();
+    assert_ne!(
+        r.h.state().play_view().unwrap().3.buttons,
+        0,
+        "held at a note (the check below is not vacuous)"
+    );
+    assert!(r.has_label("Now: nothing"), "nothing lit after STOP");
+    r.unmute();
+    r.pump("idle", 1_000, |r| r.h.state().playback() == Playback::Idle);
     let play = r.kind("play");
     let settled = play
         .iter()
@@ -441,16 +488,12 @@ fn g54_settles_until_the_stop_ack() {
 /// of UI clock (`by=timeout`).
 #[test]
 fn g54_settle_times_out() {
-    use ocb_services::worker::Clock as _;
     let mut r = rig();
     r.until_ready();
     r.load_example(0);
     r.click_play();
     r.pump("playing", TICK_US, |r| r.stamp(1).is_some());
-    {
-        let now = r.clock.now_us();
-        r.backend.state().ports[0].mutes.push((now, None));
-    }
+    r.mute();
     r.esc();
     r.pump("settling", 1_000, |r| {
         matches!(r.h.state().playback(), Playback::Settling { id: 1 })
@@ -498,6 +541,7 @@ fn g54_second_play_never_uses_the_first_stamp() {
         assert_eq!(v.0, 2);
         if r.stamp(2).is_none() {
             assert_eq!(v.1, 0, "no stamp of play 2 yet: t = 0");
+            assert_eq!(v.2, 0, "play 2's own start");
             frames += 1;
         }
         r.stamp(2).is_some_and(|c| c.now_us > 0)
@@ -588,4 +632,35 @@ fn g54_settle_lives_in_logic() {
     assert!(code[drain..drain_end].contains("Playback::Settling { id };"));
     assert!(code[drain..drain_end].contains("play::settled_line("));
     assert_eq!(code.matches("play::settled_line(").count(), 1);
+}
+
+/// AC 6: the port leaving the listing while the play settles ends the
+/// settle with `by=port`.
+#[test]
+fn g54_settle_ends_when_the_port_goes() {
+    use ocb_services::worker::Clock as _;
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    r.click_play();
+    r.pump("playing", TICK_US, |r| r.stamp(1).is_some());
+    r.mute();
+    r.esc();
+    r.pump("settling", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Settling { id: 1 })
+    });
+    {
+        let now = r.clock.now_us();
+        let mut st = r.backend.state();
+        if let Some(w) = st.ports[0].present.last_mut() {
+            w.1 = Some(now);
+        }
+    }
+    r.pump("idle", 1_000, |r| r.h.state().playback() == Playback::Idle);
+    let play = r.kind("play");
+    assert!(
+        play.iter()
+            .any(|l| l.starts_with("settled id=1 after_us=") && l.ends_with(" by=port")),
+        "{play:?}"
+    );
 }

@@ -125,6 +125,19 @@ fn g53_full_live_look() {
     let chip = gamepad::locked_chip_rect(&hn.ctx, inner.right(), lay.tab);
     assert!((chip.right() - inner.right()).abs() < 0.01, "right-aligned");
     assert!((chip.bottom() - (lay.tab.bottom() - 3.0)).abs() < 0.01);
+    // The `chip-locked` padding: 8 pt each side of the text, 1 pt above
+    // and below the chip line.
+    let text_w = common::texts(&common::shapes_flat(&hn.output().shapes))
+        .into_iter()
+        .find(|(t, _, _)| t == live::CHIP_LOCKED)
+        .map(|(_, r, _)| r.width())
+        .unwrap();
+    assert!(
+        (chip.width() - (text_w.ceil() + 16.0)).abs() <= 1.0,
+        "chip width {} for text {text_w}",
+        chip.width()
+    );
+    assert!((chip.height() - (gamepad::CHIP_TEXT_HEIGHT + 2.0)).abs() < 0.01);
     let shape = flat
         .iter()
         .find_map(|f| match &f.shape {

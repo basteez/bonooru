@@ -1651,22 +1651,22 @@ impl App {
             self.play_worker_gone();
             return;
         }
-        let Some((view, phase)) = self.link_snapshot().map(|s| (s.play, s.phase)) else {
-            return;
-        };
+        let snapshot = self.link_snapshot().map(|s| (s.play, s.phase));
         let now = self.clock.now();
         // Story 6.5 D7: the play settles until the session's STOP is ACKed
-        // (or the port went, or the limit passed), then it is idle.
+        // (or the port went, or the limit passed), then it is idle. Before
+        // the snapshot check, so the limit holds without one (review
+        // 2026-12-03).
         if let Playback::Settling { id } = self.playback {
             let Some((end, since)) = self.settle else {
                 self.play_idle(None);
                 return;
             };
             let waited = now.saturating_sub(since);
-            let by = match phase {
-                ocb_core::link::Phase::Stopping if waited < play::SETTLE_LIMIT => return,
-                ocb_core::link::Phase::Stopping => SettledBy::Timeout,
-                ocb_core::link::Phase::Connected => SettledBy::Ack,
+            let by = match snapshot.map(|(_, p)| p) {
+                Some(ocb_core::link::Phase::Stopping) if waited < play::SETTLE_LIMIT => return,
+                Some(ocb_core::link::Phase::Stopping) => SettledBy::Timeout,
+                Some(ocb_core::link::Phase::Connected) => SettledBy::Ack,
                 _ => SettledBy::Port,
             };
             self.log
@@ -1674,6 +1674,9 @@ impl App {
             self.play_idle(Some(end));
             return;
         }
+        let Some((view, phase)) = snapshot else {
+            return;
+        };
         let (next, end) = self.playback.observe(&view);
         self.playback = next;
         if let Some(end) = end {
@@ -1720,8 +1723,10 @@ impl App {
             && let Some(a) = snap.play.active.filter(|a| a.id == run.id)
             && a.clock.is_some()
         {
-            run.held_t =
-                live::timeline_now(a.clock, snap.now_us, micros(now.saturating_sub(since)));
+            // Never backwards within a play (review 2026-12-03): a STATUS
+            // that arrived late would resync the extrapolated time back.
+            let t = live::timeline_now(a.clock, snap.now_us, micros(now.saturating_sub(since)));
+            run.held_t = run.held_t.max(t);
         }
         Some(run.held_t)
     }
@@ -2706,7 +2711,13 @@ impl eframe::App for App {
                 let t = self.live_t();
                 let play_head_us = self.play_view().map(|(_, _, us, _)| us);
                 if self.busy() {
-                    let (state, pitch) = match (t, self.play_run.as_ref()) {
+                    // Only while the play runs (review 2026-12-03): after
+                    // STOP the controller is neutral, the playhead holds.
+                    let running = matches!(
+                        self.playback,
+                        Playback::Requested { .. } | Playback::Playing { .. }
+                    );
+                    let (state, pitch) = match (t.filter(|_| running), self.play_run.as_ref()) {
                         (Some(t), Some(run)) => (
                             live::state_at(&run.events, t),
                             live::pitch_at(&run.events, t),

@@ -1520,5 +1520,12 @@ pub fn locked_chip_rect(ctx: &egui::Context, inner_right: f32, tab: Rect) -> Rec
     .rect
     .width()
     .ceil();
-    chip_rect(inner_right, tab, vec2(w, CHIP_TEXT_HEIGHT))
+    use theme::components::chip_keys_active::GAP_BOTTOM;
+    use theme::components::chip_locked::{PADDING_X, PADDING_Y};
+    let size = vec2(w, CHIP_TEXT_HEIGHT) + 2.0 * vec2(PADDING_X, PADDING_Y);
+    let bottom = tab.bottom() - GAP_BOTTOM;
+    Rect::from_min_max(
+        pos2(inner_right - size.x, bottom - size.y),
+        pos2(inner_right, bottom),
+    )
 }
