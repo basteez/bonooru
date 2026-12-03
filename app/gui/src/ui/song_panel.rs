@@ -33,6 +33,10 @@ pub struct SongPanelView<'a> {
     /// Focus this control in this frame (Story 5.12 AC 4): the one a rail
     /// icon stands for, or the collapse chevron for the expand chevron.
     pub focus: Option<RailItem>,
+    /// A countdown runs or a play is not idle (Story 6.4 D8): everything
+    /// after the collapse chevron is drawn disabled (egui's fade, no widget
+    /// interacts or takes the focus); the chevron still works.
+    pub locked: bool,
 }
 
 /// What the panel reports for the frame.
@@ -243,6 +247,9 @@ pub fn show(ui: &mut Ui, rect: Rect, view: &SongPanelView<'_>) -> SongPanelOutpu
             resp.request_focus();
         }
         out.collapse = resp.clicked();
+    }
+    if view.locked {
+        ui.disable();
     }
 
     // The file row: name (or "No song loaded") left, Open… pill right.

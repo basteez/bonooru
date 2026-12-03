@@ -53,7 +53,8 @@ const TICK_US: u64 = 25_000;
 /// while the worker thread runs in real time).
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A fresh temp dir for `settings.toml`, removed on drop.
+/// A fresh temp dir for `settings.toml` (`countdown_s = 0`, Story 6.4),
+/// removed on drop.
 struct Dir(PathBuf);
 
 impl Dir {
@@ -61,6 +62,8 @@ impl Dir {
         let d = std::env::temp_dir().join(format!("ocb-g48-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        // No countdown (Story 6.4): the confirm's lines stay as they are.
+        std::fs::write(d.join("settings.toml"), "countdown_s = 0\n").unwrap();
         Self(d)
     }
 
@@ -380,7 +383,11 @@ fn g48_click_enter_cancel_esc() {
             .count(),
         1
     );
-    assert!(d.text().is_none(), "nothing stored");
+    assert_eq!(
+        d.text().as_deref(),
+        Some("countdown_s = 0\n"),
+        "nothing stored"
+    );
 }
 
 /// AC 1, 6: Cmd/Ctrl+Enter opens the dialog with `trigger=shortcut` and
@@ -422,9 +429,12 @@ fn g48_dont_ask_again_and_reset() {
         r.until_line("confirm", "answered seq=1 answer=play dont_ask=true");
         r.until_line(
             "settings",
-            "saved song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=true",
+            "saved song_rail=false countdown_s=0 preview_volume=80 skip_ready_confirm=true",
         );
-        assert_eq!(d.text().as_deref(), Some("skip_ready_confirm = true\n"));
+        assert_eq!(
+            d.text().as_deref(),
+            Some("countdown_s = 0\nskip_ready_confirm = true\n")
+        );
         r.until_idle();
         // The next Play: no dialog, played at once.
         r.click_play();
@@ -436,7 +446,7 @@ fn g48_dont_ask_again_and_reset() {
     let mut r = rig(&d);
     assert!(r.has(
         "settings",
-        "loaded song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=true"
+        "loaded song_rail=false countdown_s=0 preview_volume=80 skip_ready_confirm=true"
     ));
     r.ready_with_song();
     r.click_play();
@@ -450,9 +460,12 @@ fn g48_dont_ask_again_and_reset() {
     r.click(Role::Button, settings_modal::RESET_CONFIRM);
     r.until_line(
         "settings",
-        "saved song_rail=false countdown_s=3 preview_volume=80 skip_ready_confirm=false",
+        "saved song_rail=false countdown_s=0 preview_volume=80 skip_ready_confirm=false",
     );
-    assert_eq!(d.text().as_deref(), Some("skip_ready_confirm = false\n"));
+    assert_eq!(
+        d.text().as_deref(),
+        Some("countdown_s = 0\nskip_ready_confirm = false\n")
+    );
     assert!(r.h.query_by_label(settings_modal::READY_ASKED).is_some());
     r.click(Role::Button, settings_modal::CLOSE);
     assert!(!r.h.state().settings_open());
@@ -483,7 +496,7 @@ fn g48_tick_and_cancel_is_not_stored() {
         r.h.step();
     }
     assert!(r.kind("settings").iter().all(|l| !l.starts_with("saved ")));
-    assert!(d.text().is_none());
+    assert_eq!(d.text().as_deref(), Some("countdown_s = 0\n"), "unchanged");
     assert!(!r.h.state().ui_settings().skip_ready_confirm);
     assert_eq!(r.starts(), 0);
 }

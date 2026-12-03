@@ -2,7 +2,7 @@
 //! and what is drawn), STOP's idle look and focus ring, the safety note,
 //! the AccessKit nodes, the copy and the purity of `src/stop.rs`. Checked
 //! on the frame shapes and the AccessKit tree at 1024 × 680 and 1280 × 800,
-//! ppp 1 and 2.
+//! ppp 1 and 2. G.50 (Story 6.4 AC 4): STOP's live look and its hover.
 
 #![allow(
     clippy::unwrap_used,
@@ -519,4 +519,136 @@ fn g19_model_has_no_egui() {
     .unwrap();
     assert!(src.contains("pub fn requested_line("), "the right file");
     assert_eq!(hits(&src), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------- G.50
+//
+// Story 6.4: STOP's live look (`button-stop-live`) while a countdown runs
+// or a play is not idle.
+
+/// The bar alone over the bottom region of a 1280×800 screen, STOP live;
+/// the pointer at `pointer` (if any).
+fn live_bar(ppp: f32, pointer: Option<egui::Pos2>) -> Harness<'static, Rect> {
+    let mut h = Harness::builder()
+        .with_size(vec2(1280.0, 800.0))
+        .with_pixels_per_point(ppp)
+        .with_context_setup(ocb_app::setup)
+        .build_ui_state(
+            |ui, drawn: &mut Rect| {
+                let b = regions(ui.max_rect()).bottom;
+                *drawn = b;
+                let _ = bottom_bar::show(
+                    ui,
+                    b,
+                    &bottom_bar::BarView {
+                        stop_live: true,
+                        ..bottom_bar::BarView::default()
+                    },
+                );
+            },
+            Rect::NOTHING,
+        );
+    h.run();
+    if let Some(p) = pointer {
+        h.event(egui::Event::PointerMoved(p));
+        h.run();
+    }
+    h
+}
+
+/// The STOP rect of a bar drawn over `b`.
+fn live_stop_rect(h: &Harness<'_, Rect>) -> Rect {
+    bottom_bar::layout(*h.state(), bottom_bar::stop_width(&h.ctx)).stop
+}
+
+/// G.50: ember fill (no border, no 75 % fade), the ember glow under it,
+/// the ■, "STOP" and "Esc" in `on-ember` (the sub-line at 85 %).
+#[test]
+fn g50_stop_live_look() {
+    use ocb_app::ui::paint::feather_from_css_blur;
+    use theme::components::button_stop_live as live;
+    for ppp in PPPS {
+        let ctx = format!("ppp {ppp}");
+        let h = live_bar(ppp, None);
+        let stop = live_stop_rect(&h);
+        let flat = common::shapes_flat(&h.output().shapes);
+        let fills: Vec<_> = flat
+            .iter()
+            .filter_map(|f| match &f.shape {
+                Shape::Rect(r) if r.blur_width == 0.0 && common::rect_eq(r.rect, stop, 0.01) => {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), 1, "{ctx}: one STOP frame, no border rect");
+        assert_eq!(fills[0].fill, theme::EMBER, "{ctx}: ember, full opacity");
+        assert_eq!(fills[0].stroke.width, 0.0, "{ctx}: no border");
+        assert_eq!(fills[0].corner_radius, theme::corner(12.0), "{ctx}");
+        assert_eq!(live::FILL, theme::EMBER);
+        // The glow: one blurred ember rect under STOP, painted before it.
+        let glows: Vec<_> = flat
+            .iter()
+            .filter(|f| {
+                matches!(&f.shape, Shape::Rect(r)
+                if r.blur_width > 0.0 && positive_overlap(r.rect, stop))
+            })
+            .collect();
+        assert_eq!(glows.len(), 1, "{ctx}: one glow");
+        let Shape::Rect(g) = &glows[0].shape else {
+            unreachable!()
+        };
+        assert_eq!(g.fill, live::GLOW_COLOR, "{ctx}: ember glow");
+        assert_eq!(
+            g.blur_width,
+            f32::from(feather_from_css_blur(theme::glow::STOP_LIVE)),
+            "{ctx}: blur 18 px"
+        );
+        let fill_index = flat
+            .iter()
+            .find(|f| matches!(&f.shape, Shape::Rect(r) if r.fill == theme::EMBER && r.blur_width == 0.0))
+            .unwrap()
+            .index;
+        assert!(glows[0].index < fill_index, "{ctx}: glow under the fill");
+        // The ■ in on-ember at left + 22.
+        let sym: Vec<Rect> = flat
+            .iter()
+            .filter_map(|f| match &f.shape {
+                Shape::Rect(r) if r.fill == theme::ON_EMBER => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sym.len(), 1, "{ctx}: one symbol");
+        assert!((sym[0].left() - (stop.left() + 22.0)).abs() <= 0.5, "{ctx}");
+        let label = text(&flat, stop::STOP_LABEL);
+        let sub = text(&flat, stop::STOP_SUB);
+        assert!(close(drawn_color(label), theme::ON_EMBER), "{ctx}: label");
+        assert!(
+            close(drawn_color(sub), theme::ON_EMBER.gamma_multiply(0.85)),
+            "{ctx}: sub"
+        );
+        // No idle frame.
+        assert!(
+            !flat.iter().any(|f| matches!(&f.shape, Shape::Rect(r)
+                if r.fill == faded(theme::STOP_IDLE_FILL, theme::components::STOP_IDLE_OPACITY))),
+            "{ctx}: no idle look"
+        );
+    }
+}
+
+/// G.50: hover tints the live fill with the shared state layer.
+#[test]
+fn g50_stop_live_hover() {
+    use ocb_app::ui::paint::ButtonState;
+    let h = live_bar(1.0, None);
+    let stop = live_stop_rect(&h);
+    let h = live_bar(1.0, Some(stop.center()));
+    let flat = common::shapes_flat(&h.output().shapes);
+    let want = ButtonState::Hovered.tint(theme::EMBER);
+    assert_ne!(want, theme::EMBER);
+    assert!(
+        flat.iter().any(|f| matches!(&f.shape, Shape::Rect(r)
+            if r.fill == want && common::rect_eq(r.rect, stop, 0.01))),
+        "hovered fill"
+    );
 }

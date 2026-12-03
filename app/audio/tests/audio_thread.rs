@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use ocb_audio::fake::{FAKE_RATE, FakeControl};
 use ocb_audio::{AudioHandle, Event, QUEUE, spawn};
-use ocb_core::preview::{RELEASE_US, Tone};
+use ocb_core::preview::{RELEASE_US, Tone, WOOD_BLOCK_US};
 
 fn tones() -> Vec<Tone> {
     vec![
@@ -442,4 +442,60 @@ fn g37_set_volume_while_playing() {
     assert_eq!(fake.plays(), 2);
     assert!(h.shut_down(Duration::from_secs(5)));
     assert!(!h.try_set_volume(0.5));
+}
+
+/// C.50 (Story 6.4 AC 3): a countdown tick is a play of its own id: it
+/// opens the output when needed, replaces a playing preview (no `Stopped`
+/// for it, as a new `Play`), plays the wood block from 0 at the volume
+/// given, and ends after `WOOD_BLOCK_US`.
+#[test]
+fn c50_tick_plays_the_wood_block() {
+    let (mut h, fake) = rig();
+    assert!(h.try_tick(1, 0.6));
+    assert_eq!(next(&h), opened());
+    assert_eq!(next(&h), Event::Started { id: 1, from_us: 0 });
+    assert_eq!(fake.plays(), 1);
+    assert!((fake.volume() - 0.6).abs() < f32::EPSILON);
+    fake.advance_us(WOOD_BLOCK_US);
+    assert_eq!(
+        next(&h),
+        Event::Ended {
+            id: 1,
+            at_us: WOOD_BLOCK_US
+        }
+    );
+    // A tick while a preview plays replaces it.
+    assert!(h.try_play(2, tones(), 0, 0.8));
+    assert_eq!(next(&h), Event::Started { id: 2, from_us: 0 });
+    fake.advance_us(100_000);
+    assert!(h.try_tick(3, 0.8));
+    assert_eq!(next(&h), Event::Started { id: 3, from_us: 0 });
+    assert_eq!(h.position_us(), 0);
+    assert_eq!(fake.plays(), 3);
+    assert_eq!(fake.opens(), 1);
+    fake.advance_us(WOOD_BLOCK_US);
+    assert_eq!(
+        next(&h),
+        Event::Ended {
+            id: 3,
+            at_us: WOOD_BLOCK_US
+        }
+    );
+    // A full queue refuses the tick: the thread is held inside the stop of
+    // a playing preview, so nothing after the stop is taken (FIFO).
+    assert!(h.try_play(5, tones(), 0, 0.8));
+    assert_eq!(next(&h), Event::Started { id: 5, from_us: 0 });
+    fake.hold_stops();
+    assert!(h.try_stop());
+    let mut refused = false;
+    for i in 0..=QUEUE {
+        if !h.try_tick(10 + u64::try_from(i).unwrap(), 0.8) {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "a full queue refuses the tick");
+    fake.release_stops();
+    assert!(h.shut_down(Duration::from_secs(5)));
+    assert!(!h.try_tick(4, 0.8));
 }

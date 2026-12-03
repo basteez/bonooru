@@ -264,12 +264,19 @@ pub fn inline_hint(ui: &mut Ui, rect: Rect, text: &str) -> Response {
 /// Enter with focus or an AccessKit click (Space never reaches it: the
 /// frame start consumes it, `ui::keyboard`). The focus ring is painted at full
 /// opacity. One `Role::Button` node "Stop" with the description "Esc stops
-/// at any time.". Epic 6 adds the live look.
-pub fn stop_button(ui: &mut Ui, rect: Rect) -> Response {
+/// at any time.". Story 6.4: with `live` (a countdown runs or a play is
+/// not idle) the `button-stop-live` look instead (ember fill, on-ember
+/// foreground, the ember glow, no border, no fade); same id and node.
+pub fn stop_button(ui: &mut Ui, rect: Rect, live: bool) -> Response {
     use crate::stop::{STOP_A11Y_DESCRIPTION, STOP_A11Y_NAME};
     let resp = ui.interact(rect, super::bottom_bar::stop_id(), Sense::click());
     if ui.is_rect_visible(rect) {
-        paint_stop(ui, rect, ButtonState::of(&resp, true));
+        let state = ButtonState::of(&resp, true);
+        if live {
+            paint_stop_live(ui, rect, state);
+        } else {
+            paint_stop(ui, rect, state);
+        }
     }
     paint::paint_focus_ring(ui, &resp, theme::rounded::XL, false);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, STOP_A11Y_NAME));
@@ -282,6 +289,45 @@ pub fn stop_button(ui: &mut Ui, rect: Rect) -> Response {
 /// sense, no node, never focusable): the gallery's state samples.
 pub fn stop_button_preview(ui: &mut Ui, rect: Rect, state: ButtonState) {
     paint_stop(ui, rect, state);
+}
+
+/// STOP's live look in a given pointer state over `rect`, painted only:
+/// the gallery's sample (Story 6.4).
+pub fn stop_button_live_preview(ui: &mut Ui, rect: Rect, state: ButtonState) {
+    paint_stop_live(ui, rect, state);
+}
+
+/// STOP's live look (`button-stop-live`, Story 6.4) in `state`: the ember
+/// glow, the ember fill tinted by the state layer, the ■ and the labels in
+/// `on-ember`, the sub-line at 85 %; no border, no fade.
+fn paint_stop_live(ui: &Ui, rect: Rect, state: ButtonState) {
+    use crate::stop::{STOP_LABEL, STOP_SUB};
+    use theme::components::big_button::{ICON_GAP, ICON_SIZE, PADDING_X, SUB_OPACITY};
+    use theme::components::button_stop_live as live;
+    let painter = ui.painter();
+    let ppp = ui.ctx().pixels_per_point();
+    paint::paint_glow(
+        painter,
+        rect,
+        live::RADIUS,
+        theme::glow::STOP_LIVE,
+        live::GLOW_COLOR,
+    );
+    painter.rect_filled(rect, theme::corner(live::RADIUS), state.tint(live::FILL));
+    let icon = Rect::from_min_size(
+        egui::pos2(rect.left() + PADDING_X, rect.center().y - ICON_SIZE / 2.0),
+        vec2(ICON_SIZE, ICON_SIZE),
+    );
+    symbols::paint_symbol(painter, icon, Symbol::Stop, live::FG, ppp);
+    let sub_color = live::FG.gamma_multiply(SUB_OPACITY);
+    let label = paint::layout_line(ui.ctx(), &theme::BUTTON_LG, STOP_LABEL, live::FG);
+    let sub = paint::layout_line(ui.ctx(), &theme::BUTTON_LG_SUB, STOP_SUB, sub_color);
+    let x = icon.right() + ICON_GAP;
+    let block_h = label.rect.height() + sub.rect.height();
+    let top = rect.center().y - block_h / 2.0;
+    let label_h = label.rect.height();
+    painter.galley(egui::pos2(x, top), label, live::FG);
+    painter.galley(egui::pos2(x, top + label_h), sub, sub_color);
 }
 
 /// STOP's idle look (`button-stop-idle`) in `state`: fill and border tinted

@@ -220,3 +220,69 @@ fn c41_synth_position() {
     assert_eq!(s.position_frames(), 480);
     assert_eq!(s.rate(), RATE);
 }
+
+// ---------------------------------------------------------------- C.49
+
+/// Every sample of one wood-block tick at `rate`.
+fn wood_block(rate: u32) -> Vec<f32> {
+    let mut s = Synth::wood_block(rate);
+    let mut out = Vec::new();
+    let mut buf = [0.0f32; 777];
+    loop {
+        let n = s.fill(&mut buf);
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    assert!(s.finished(), "finished after the last sample");
+    out
+}
+
+fn energy(s: &[f32]) -> f64 {
+    s.iter().map(|v| f64::from(*v) * f64::from(*v)).sum()
+}
+
+/// C.49 (Story 6.4 AC 3): the countdown tick is a short, decaying,
+/// deterministic, bounded wood-block sound around `WOOD_BLOCK_HZ`.
+#[test]
+fn c49_wood_block_tick() {
+    for rate in [44_100u32, 48_000] {
+        let a = wood_block(rate);
+        assert_eq!(a, wood_block(rate), "deterministic at {rate}");
+        let len = (u128::from(preview::WOOD_BLOCK_US) * u128::from(rate) / 1_000_000) as usize;
+        assert_eq!(a.len(), len, "ends after WOOD_BLOCK_US at {rate}");
+        assert!(a.iter().all(|v| v.is_finite()), "finite at {rate}");
+        let p = peak(&a);
+        assert!(p > 0.1, "not silent at {rate}: peak {p}");
+        assert!(p < 0.9, "bounded at {rate}: peak {p}");
+        let w = rate as usize / 50; // 20 ms
+        let first = energy(&a[..w]);
+        let last = energy(&a[a.len() - w..]);
+        assert!(last < 0.05 * first, "decays at {rate}: {last} vs {first}");
+        // Zero crossings over the first 20 ms after the 3 ms click.
+        let skip = rate as usize * 3 / 1000;
+        let win = &a[skip..skip + w];
+        let crossings = win
+            .windows(2)
+            .filter(|p| (p[0] < 0.0) != (p[1] < 0.0))
+            .count();
+        let hz = crossings as f64 / 2.0 / 0.02;
+        assert!(
+            (hz - preview::WOOD_BLOCK_HZ).abs() <= 0.15 * preview::WOOD_BLOCK_HZ,
+            "dominant frequency {hz} Hz at {rate}"
+        );
+    }
+}
+
+/// C.49: a chunked render equals a one-chunk render (each sample is a
+/// function of its time).
+#[test]
+fn c49_wood_block_chunks() {
+    let whole = wood_block(RATE);
+    let mut s = Synth::wood_block(RATE);
+    let mut out = vec![0.0f32; whole.len() + 10];
+    let n = s.fill(&mut out);
+    assert_eq!(n, whole.len());
+    assert_eq!(&out[..n], &whole[..]);
+}

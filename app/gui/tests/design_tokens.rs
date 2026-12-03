@@ -1795,3 +1795,67 @@ fn g3_checkbox_tokens() {
         "13.5 pt (`.cbox{{font-size:13.5px}}`)"
     );
 }
+
+/// Story 6.4: `components.button-stop-live`, `components.countdown-veil`
+/// and `components.countdown-numeral` against the theme (the halo's blur,
+/// the 8 copies and the sub-line style are from DESIGN.md:740 and the mock
+/// `.cd-num` / `.cd-sub`).
+#[test]
+fn g3_stop_live_and_countdown_tokens() {
+    use theme::components::{button_stop_live as live, countdown as cd};
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .trim_matches('\'')
+            .to_owned()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    assert_eq!(colour(&field("button-stop-live", "background")), live::FILL);
+    assert_eq!(colour(&field("button-stop-live", "foreground")), live::FG);
+    let glow = field("button-stop-live", "glow");
+    assert_eq!(
+        colour(glow.split_whitespace().last().unwrap()),
+        live::GLOW_COLOR
+    );
+    assert!(glow.contains(&format!("blur {}px", theme::glow::STOP_LIVE)));
+    assert_eq!(field("button-stop-live", "radius"), "{rounded.xl}");
+    assert!((live::RADIUS - theme::rounded::XL).abs() < f32::EPSILON);
+    assert_eq!(colour(&field("countdown-veil", "background")), cd::VEIL);
+    assert_eq!(colour(&field("countdown-numeral", "color")), cd::NUMERAL);
+    assert_eq!(
+        field("countdown-numeral", "typography"),
+        "{typography.countdown}"
+    );
+    let outline = field("countdown-numeral", "outline");
+    let (w, c) = outline.split_once(' ').unwrap();
+    assert_eq!(
+        (px(w, &outline), colour(c)),
+        (cd::OUTLINE_WIDTH, cd::OUTLINE)
+    );
+    assert!(field("countdown-numeral", "halo").contains("{colors.amber-glow}"));
+    assert_eq!(cd::HALO, theme::AMBER_GLOW);
+    assert_eq!(cd::OUTLINE_COPIES, 8);
+    assert_eq!((cd::HALO_BLUR, cd::SUB_GAP), (24, 4.0));
+    assert_eq!(
+        (cd::SUB_STYLE.size, cd::SUB_STYLE.weight),
+        (14.0, 600.0),
+        "14 px semibold"
+    );
+    assert_eq!(cd::SUB, theme::TEXT);
+}

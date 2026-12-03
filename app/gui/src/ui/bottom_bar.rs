@@ -124,6 +124,9 @@ pub struct BarView<'a> {
     pub listen_enabled: bool,
     /// The preview is starting or playing (Listen stops it).
     pub listen_playing: bool,
+    /// A countdown runs or a play is not idle: STOP's live look (Story
+    /// 6.4).
+    pub stop_live: bool,
 }
 
 /// What the bar reports for the frame.
@@ -148,7 +151,7 @@ pub fn show(ui: &mut Ui, bar: Rect, view: &BarView<'_>) -> BottomBarOutput {
     let play = widgets::play_start_button(ui, l.play_start, &view.play_start);
     let listen = widgets::listen_button(ui, l.listen, view.listen_enabled, view.listen_playing);
     safety_note(ui, l.safety);
-    let resp = widgets::stop_button(ui, l.stop);
+    let resp = widgets::stop_button(ui, l.stop, view.stop_live);
     BottomBarOutput {
         stop_clicked: resp.clicked(),
         listen_clicked: view.listen_enabled && listen.clicked(),
