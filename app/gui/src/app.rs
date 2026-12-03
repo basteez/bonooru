@@ -1731,9 +1731,10 @@ impl App {
         Some(run.held_t)
     }
 
-    /// The play shown now as (id, timeline µs, song µs, state), while a
-    /// play is not idle (Story 6.5; test hook, read only: the time last
-    /// computed by a frame).
+    /// The play as (id, timeline µs, song µs, the timeline's state at that
+    /// time), while a play is not idle (Story 6.5; test hook, read only:
+    /// the time last computed by a frame; the panel itself is neutral once
+    /// STOP is asked for).
     #[must_use]
     pub fn play_view(&self) -> Option<(u64, u64, u64, ocb_core::protocol::State)> {
         let run = self.play_run.as_ref()?;

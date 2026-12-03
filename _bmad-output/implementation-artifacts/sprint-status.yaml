@@ -228,7 +228,7 @@ action_items:
   - id: E4-A5
     source: epic-4-retrospective
     action: Release and STOP logic lives in App::logic, never only in ui (eframe skips ui for hidden or occluded windows); applies to Epic 6 Resume and STOP
-    status: in-progress # applied in 6.1 (playback transitions and the STOP retry in App::logic via play_drain); 6.2 adds no release/STOP code (Play starts from ui input as in 6.1); 6.4: the countdown's ticks, drop check and fire in App::logic (countdown_drain), the STOP cancel on request_stop, G.51 source assertion; open for 6.6 Resume
+    status: in-progress # applied in 6.1 (playback transitions and the STOP retry in App::logic via play_drain); 6.2 adds no release/STOP code (Play starts from ui input as in 6.1); 6.4: the countdown's ticks, drop check and fire in App::logic (countdown_drain), the STOP cancel on request_stop, G.51 source assertion; 6.5: the settle after STOP (Settling until the ACK, 500 ms bound) in App::logic (play_drain), G.54 source assertion; open for 6.6 Resume
   - id: E4-A6
     source: epic-4-retrospective
     action: Before the story that adds them, verify the Epic 5 dependencies online - midly licence against deny.toml, libasound2-dev in Linux CI for rodio/cpal, rfd's Linux backend
@@ -240,23 +240,23 @@ action_items:
   - id: E5-A2
     source: epic-5-retrospective
     action: E4-A6 sharpened - for each new crate check /crates/<name>/<exact version>/dependencies and the Cargo.lock diff (new entries), recorded in the Dev Notes
-    status: in-progress # 6.1, 6.2, 6.3, 6.4: no new crate, Cargo.lock unchanged (recorded in each story); kept as a rule for Epic 6
+    status: in-progress # 6.1, 6.2, 6.3, 6.4, 6.5: no new crate, Cargo.lock unchanged (recorded in each story); kept as a rule for Epic 6
   - id: E5-A3
     source: epic-5-retrospective
     action: A red proof that cannot go red (race, unobservable order) is declared with its reason and an alternative (deterministic seam or source assertion); the review accepts it explicitly
-    status: in-progress # 6.1: declared bad_event/start_refused/local: and the STOP-retry test with reasons; G.44 logic check as a declared alternative; 6.2: 40 proofs, three review fixes declared (too-short slice guard, cursor_taken, then tested picker); 6.3: 38 + V1-V5 proofs, declared: STOP-frame guard, toggle arming, g12 Tab widening, V5 Esc path, R9 label height; 6.4: 66 proofs (50 + 16 after two reviews), declared: tick id counter, too-short slice before the countdown, shown-start race, repaint on every pass, first tick in begin_play, tick held while a preview stop is resent
+    status: in-progress # 6.1: declared bad_event/start_refused/local: and the STOP-retry test with reasons; G.44 logic check as a declared alternative; 6.2: 40 proofs, three review fixes declared (too-short slice guard, cursor_taken, then tested picker); 6.3: 38 + V1-V5 proofs, declared: STOP-frame guard, toggle arming, g12 Tab widening, V5 Esc path, R9 label height; 6.4: 66 proofs (50 + 16 after two reviews), declared: tick id counter, too-short slice before the countdown, shown-start race, repaint on every pass, first tick in begin_play, tick held while a preview stop is resent; 6.5: 51 + 9 proofs after review 1, declared: live_t id filter, 16 ms repaint, monotonic playhead, settle without a snapshot, drop highlight, gear guard, two sim smoke tests
   - id: E5-A4
     source: epic-5-retrospective
     action: Every async result carries a generation or sequence id naming the request it answers; review checklist item for Epic 6 (streamer, STATUS, countdown, Resume)
-    status: in-progress # 6.1: play id in WorkerCommand::Play and LinkSnapshot.play (active, last_end), app compares ids; checked in both 6.1 reviews; 6.2: nothing new asynchronous, play id unchanged (both 6.2 reviews); 6.3: confirm dialog id derived from a per-request seq, app reads only the pending seq's outcome (both 6.3 reviews); 6.4: countdown seq in every countdown line, only the pending countdown ticks/cancels/fires, tick audio ids from the preview counter (review 1)
+    status: in-progress # 6.1: play id in WorkerCommand::Play and LinkSnapshot.play (active, last_end), app compares ids; checked in both 6.1 reviews; 6.2: nothing new asynchronous, play id unchanged (both 6.2 reviews); 6.3: confirm dialog id derived from a per-request seq, app reads only the pending seq's outcome (both 6.3 reviews); 6.4: countdown seq in every countdown line, only the pending countdown ticks/cancels/fires, tick audio ids from the preview counter (review 1); 6.5: the STATUS clock is stamped per play id (ActivePlay.clock, only after a STATUS covered that play's START, Session::start_covered), the app uses only the stamp whose id is its run's (review 1)
   - id: E5-A5
     source: epic-5-retrospective
     action: Review decisions that change an AC or D-note are listed in an 'AC changed' section of the PR body
-    status: in-progress # 6.1: PR body has an 'AC changed' section (D2, D8, D11, D12, AC 8); 6.2: AC 1, 3, 4, 7 and D2-D4, D7; 6.3: AC 3 and D3 (STOP-frame Play stores nothing); 6.4: AC 1, D1, D2, D8, D9 (review 1)
+    status: in-progress # 6.1: PR body has an 'AC changed' section (D2, D8, D11, D12, AC 8); 6.2: AC 1, 3, 4, 7 and D2-D4, D7; 6.3: AC 3 and D3 (STOP-frame Play stores nothing); 6.4: AC 1, D1, D2, D8, D9 (review 1); 6.5: AC 4, D3, D7 (review 1)
   - id: E5-A6
     source: epic-5-retrospective
     action: Bookkeeping at story close - tasks ticked, retro action statuses updated in sprint-status
-    status: in-progress # 6.1, 6.2, 6.3, 6.4: tasks ticked, sprint-status and retro statuses updated at story close
+    status: in-progress # 6.1, 6.2, 6.3, 6.4, 6.5: tasks ticked, sprint-status and retro statuses updated at story close
   - id: E5-A7
     source: epic-5-retrospective
     action: Bench session - H.41 step 2 (Bluetooth/wired headphones) on macOS, then H.29-H.31 in the Linux VM (H.30 first); after Epic 6 or during it

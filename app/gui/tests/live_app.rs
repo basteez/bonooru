@@ -329,7 +329,10 @@ impl Rig {
     fn unmute(&self) {
         use ocb_services::worker::Clock as _;
         let now = self.clock.now_us();
-        if let Some(m) = self.backend.state().ports[0].mutes.last_mut() {
+        let mut st = self.backend.state();
+        let open = st.ports[0].mutes.iter_mut().rev().find(|w| w.1.is_none());
+        assert!(open.is_some(), "no open mute");
+        if let Some(m) = open {
             m.1 = Some(now);
         }
     }
@@ -652,7 +655,9 @@ fn g54_settle_ends_when_the_port_goes() {
     {
         let now = r.clock.now_us();
         let mut st = r.backend.state();
-        if let Some(w) = st.ports[0].present.last_mut() {
+        let open = st.ports[0].present.iter_mut().rev().find(|w| w.1.is_none());
+        assert!(open.is_some(), "the port is not listed");
+        if let Some(w) = open {
             w.1 = Some(now);
         }
     }

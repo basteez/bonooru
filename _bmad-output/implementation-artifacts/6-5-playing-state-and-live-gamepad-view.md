@@ -254,6 +254,12 @@ Proofs of the review fixes (specs `spec65e`, `spec65f`; A1, A2, A4–A6, A12 rer
 | A15 | port gone → `by=ack` | g54_settle_ends_when_the_port_goes | RED (assertion), as expected |
 | U12 | `chip_locked.PADDING_X` 10 | g53_full_live_look | RED (assertion), as expected |
 
+### Review 2 (2026-12-03, fresh subagent on the fix commit; no high or medium finding)
+
+- The test helpers `unmute()` and the port-gone block assert that an open window exists before closing it (as `FakePort::unmute_at`).
+- New proof U13 for the chip-height assertion (`chip_locked.PADDING_Y` 2 → G.53 RED (assertion), as expected).
+- `play_view()`'s doc says it returns the timeline's state at the held time (the panel is neutral after STOP).
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -276,3 +282,4 @@ Proofs of the review fixes (specs `spec65e`, `spec65f`; A1, A2, A4–A6, A12 rer
 - 2026-12-03: Story 6.5 created (ready-for-dev).
 - 2026-12-03: implemented (dev), red proofs 51/51 after four test fixes; status review.
 - 2026-12-03: review 1 fixes (deterministic settle tests, same-snapshot UI-clock check, live view neutral after STOP, monotonic playhead, settle limit without a snapshot, `by=port` test, chip padding tokens); AC 4, D3, D7 amended.
+- 2026-12-03: review 2 fixes (helper asserts, U13, test-hook doc).
