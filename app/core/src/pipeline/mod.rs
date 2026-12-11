@@ -14,4 +14,5 @@ pub use fit::{
 pub(crate) use timing::button_bit;
 pub use timing::{
     CompileReport, Compiled, NoteRef, SongHit, T_US_LIMIT, TimedState, Timeline, compile,
+    song_offset_us,
 };

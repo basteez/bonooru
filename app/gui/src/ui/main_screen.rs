@@ -69,6 +69,11 @@ pub struct SongView<'a> {
     /// The countdown overlay over the note-view card, while one runs
     /// (Story 6.4 D6).
     pub countdown: Option<super::countdown::CountdownView>,
+    /// The play's song position while a play is not idle (Story 6.5): the
+    /// playhead and the header time, and the Roll follows it.
+    pub play_head_us: Option<u64>,
+    /// The Settings gear is disabled (while a play is not idle, Story 6.5).
+    pub gear_locked: bool,
 }
 
 /// What the preview controls show (Story 5.11).
@@ -105,7 +110,7 @@ pub fn show_with(
         ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id.name()), |ui| {
             paint_region(ui, id, rect, card);
             if id == RegionId::Status {
-                out.status = status_strip::show(ui, rect, leds);
+                out.status = status_strip::show_with(ui, rect, leds, !song.gear_locked);
             }
             if id == RegionId::Song && rail {
                 out.rail = song_rail::show(
@@ -144,7 +149,12 @@ pub fn show_with(
                         roll: song.roll,
                         view: song.view,
                         cursor_us: song.cursor_us,
-                        preview: song.preview,
+                        // The play's position wins (no preview runs while a
+                        // play is not idle, Story 6.1 D12).
+                        preview: PreviewView {
+                            playhead_us: song.play_head_us.or(song.preview.playhead_us),
+                            ..song.preview
+                        },
                     },
                 );
                 // Over the note view only, after it (on top in hit-testing).

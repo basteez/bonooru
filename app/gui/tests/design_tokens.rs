@@ -854,7 +854,6 @@ fn g3_glow_tokens() {
 /// Components whose `glow` string is not a Shadow blur.
 const GLOW_WITHOUT_BLUR: &[&str] = &[
     "note-bar-selected",
-    "gamepad-control-lit",
     "gamepad-panel-focused",
     "button-disabled",
 ];
@@ -1858,4 +1857,59 @@ fn g3_stop_live_and_countdown_tokens() {
         "14 px semibold"
     );
     assert_eq!(cd::SUB, theme::TEXT);
+}
+
+/// Story 6.5: `chip-locked` and `gamepad-control-lit` from DESIGN.md (the
+/// lit glow's blur is in `g3_glow_tokens`).
+#[test]
+fn g3_live_view_tokens() {
+    use theme::components::{chip_locked as chip, gamepad_control_lit as lit};
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |group: &str, key: &str| -> String {
+        groups
+            .get(group)
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.{group}.{key} missing in DESIGN.md"))
+            .trim_matches('\'')
+            .to_owned()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .trim_matches('\'')
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    assert_eq!(colour(&field("chip-locked", "background")), chip::FILL);
+    assert_eq!(
+        colour(&field("chip-locked", "foreground")),
+        chip::FOREGROUND
+    );
+    let border = field("chip-locked", "border");
+    assert!(border.starts_with("1px "), "{border}");
+    assert!((chip::BORDER_WIDTH - 1.0).abs() < f32::EPSILON);
+    assert_eq!(
+        colour(border.split_whitespace().last().unwrap()),
+        chip::BORDER
+    );
+    assert_eq!(field("chip-locked", "radius"), "{rounded.full}");
+    assert!((chip::RADIUS - theme::rounded::FULL).abs() < f32::EPSILON);
+    assert_eq!(
+        colour(&field("gamepad-control-lit", "background")),
+        lit::FILL
+    );
+    assert_eq!(
+        colour(&field("gamepad-control-lit", "foreground")),
+        lit::FOREGROUND
+    );
+    let glow = field("gamepad-control-lit", "glow");
+    assert_eq!(colour(glow.split_whitespace().last().unwrap()), lit::GLOW);
 }
