@@ -4,7 +4,7 @@ baseline_commit: 282c6bc
 
 # Story 6.6: Interruption banner and Resume
 
-Status: ready-for-dev
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -196,26 +196,185 @@ No library change: egui/eframe/kittest 0.37, `opener` 0.8.5 (default features of
 
 ## Tasks / Subtasks
 
-- [ ] Task 1: Core abort cause (AC 1): `ControllerAborted { event }`, sim tests updated, `abort_cause.rs` (C.52)
-- [ ] Task 2: Worker watchdog (AC 2, 5, 10): `Watchdog`, `PlayEndReason::Watchdog`, `watch_play`, `play watchdog` line (C.52)
-- [ ] Task 3: Details request (AC 9): `ProfileRequest::OpenFolder`, `ProfileOutcome::FolderOpened` (C.52)
-- [ ] Task 4: Model (AC 4, 6, 7): `interruption.rs`, `song::resume_point`, `PlayTrigger::Resume`, `StopSource::Stall` (G.55)
-- [ ] Task 5: Banner view (AC 8): `BannerView`, Resume/Dismiss/Details, `banner_primary`, `text_link`, tokens (G.56, G.3)
-- [ ] Task 6: App (AC 3, 4, 5, 7, 9, 10): `Banner` state and lines, `play_idle_with`, cursor rule, stall end, countdown banner, Resume/Dismiss/Details wiring, song change closes (G.57; changed rows)
-- [ ] Task 7: Docs (test-plan C.52, G.55–G.57, H.49 and notes; link-protocol app rule; README; EXPERIENCE; DESIGN); red proofs with `tools/red-proof.sh`; all green (fmt, clippy, tests)
+- [x] Task 1: Core abort cause (AC 1): `ControllerAborted { event }`, sim tests updated, `abort_cause.rs` (C.52)
+- [x] Task 2: Worker watchdog (AC 2, 5, 10): `Watchdog`, `PlayEndReason::Watchdog`, `watch_play`, `play watchdog` line (C.52)
+- [x] Task 3: Details request (AC 9): `ProfileRequest::OpenFolder`, `ProfileOutcome::FolderOpened` (C.52)
+- [x] Task 4: Model (AC 4, 6, 7): `interruption.rs`, `song::resume_point`, `PlayTrigger::Resume`, `StopSource::Stall` (G.55)
+- [x] Task 5: Banner view (AC 8): `BannerView`, Resume/Dismiss/Details, `banner_primary`, `text_link`, tokens (G.56, G.3)
+- [x] Task 6: App (AC 3, 4, 5, 7, 9, 10): `Banner` state and lines, `play_idle_with`, cursor rule, stall end, countdown banner, Resume/Dismiss/Details wiring, song change closes (G.57; changed rows)
+- [x] Task 7: Docs (test-plan C.52, G.55–G.57, H.49 and notes; link-protocol app rule; README; EXPERIENCE; DESIGN); red proofs with `tools/red-proof.sh`; all green (fmt, clippy, tests)
 
 ## Dev Agent Record
 
 ### Agent Model Used
 
+Claude Opus 5.5 (claude-opus-5-5), gds-dev-story, run without the owner (decisions per the D-notes).
+
 ### Debug Log References
+
+- `cargo test -p ocb-services --test play` does not build alone (the `sim` module needs the feature the workspace enables): services tests run with `--workspace` or without `-p` (also in the red-proof specs).
+- The full workspace run first failed only in `g46_shortcuts_play_from_cursor_and_from_start`: a STOP now moves the cursor (AC 7); the test now checks the cursor at play 2's stop point and sets it back with a ruler click (changed row G.46).
+- G.57 found a bug: in `play_drain` `Playback::observe` sets the state idle before the end is applied, so `play_idle_with` read `playback.id()` = `None` and the banner logged `play_id=-`. `play_idle_with` now takes the play id from its caller (red proof A4).
+- G.57 reboot case: `FakeController::reboot()` alone is not seen by a streaming app in the rig (no NAK until the next frame); modelled as G.14 does, `reboot()` + `inject_raw_nak(NAK_VERSION, 0, 0)`.
+- Red proofs (E5-A3) with `tools/red-proof.sh --spec` (specs below), every row as expected except the two declared/fixed ones noted after the table:
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| K1 | `c52_underrun_names_its_event` | `ControllerAborted { event: Some(code) }` → `event: None` in `on_event` | RED (abort_cause.rs:50) |
+| K2 | `c52_an_abort_without_event_names_none` | the STATUS rise gives `event: Some(Late)` | RED (abort_cause.rs:50) |
+| W1 | `c52_watchdog_no_status_mid_play` | limit `>= PLAY_WATCHDOG_US` → `> PLAY_WATCHDOG_US + 1000` | RED ("not ended at the limit") |
+| W2 | `c52_watchdog_counts_from_the_start` | `rx.max(started)` → `rx` | RED ("ended before the limit") |
+| W3 | `c52_watchdog_no_link` | `NoLink` → `NotReady` | RED |
+| W4 | `c52_watchdog_not_ready` | the first bad STATUS's time not kept (`(cause, now)`) | RED |
+| W5 | `c52_watchdog_no_status_mid_play` | no `session.stop()` | RED ("no STOP after the watchdog") |
+| W6 | `c52_no_watchdog_without_a_play` | `watch_play` runs without a stream or start | RED |
+| P1 | `c52_open_folder_answers_with_its_seq` | `seq: *seq + 1` | RED |
+| L1 | `g55_tab_of` | `refused` no longer forces not_started | RED |
+| L2 | `g55_cause_of_end_table` | LATE → `Underrun` | RED |
+| L3 | `g55_cause_of_block_table` | `SwitchNotReady` → `LinkLost` | RED |
+| L4 | `g55_text_exact` | en dash → hyphen | RED |
+| L5 | `g55_copy_banned_words` | "refused the song online" | RED |
+| L6 | `g55_lines` | `result=` → `r=` in `details_line` | RED |
+| L7 | `g55_resume_point` | `t <= stop_us` → `t < stop_us` | RED |
+| L8 | `g55_resume_point` | dropped notes not skipped | RED |
+| U1 | `g56_layout_and_looks` | group width + 4 (not centred) | RED |
+| U2 | `g56_layout_and_looks` | gap + 2 | RED |
+| U3 | `g56_disabled_resume` | Resume always enabled | RED |
+| U4 | `g56_enabled_actions` | Resume reports seq + 1 | RED |
+| U5 | `g56_enabled_actions` | Details reports 0 | RED |
+| U6 | `g56_layout_and_looks` | underline 6 above the baseline | RED |
+| U7 | `g56_layout_and_looks` | Details a `Button` node | RED |
+| U8 | `g56_layout_and_looks` | primary fill = banner fill | RED |
+| U9 | `g56_disabled_resume` | no tooltip | RED |
+| U10 | `g56_import_banner_dismiss_only` | Details always drawn | RED |
+| U11 | `g3_banner_action_tokens` | `DETAILS_SIZE` 14 | RED |
+| A1 | `g57_controller_interruptions_show_their_banner` | USB_SUSPENDED → `Late` | RED |
+| A2 | `g57_esc_moves_the_cursor_without_banner` | no `set_cursor(at, "play")` | RED |
+| A3 | `g57_done_play_no_banner` | the cursor rule also for `Done` | RED |
+| A4 | `g57_controller_interruptions_show_their_banner` | `play_idle_with(self.playback.id(), …)` (the bug above) | RED |
+| A5 | `g57_blocked_countdown_banner` | no banner on a blocked cancel | RED (bounded pump assert) |
+| A6 | `g57_resume_plays_from_the_resume_point` | Resume does not close `by=resume` | RED |
+| A7 | `g57_resume_plays_from_the_resume_point` | Resume plays from the start | RED |
+| A8 | `g57_resume_gated_persists_and_dismiss` | Dismiss closes `by=replaced` | RED |
+| A9 | `g57_details_opens_the_log_folder` | another path asked | RED |
+| A10 | `g57_stalled_worker_ends_the_play` | stall STOP logged as `esc` | RED |
+| A11 | `g57_muted_controller_watchdog_banner` | no_status → `Worker` | RED |
+| A12 | `g57_port_lost_shows_bridge_unplugged` | PortLost → `LinkLost` | RED |
+| A13 | `g57_semantic_nak_couldnt_start` | refused copy changed | RED |
+| A14 | `g57_play_and_song_close_the_banner` | a new song closes `by=dismiss` | RED |
+| A15 | `g57_banner_lives_in_logic` | a third `BannerKind::play(` (in `close_banner`) | RED |
+| A16 | `g57_resume_through_the_confirm` | Resume closes only with the confirm skipped | RED |
+| A18 | `g57_details_opens_the_log_folder` | the outcome logged with seq + 1 | RED (bounded pump assert) |
+| A19 | `g57_banner_lives_in_logic` | `pub fn egui() {}` in `interruption.rs` | RED (first try with `egui_marker` stayed GREEN: one word, not `egui`; the mutation was wrong, not the test) |
+| G46 | `g46_shortcuts_play_from_cursor_and_from_start` | no `set_cursor(at, "play")` | RED |
+
+- **Declared (E5-A3): A17**, the seq filter on Resume (`out.note_view.resume.filter(|s| self.play_banner(*s))`) removed stays GREEN: the banner is drawn and its click read in the same frame, so through the UI a Resume always names the banner up; a stale seq needs a banner replaced between draw and read, which a frame cannot produce. Alternative: code review, and the same filter shape for Details and Dismiss is exercised (A8, A9, A18); `play_banner` is a one-line `seq == … && is_play()`.
+- The sim C.52 tests for LATE, USB_SUSPENDED, the injected UNDERRUN and LINK_LOST share K1/K2's helper (`check`); K1 shows the helper goes red.
+- The proof specs as run (`tools/red-proof.sh --spec`): spec66a (K1–P1), spec66b (L1–U11; its first L5 used a word not in the banned list and stayed GREEN, its first L8 pattern was not unique), spec66c (L5, L8 again), spec66d (A1–G46), spec66e (A19 again):
+
+```bash
+L=app/core/src/link/mod.rs
+W=app/services/src/worker.rs
+P=app/services/src/profiles.rs
+proof --id K1 -p ocb-sim --test-target abort_cause --test c52_underrun_names_its_event --exact --file $L --old '_ => self.abandon(AbandonReason::ControllerAborted { event: Some(code) }),' --new '_ => self.abandon(AbandonReason::ControllerAborted { event: None }),'
+proof --id K2 -p ocb-sim --test-target abort_cause --test c52_an_abort_without_event_names_none --exact --file $L --old 'self.abandon(AbandonReason::ControllerAborted { event: None });' --new 'self.abandon(AbandonReason::ControllerAborted { event: Some(EventCode::Late) });'
+proof --id W1 --test-target play --test c52_watchdog_no_status_mid_play --exact --file $W --old 'if now.saturating_sub(last) >= PLAY_WATCHDOG_US {' --new 'if now.saturating_sub(last) > PLAY_WATCHDOG_US + 1000 {'
+proof --id W2 --test-target play --test c52_watchdog_counts_from_the_start --exact --file $W --old 'let last = self.status.map_or(started, |(_, rx)| rx.max(started));' --new 'let last = self.status.map_or(started, |(_, rx)| rx);'
+proof --id W3 --test-target play --test c52_watchdog_no_link --exact --file $W --old 'Some(Watchdog::NoLink)' --new 'Some(Watchdog::NotReady)'
+proof --id W4 --test-target play --test c52_watchdog_not_ready --exact --file $W --old '(cause, self.flags_bad_since.map_or(now, |(_, t)| t))' --new '(cause, now)'
+proof --id W5 --test-target play --test c52_watchdog_no_status_mid_play --exact --file $W --old $'        // `stop()` cannot fail in `Connected`.\n        let _ = c.session.stop();' --new '        // no STOP'
+proof --id W6 --test-target play --test c52_no_watchdog_without_a_play --exact --file $W --old $'let Some(id) = self.stream.as_ref().map(Streamer::id) else {\n            return;\n        };' --new 'let id = self.stream.as_ref().map_or(0, Streamer::id);' --file $W --old $'let Some(started) = self.play_started_us else {\n            return;\n        };' --new 'let started = self.play_started_us.unwrap_or(0);'
+proof --id P1 --test-target profile_writer --test c52_open_folder_answers_with_its_seq --exact --file $P --old '            seq: *seq,' --new '            seq: *seq + 1,'
+I=app/gui/src/interruption.rs
+S=app/gui/src/song.rs
+N=app/gui/src/ui/note_view.rs
+WG=app/gui/src/ui/widgets.rs
+T=app/gui/src/ui/theme.rs
+A=app/gui/src/app.rs
+proof --id L1 -p ocb-app --lib --test g55_tab_of --file $I --old 'if !started || cause == Cause::Refused {' --new 'if !started {'
+proof --id L2 -p ocb-app --lib --test g55_cause_of_end_table --file $I --old 'Some(EventCode::Late) => Cause::Late,' --new 'Some(EventCode::Late) => Cause::Underrun,'
+proof --id L3 -p ocb-app --lib --test g55_cause_of_block_table --file $I --old 'Block::SwitchNotReady => Cause::SwitchNotReady,' --new 'Block::SwitchNotReady => Cause::LinkLost,'
+proof --id L4 -p ocb-app --lib --test g55_text_exact --file $I --old '"Playback stopped at {} \u{2013} {c}. {f}",' --new '"Playback stopped at {} - {c}. {f}",'
+proof --id L5 -p ocb-app --lib --test g55_copy_banned_words --file $I --old 'Cause::Refused => "the controller refused the song",' --new 'Cause::Refused => "the controller refused the song (error)",'
+proof --id L6 -p ocb-app --lib --test g55_lines --file $I --old 'Ok(r) => format!("details seq={seq} result={r}"),' --new 'Ok(r) => format!("details seq={seq} r={r}"),'
+proof --id L7 -p ocb-app --lib --test g55_resume_point --file $S --old '.filter(|&t| t >= from_us && t <= stop_us)' --new '.filter(|&t| t >= from_us && t < stop_us)'
+proof --id L8 -p ocb-app --lib --test g55_resume_point --file $S --old '.filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)' --new '.filter(|n| n.pitch.is_some())'
+proof --id U1 -p ocb-app --test-target banner_ui --test g56_layout_and_looks --file $N --old 'let group_w = resume_size.map_or(0.0, |s| s.x + bd::ACTION_GAP) + dismiss_size.x;' --new 'let group_w = resume_size.map_or(0.0, |s| s.x + bd::ACTION_GAP + 4.0) + dismiss_size.x;'
+proof --id U2 -p ocb-app --test-target banner_ui --test g56_layout_and_looks --file $N --old 'x = rr.right() + bd::ACTION_GAP;' --new 'x = rr.right() + bd::ACTION_GAP + 2.0;'
+proof --id U3 -p ocb-app --test-target banner_ui --test g56_disabled_resume --file $N --old 'resume_id(), r.enabled);' --new 'resume_id(), true);'
+proof --id U4 -p ocb-app --test-target banner_ui --test g56_enabled_actions --file $N --old 'out.resume = Some(view.seq);' --new 'out.resume = Some(view.seq + 1);'
+proof --id U5 -p ocb-app --test-target banner_ui --test g56_enabled_actions --file $N --old 'out.details = Some(view.seq);' --new 'out.details = Some(0);'
+proof --id U6 -p ocb-app --test-target banner_ui --test g56_layout_and_looks --file $WG --old 'let y = pos.y + baseline + bd::DETAILS_UNDERLINE_OFFSET;' --new 'let y = pos.y + baseline - 6.0;'
+proof --id U7 -p ocb-app --test-target banner_ui --test g56_layout_and_looks --file $WG --old 'resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));' --new 'resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));'
+proof --id U8 -p ocb-app --test-target banner_ui --test g56_layout_and_looks --file $WG --old 'fill: Some(b::PRIMARY_FILL),' --new 'fill: Some(b::FILL),'
+proof --id U9 -p ocb-app --test-target banner_ui --test g56_disabled_resume --file $N --old 'let resp = resp.on_hover_text(r.tooltip);' --new 'let resp = resp;'
+proof --id U10 -p ocb-app --test-target banner_ui --test g56_import_banner_dismiss_only --file $N --old 'if view.details {' --new 'if true {'
+proof --id U11 -p ocb-app --test-target design_tokens --test g3_banner_action_tokens --file $T --old 'pub const DETAILS_SIZE: f32 = 13.0;' --new 'pub const DETAILS_SIZE: f32 = 14.0;'
+I=app/gui/src/interruption.rs
+S=app/gui/src/song.rs
+proof --id L5 -p ocb-app --lib --test g55_copy_banned_words --file $I --old 'Cause::Refused => "the controller refused the song",' --new 'Cause::Refused => "the controller refused the song online",'
+proof --id L8 -p ocb-app --lib --test g55_resume_point --file $S --old $'    notes\n        .iter()\n        .filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)' --new $'    notes\n        .iter()\n        .filter(|n| n.pitch.is_some())'
+I=app/gui/src/interruption.rs
+A=app/gui/src/app.rs
+G="-p ocb-app --test-target interrupt_app --exact"
+proof --id A1 $G --test g57_controller_interruptions_show_their_banner --file $I --old 'Some(EventCode::UsbSuspended) => Cause::UsbSuspended,' --new 'Some(EventCode::UsbSuspended) => Cause::Late,'
+proof --id A2 $G --test g57_esc_moves_the_cursor_without_banner --file $A --old 'self.set_cursor(at, "play");' --new 'let _ = at;'
+proof --id A3 $G --test g57_done_play_no_banner --file $A --old '.filter(|_| cause.is_some() || stopped)' --new '.filter(|_| cause.is_some() || stopped || true)'
+proof --id A4 $G --test g57_controller_interruptions_show_their_banner --file $A --old 'self.play_idle_with(Some(id), Some(play::idle_line(&end)), cause, stopped);' --new 'self.play_idle_with(self.playback.id(), Some(play::idle_line(&end)), cause, stopped);'
+proof --id A5 $G --test g57_blocked_countdown_banner --file $A --old 'self.show_banner(BannerKind::play(cause, false, c.from_us, None, Some(c.seq)));' --new 'let _ = cause;'
+proof --id A6 $G --test g57_resume_plays_from_the_resume_point --file $A --old $'        if trigger == PlayTrigger::Resume {\n            self.close_banner(CloseBy::Resume);\n        }' --new ''
+proof --id A7 $G --test g57_resume_plays_from_the_resume_point --file $A --old '.map(|_| (PlayFrom::Cursor, PlayTrigger::Resume))' --new '.map(|_| (PlayFrom::Start, PlayTrigger::Resume))'
+proof --id A8 $G --test g57_resume_gated_persists_and_dismiss --file $A --old 'self.close_banner(CloseBy::Dismiss);' --new 'self.close_banner(CloseBy::Replaced);'
+proof --id A9 $G --test g57_details_opens_the_log_folder --file $A --old 'path: dir.clone(),' --new 'path: dir.join("x"),'
+proof --id A10 $G --test g57_stalled_worker_ends_the_play --file $A --old 'stop::requested_line(StopSource::Stall, self.any_dialog_open(), result),' --new 'stop::requested_line(StopSource::Esc, self.any_dialog_open(), result),'
+proof --id A11 $G --test g57_muted_controller_watchdog_banner --file $I --old 'Watchdog::NoStatus => Cause::ControllerSilent,' --new 'Watchdog::NoStatus => Cause::Worker,'
+proof --id A12 $G --test g57_port_lost_shows_bridge_unplugged --file $I --old 'PlayEndReason::PortLost => Cause::BridgeUnplugged,' --new 'PlayEndReason::PortLost => Cause::LinkLost,'
+proof --id A13 $G --test g57_semantic_nak_couldnt_start --file $I --old 'Cause::Refused => "the controller refused the song",' --new 'Cause::Refused => "the song was refused",'
+proof --id A14 $G --test g57_play_and_song_close_the_banner --file $A --old 'self.close_banner(CloseBy::Song);' --new 'self.close_banner(CloseBy::Dismiss);'
+proof --id A15 $G --test g57_banner_lives_in_logic --file $A --old $'    fn close_banner(&mut self, by: CloseBy) {\n' --new $'    fn close_banner(&mut self, by: CloseBy) {\n        let _ = || BannerKind::play(Cause::Worker, true, 0, None, None);\n'
+proof --id A16 $G --test g57_resume_through_the_confirm --file $A --old 'if trigger == PlayTrigger::Resume {' --new 'if trigger == PlayTrigger::Resume && self.settings_file.values.skip_ready_confirm {'
+proof --id A17 $G --test g57_resume_gated_persists_and_dismiss --file $A --old 'let resume = out.note_view.resume.filter(|s| self.play_banner(*s));' --new 'let resume = out.note_view.resume;'
+proof --id A18 $G --test g57_details_opens_the_log_folder --file $A --old 'Ok(()) => interruption::details_line(seq, Ok("opened")),' --new 'Ok(()) => interruption::details_line(seq + 1, Ok("opened")),'
+proof --id A19 $G --test g57_banner_lives_in_logic --file $I --old 'pub fn cause_of_end(' --new $'pub fn egui_marker() {}\npub fn cause_of_end('
+proof --id G46 -p ocb-app --test-target play_app --exact --test g46_shortcuts_play_from_cursor_and_from_start --file $A --old 'self.set_cursor(at, "play");' --new 'let _ = at;'
+I=app/gui/src/interruption.rs
+proof --id A19 -p ocb-app --test-target interrupt_app --exact --test g57_banner_lives_in_logic --file $I --old 'pub fn cause_of_end(' --new $'pub fn egui() {}\npub fn cause_of_end('
+```
 
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
+- Task 1 (AC 1): `AbandonReason::ControllerAborted { event: Option<EventCode> }`; the EVENT arm names its code, the STATUS rise `None`; `LINK_LOST` stays `LinkLost`. New `sim/tests/abort_cause.rs`; `recovery.rs`/`regress.rs` updated. `FakeController::set_link_flag` added (the STATUS bit alone, no abort) for the `no_link` watchdog test.
+- Task 2 (AC 2, 5, 10): `stream::Watchdog { NoStatus, NotReady, NoLink }`, `PlayEndReason::Watchdog`; `Worker::watch_play` after the I/O pass: connected, a play streaming, 500 ms (`PLAY_WATCHDOG_US`) since the later of the last STATUS and the play's start, or the first bad flag STATUS (`link_ok` first) kept until a good one; STOP through the session, `play watchdog id=… cause=… after_us=… port=…`, the play's id in its end.
+- Task 3 (AC 9): `ProfileRequest::OpenFolder { path, seq }` → `ProfileOutcome::FolderOpened { seq, result }` with the injected opener (test in `profile_writer.rs`).
+- Task 4 (AC 4, 6, 7): `interruption.rs` (pure): causes, tabs, copy, `Banner`/`BannerKind`, the `banner` lines; `song::resume_point`; `PlayTrigger::Resume`, `StopSource::Stall`, `play::stalled_line`.
+- Task 5 (AC 8): `BannerView`/`ResumeView` in `note_view`, `TextButtonLook::banner_primary`, `widgets::text_link`, `BANNER_LINK`, the new `banner_dialogue` tokens in `theme` and `DESIGN.md` (G.3).
+- Task 6 (AC 3, 4, 5, 7, 9, 10): `App.banner` + seq, `show_banner`/`close_banner`; `play_idle_with` (cursor rule + banner) from `play_drain` and `play_worker_gone`; the stall branch (best-effort STOP, `worker_stalled`); `countdown_drain`'s blocked cancel banner; Resume/Dismiss/Details on the banner seq; a new song closes it; a Play that starts closes it; Details through the profile thread with `App::log_dir` (real `log::log_dir()`, a temp dir in tests).
+- Task 7: docs (test-plan C.52, G.55–G.57, H.49 with an empty result cell and the Story 6.6 note on changed rows; link-protocol "Rules the app applies to a play (Story 6.6)"; README; EXPERIENCE rows; DESIGN banner fields); red proofs above; fmt, clippy `-D warnings`, `cargo test --locked --workspace`, red-proof self-test, `cargo deny check licenses bans`, the accesskit check: all green.
+- E5-A2: no new crate, `Cargo.lock` unchanged (`git diff app/Cargo.lock` empty).
+- H.49 (manual, Switch + OoT) not run: row written in `docs/test-plan.md` with an empty result for the owner.
+
+#### AC changed / reinterpreted
+
+- AC 9 / D8: the banner closes `by=resume` inside `App::request_play` (after its refusal check, when the trigger is `Resume`) instead of in `ui()`: same observable behaviour (a refused Resume leaves it up), one place for the rule.
+- AC 3: a stall while `Stopping` (the user already stopped) ends the play with no new STOP and no banner, but still applies the cursor rule (the user's STOP moves the cursor, AC 7).
+- AC 11 G.55: the banned-words check runs over `COPY` (tab labels, "Resume from ", "Details", Dismiss) plus every cause/fix/text per cause, not over a single flat array.
+- AC 11 C.52: the `OpenFolder` test lives in `services/tests/profile_writer.rs` (where the profile thread's fake opener is), not a new file.
+- AC 11 C.52 "no watchdog in `Stopping`": covered as "none after a user's STOP" (the stream is taken at the STOP, so `watch_play` has no play).
+- AC 9: Details' log line on error replaces the log folder's path with `<log folder>` (the path is never logged).
 
 ### File List
+
+- `app/core/src/link/events.rs`, `app/core/src/link/mod.rs`
+- `app/sim/src/controller.rs`, `app/sim/tests/abort_cause.rs` (new), `app/sim/tests/recovery.rs`, `app/sim/tests/regress.rs`
+- `app/services/src/stream.rs`, `app/services/src/worker.rs`, `app/services/src/profiles.rs`, `app/services/tests/play.rs`, `app/services/tests/profile_writer.rs`
+- `app/gui/src/interruption.rs` (new), `app/gui/src/lib.rs`, `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/song.rs`, `app/gui/src/stop.rs`, `app/gui/src/ui/main_screen.rs`, `app/gui/src/ui/note_view.rs`, `app/gui/src/ui/theme.rs`, `app/gui/src/ui/widgets.rs`
+- `app/gui/tests/banner_ui.rs` (new), `app/gui/tests/interrupt_app.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/play_app.rs`
+- `app/README.md`, `docs/test-plan.md`, `docs/link-protocol.md`
+- `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/DESIGN.md`, `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md`
+- `_bmad-output/implementation-artifacts/6-6-interruption-banner-and-resume.md`, `_bmad-output/implementation-artifacts/sprint-status.yaml`
 
 ## Change Log
 
 - 2026-12-11: Story 6.6 created (ready-for-dev).
+- 2026-12-11: Story 6.6 implemented (abort cause, worker play watchdog, interruption banner with Resume/Dismiss/Details, cursor to the stop point, stalled-worker end); tests C.52, G.55–G.57; docs; status review. H.49 left to the owner.

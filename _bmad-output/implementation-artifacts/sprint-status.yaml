@@ -98,7 +98,7 @@ development_status:
   6-3-readiness-confirm: done
   6-4-countdown: done
   6-5-playing-state-and-live-gamepad-view: done
-  6-6-interruption-banner-and-resume: ready-for-dev
+  6-6-interruption-banner-and-resume: review
   6-7-end-of-song-card-and-reference-piece: backlog
   epic-6-retrospective: optional
 
