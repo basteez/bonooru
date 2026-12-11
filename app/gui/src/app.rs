@@ -1656,8 +1656,9 @@ impl App {
         // Story 6.5 D7: the play settles until the session's STOP is ACKed
         // (or the port went, or the limit passed), then it is idle. Before
         // the snapshot check, so the limit holds without one (review
-        // 2026-12-03).
-        if let Playback::Settling { id } = self.playback {
+        // 2026-12-03). Every end of a play logs one `play settled` line
+        // (H.48 triage): an end first seen after the ACK settled at once.
+        let (end, waited, by) = if let Playback::Settling { .. } = self.playback {
             let Some((end, since)) = self.settle else {
                 self.play_idle(None);
                 return;
@@ -1669,26 +1670,31 @@ impl App {
                 Some(ocb_core::link::Phase::Connected) => SettledBy::Ack,
                 _ => SettledBy::Port,
             };
-            self.log
-                .log("play", play::settled_line(id, micros(waited), by));
-            self.play_idle(Some(end));
-            return;
-        }
-        let Some((view, phase)) = snapshot else {
-            return;
-        };
-        let (next, end) = self.playback.observe(&view);
-        self.playback = next;
-        if let Some(end) = end {
+            (end, waited, by)
+        } else {
+            let Some((view, phase)) = snapshot else {
+                return;
+            };
+            let (next, end) = self.playback.observe(&view);
+            self.playback = next;
+            let Some(end) = end else {
+                return;
+            };
             debug_assert_eq!(end.id, id);
             self.play_stop_retry = None;
-            if phase == ocb_core::link::Phase::Stopping {
-                self.playback = Playback::Settling { id };
-                self.settle = Some((end, now));
-            } else {
-                self.play_idle(Some(end));
+            match phase {
+                ocb_core::link::Phase::Stopping => {
+                    self.playback = Playback::Settling { id };
+                    self.settle = Some((end, now));
+                    return;
+                }
+                ocb_core::link::Phase::Connected => (end, Duration::ZERO, SettledBy::Ack),
+                _ => (end, Duration::ZERO, SettledBy::Port),
             }
-        }
+        };
+        self.log
+            .log("play", play::settled_line(id, micros(waited), by));
+        self.play_idle(Some(end));
     }
 
     /// The play is over for the app: its `idle` line (when the worker's end

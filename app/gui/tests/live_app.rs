@@ -20,7 +20,7 @@ mod common;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{TestClock, Wake};
@@ -99,6 +99,8 @@ struct Rig {
     sink: MemorySink,
     log: LogHandle,
     picks: Arc<std::sync::Mutex<usize>>,
+    /// Snapshots the worker has published.
+    published: Arc<AtomicU64>,
     _audio: FakeControl,
     _logger: Logger,
     _settings: SettingsDir,
@@ -131,6 +133,8 @@ fn rig() -> Rig {
     let picker = HoldPicker::default();
     let picks = Arc::clone(&picker.held);
     let mut picker = Some(picker);
+    let published = Arc::new(AtomicU64::new(0));
+    let pub_w = Arc::clone(&published);
     let (c, b, u) = (clock.clone(), backend.clone(), ui.clone());
     let mut slot = Some(b);
     let mut h = Harness::builder()
@@ -141,7 +145,7 @@ fn rig() -> Rig {
                 &cc.egui_ctx,
                 slot.take().unwrap(),
                 c.clone(),
-                Arc::new(AtomicU64::new(0)),
+                Arc::clone(&pub_w),
                 Wake::App,
                 log.clone(),
             );
@@ -161,6 +165,7 @@ fn rig() -> Rig {
         sink,
         log: app_log,
         picks,
+        published,
         _audio: audio,
         _logger: logger,
         _settings: SettingsDir(dir),
@@ -485,6 +490,86 @@ fn g54_settles_until_the_stop_ack() {
     assert!(settled < idle && idle < play.len(), "{play:?}");
     assert!(r.h.state().play_view().is_none(), "the run dropped at idle");
     assert!(r.gear_enabled(), "the gear back");
+}
+
+/// H.48 triage: an end first seen after the STOP's ACK (no frame in
+/// between) still logs `play settled id=… after_us=0 by=ack` before
+/// `play idle`, and never passes through `Settling`.
+#[test]
+fn g54_settled_logged_when_the_ack_came_first() {
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    r.click_play();
+    r.pump("playing", TICK_US, |r| r.stamp(1).is_some());
+    r.esc();
+    // No app frame until the worker has the ACK and has published after it
+    // (every snapshot after the ACK is `Connected` and carries the end).
+    let start = Instant::now();
+    let acked_at = loop {
+        let p = r.published.load(Ordering::SeqCst);
+        if r.kind("stop").iter().any(|l| l.starts_with("acked ")) {
+            break p;
+        }
+        assert!(start.elapsed() < LIMIT, "the STOP was never acked");
+        r.clock.advance(1_000);
+        r.catch_up();
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    while r.published.load(Ordering::SeqCst) <= acked_at {
+        assert!(start.elapsed() < LIMIT, "no snapshot after the ACK");
+        r.clock.advance(1_000);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    r.h.step();
+    assert_eq!(r.h.state().playback(), Playback::Idle, "no settle needed");
+    let play = r.kind("play");
+    let settled = play
+        .iter()
+        .position(|l| l == "settled id=1 after_us=0 by=ack")
+        .unwrap_or(usize::MAX);
+    let idle = play
+        .iter()
+        .position(|l| l == "idle id=1 reason=stopped detail=-")
+        .unwrap_or(usize::MAX);
+    assert!(settled < idle && idle < play.len(), "{play:?}");
+}
+
+/// H.48 triage: the port leaving mid-play (no Esc, never `Stopping`) ends
+/// the play with `play settled id=1 after_us=0 by=port` before `play idle`.
+#[test]
+fn g54_settled_logged_when_the_port_goes_while_playing() {
+    use ocb_services::worker::Clock as _;
+    let mut r = rig();
+    r.until_ready();
+    r.load_example(0);
+    r.click_play();
+    r.pump("playing", TICK_US, |r| r.stamp(1).is_some());
+    {
+        let now = r.clock.now_us();
+        let mut st = r.backend.state();
+        let open = st.ports[0].present.iter_mut().rev().find(|w| w.1.is_none());
+        assert!(open.is_some(), "the port is not listed");
+        if let Some(w) = open {
+            w.1 = Some(now);
+        }
+    }
+    let mut settled_seen = false;
+    r.pump("idle", 1_000, |r| {
+        settled_seen |= matches!(r.h.state().playback(), Playback::Settling { .. });
+        r.h.state().playback() == Playback::Idle
+    });
+    assert!(!settled_seen, "never Stopping: no settle");
+    let play = r.kind("play");
+    let settled = play
+        .iter()
+        .position(|l| l == "settled id=1 after_us=0 by=port")
+        .unwrap_or(usize::MAX);
+    let idle = play
+        .iter()
+        .position(|l| l.starts_with("idle id=1 "))
+        .unwrap_or(usize::MAX);
+    assert!(settled < idle && idle < play.len(), "{play:?}");
 }
 
 /// AC 6: with the controller silent after Esc, the settle ends after 500 ms

@@ -49,9 +49,12 @@ pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_millis(5
 /// How a settle ended (the `play settled` line's `by=`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettledBy {
-    /// The session left `Stopping` for `Connected` (the STOP's ACK).
+    /// The session left `Stopping` for `Connected` (the STOP's ACK), or was
+    /// already `Connected` when the play's end was first seen (`after_us=0`:
+    /// the ACK came first, or the play ended with no STOP pending).
     Ack,
-    /// The session left `Stopping` otherwise (the port went or reopened).
+    /// The session left `Stopping` otherwise (the port went or reopened), or
+    /// was neither `Stopping` nor `Connected` at the end (`after_us=0`).
     Port,
     /// [`SETTLE_LIMIT`] passed.
     Timeout,
