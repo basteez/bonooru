@@ -7,6 +7,7 @@ pub mod cli;
 pub mod countdown;
 pub mod gamepad;
 pub mod gating;
+pub mod interruption;
 pub mod leds;
 pub mod live;
 pub mod loader;

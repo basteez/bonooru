@@ -795,6 +795,23 @@ pub mod components {
         pub const ACTION_PADDING_X: f32 = 16.0;
         pub const ACTION_RADIUS: f32 = super::super::rounded::MD;
         pub const GHOST_BORDER: egui::Color32 = super::super::rgba(0xf3e3_bd80);
+        /// The primary action (`.bb.p`, Story 6.6: Resume): `parchment`
+        /// fill, `ink` text, no border; same height, padding and radius.
+        pub const PRIMARY_FILL: egui::Color32 = super::super::PARCHMENT;
+        pub const PRIMARY_FOREGROUND: egui::Color32 = super::super::INK;
+        /// Between the actions (`.b-actions{gap:10px}`), centred as a group.
+        pub const ACTION_GAP: f32 = 10.0;
+        /// The "Details" link (`.b-actions .details`): 13 pt, `text-muted`,
+        /// underlined 3 pt under the baseline, at the action row's right
+        /// end inside the padding; `amber` while hovered or focused.
+        pub const DETAILS_SIZE: f32 = 13.0;
+        pub const DETAILS_COLOR: egui::Color32 = super::super::TEXT_MUTED;
+        pub const DETAILS_HOT_COLOR: egui::Color32 = super::super::AMBER;
+        pub const DETAILS_UNDERLINE_OFFSET: f32 = 3.0;
+        pub const DETAILS_UNDERLINE: f32 = 1.0;
+        /// The link's line height for the layout (a whole number at least
+        /// the galley's height at pixel densities 1–2).
+        pub const DETAILS_HEIGHT: f32 = 18.0;
         /// The ▾ on the bottom edge.
         pub const CHEVRON_SIZE: f32 = 12.0;
     }
@@ -1320,6 +1337,9 @@ pub const BANNER_TEXT: TypeStyle = TypeStyle::new(Body, 15.0, 400.0).lh(1.4);
 pub const DIALOG_BODY: TypeStyle = TypeStyle::new(Body, 14.5, 400.0).lh(1.5);
 pub const LABEL: TypeStyle = TypeStyle::new(Body, 11.5, 700.0).ls(0.06);
 pub const SMALL: TypeStyle = TypeStyle::new(Body, 12.5, 400.0);
+/// The banner's "Details" link (Story 6.6, mock `.details`: 13 px).
+pub const BANNER_LINK: TypeStyle =
+    TypeStyle::new(Body, components::banner_dialogue::DETAILS_SIZE, 400.0);
 pub const FILENAME: TypeStyle = TypeStyle::new(Body, 15.0, 600.0);
 pub const VALUE_LG: TypeStyle = TypeStyle::new(Body, 24.0, 700.0);
 pub const VALUE_MD: TypeStyle = TypeStyle::new(Body, 17.0, 700.0);

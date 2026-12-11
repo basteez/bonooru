@@ -713,6 +713,28 @@ pub fn play_start_us(song: &Song, cursor_us: u64) -> u64 {
     if after && before { cursor_us } else { 0 }
 }
 
+/// Where Resume starts after a play from `from_us` stopped at `stop_us`
+/// (song µs; Story 6.6 AC 7): the start of the last played note (a pitch,
+/// not dropped by the fit) whose start is in `[from_us, stop_us]`, so the
+/// note that was cut plays again; else `from_us` (never before where the
+/// play began). Pass `stop_us = from_us` when nothing reached the song.
+#[must_use]
+pub fn resume_point(song: &Song, from_us: u64, stop_us: u64) -> u64 {
+    resume_point_in(&song.fit.notes, from_us, stop_us)
+}
+
+/// [`resume_point`] over the fit's notes.
+#[must_use]
+pub fn resume_point_in(notes: &[pipeline::FitNote], from_us: u64, stop_us: u64) -> u64 {
+    notes
+        .iter()
+        .filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
+        .map(|n| n.start_us)
+        .filter(|&t| t >= from_us && t <= stop_us)
+        .max()
+        .unwrap_or(from_us)
+}
+
 /// The song compiled from `from_us` (song time, Story 6.2 D3): the fit's
 /// notes that start at or after it, shifted so `from_us` is time 0,
 /// compiled with `profile` (each first note gets its own modifier lead,
@@ -753,5 +775,61 @@ pub fn beyond_text(n: usize) -> String {
         "1 note past the time limit".to_owned()
     } else {
         format!("{n} notes past the time limit")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use ocb_core::pipeline::FitNote;
+
+    fn n(start_us: u64, pitch: Option<u8>, status: FitStatus) -> FitNote {
+        FitNote {
+            index: 0,
+            written: 60,
+            shifted: 60,
+            pitch,
+            start_us,
+            duration_us: 200_000,
+            status,
+        }
+    }
+
+    fn notes() -> Vec<FitNote> {
+        vec![
+            n(0, Some(60), FitStatus::InRange),
+            n(500_000, Some(62), FitStatus::InRange),
+            n(1_000_000, Some(64), FitStatus::Dropped),
+            n(1_200_000, None, FitStatus::InRange),
+            n(1_500_000, Some(65), FitStatus::Folded { target: 65 }),
+            n(2_000_000, Some(67), FitStatus::InRange),
+        ]
+    }
+
+    /// G.55 (Story 6.6 AC 7): the resume point.
+    #[test]
+    fn g55_resume_point() {
+        let v = notes();
+        // A note in progress: its start.
+        assert_eq!(resume_point_in(&v, 0, 600_000), 500_000);
+        // Exactly at a note's start: that note.
+        assert_eq!(resume_point_in(&v, 0, 500_000), 500_000);
+        // Between notes: the last one started (dropped and unpitched notes
+        // after it are skipped).
+        assert_eq!(resume_point_in(&v, 0, 1_400_000), 500_000);
+        assert_eq!(resume_point_in(&v, 0, 1_600_000), 1_500_000);
+        // Before the first note after `from_us`: `from_us`.
+        assert_eq!(resume_point_in(&v, 700_000, 900_000), 700_000);
+        // Nothing reached the song (`stop_us = from_us`).
+        assert_eq!(resume_point_in(&v, 700_000, 700_000), 700_000);
+        assert_eq!(resume_point_in(&v, 500_000, 500_000), 500_000);
+        // Never before `from_us`.
+        assert_eq!(resume_point_in(&v, 600_000, 1_400_000), 600_000);
+        // Past the end: the last note.
+        assert_eq!(resume_point_in(&v, 0, 9_000_000), 2_000_000);
+        // No notes.
+        assert_eq!(resume_point_in(&[], 300, 9_000), 300);
     }
 }

@@ -1192,6 +1192,97 @@ fn g3_song_tokens() {
     report(&errs);
 }
 
+/// Story 6.6 (G.3, AC 8): the banner's primary action, action gap and
+/// "Details" link against `DESIGN.md`'s `banner-dialogue` fields and the
+/// mock (`.bb.p`, `.b-actions`, `.details`).
+#[test]
+fn g3_banner_action_tokens() {
+    use theme::components::banner_dialogue as bd;
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |key: &str| -> String {
+        groups
+            .get("banner-dialogue")
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.banner-dialogue.{key} missing in DESIGN.md"))
+            .clone()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    let mut errs: Vec<String> = Vec::new();
+    for (what, design, ours) in [
+        (
+            "primary-background",
+            colour(&field("primary-background")),
+            bd::PRIMARY_FILL,
+        ),
+        (
+            "primary-foreground",
+            colour(&field("primary-foreground")),
+            bd::PRIMARY_FOREGROUND,
+        ),
+        (
+            "details-foreground",
+            colour(&field("details-foreground")),
+            bd::DETAILS_COLOR,
+        ),
+    ] {
+        if design != ours {
+            errs.push(format!(
+                "banner-dialogue.{what}: DESIGN.md {design:?}, theme {ours:?}"
+            ));
+        }
+    }
+    for (what, design, ours) in [
+        (
+            "action-gap",
+            px(&field("action-gap"), "action-gap"),
+            bd::ACTION_GAP,
+        ),
+        (
+            "details-size",
+            px(&field("details-size"), "details-size"),
+            bd::DETAILS_SIZE,
+        ),
+        (
+            "details-underline-offset",
+            px(
+                &field("details-underline-offset"),
+                "details-underline-offset",
+            ),
+            bd::DETAILS_UNDERLINE_OFFSET,
+        ),
+    ] {
+        if design != ours {
+            errs.push(format!(
+                "banner-dialogue.{what}: DESIGN.md {design}, theme {ours}"
+            ));
+        }
+    }
+    // The mock's `.bb.p`: the ghost's geometry, `button-md`.
+    let look = ocb_app::ui::widgets::TextButtonLook::banner_primary();
+    assert_eq!(look.fill, Some(bd::PRIMARY_FILL));
+    assert_eq!(look.foreground, bd::PRIMARY_FOREGROUND);
+    assert_eq!(look.border, None);
+    assert_eq!(look.height, Some(32.0));
+    assert_eq!(look.padding_x, 16.0);
+    assert_eq!(look.radius, theme::rounded::MD);
+    assert_eq!(look.style, theme::BUTTON_MD);
+    assert_eq!(theme::BANNER_LINK.size, 13.0);
+    report(&errs);
+}
+
 /// Story 5.8: the Roll's components against `DESIGN.md` (segmented toggle,
 /// lane, lane header, note bar, playhead).
 #[test]

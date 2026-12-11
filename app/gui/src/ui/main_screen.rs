@@ -35,7 +35,8 @@ pub fn show(ui: &mut Ui, leds: &Leds, gate: &Gate, pad: &PadView) -> MainOutput 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SongView<'a> {
     pub song: Option<&'a Song>,
-    pub banner: Option<&'a str>,
+    /// The banner up, if any (Story 5.7, 6.6).
+    pub banner: Option<note_view::BannerView<'a>>,
     /// A file hovers the window.
     pub hovering: bool,
     /// The mapping profile is a user copy.
