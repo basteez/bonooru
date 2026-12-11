@@ -50,7 +50,14 @@ pub enum AbandonReason {
     LinkLost,
     /// The controller latched an abort (`abort_count` + 1) for another
     /// reason: underrun, LATE, USB, app timeout, DTR edge, core stall.
-    ControllerAborted,
+    ControllerAborted {
+        /// The EVENT the session acted on (`UNDERRUN`, `LATE`,
+        /// `USB_SUSPENDED`, or an unknown latching code); `None` when it
+        /// acted on an `abort_count` rise in a STATUS with no EVENT (app
+        /// timeout, DTR edge, core stall, a lost EVENT). A STATUS
+        /// `last_event` may be stale, so it is never used as the cause.
+        event: Option<EventCode>,
+    },
     /// The controller rebooted (mid-session `NAK VERSION`, or a STATUS
     /// from a freshly booted controller).
     ControllerRebooted,
