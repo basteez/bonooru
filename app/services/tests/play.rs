@@ -927,6 +927,9 @@ fn c52_watchdog_not_ready() {
     let since = g.until_status(|v| !v.console_ready);
     let end = g.at_the_limit(23, since);
     assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NotReady));
+    // The watchdog's STOP reached the controller (AC 5; review 1 L8).
+    g.r.run_until(g.r.clock.now_us() + 10_000);
+    g.ctrl(|c| assert_eq!(c.log().stops, 1, "the watchdog's STOP"));
     let lines = g.play_lines();
     assert!(
         lines.contains(&format!(
@@ -996,4 +999,65 @@ fn c52_no_watchdog_without_a_play() {
             "{lines:?}"
         );
     }
+}
+
+/// C.52 (review 1 L2): the limit is per cause. `link_ok` 0 for 300 ms,
+/// then `link_ok` 1 with `console_ready` 0: no end 500 ms after the first
+/// bad STATUS; `not_ready` exactly 500 ms after the first STATUS that said
+/// `console_ready` 0, with that `after_us`.
+#[test]
+fn c52_watchdog_cause_change_starts_over() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(27, &piece(200));
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.ctrl_mut(|c| c.set_link_flag(false));
+    let first = g.until_status(|v| !v.link_ok);
+    g.r.run_until(first + 300_000);
+    g.ctrl_mut(|c| {
+        c.set_link_flag(true);
+        c.set_console_ready(false);
+    });
+    let since = g.until_status(|v| v.link_ok && !v.console_ready);
+    assert!(since > first + 250_000, "{since} {first}");
+    g.r.run_until(first + PLAY_WATCHDOG_US + 1_000);
+    assert_eq!(g.ended(27), None, "the first cause's time was kept");
+    let end = g.at_the_limit(27, since);
+    assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NotReady));
+    let lines = g.play_lines();
+    assert!(
+        lines.contains(&format!(
+            "watchdog id=27 cause=not_ready after_us={PLAY_WATCHDOG_US} port={CU}"
+        )),
+        "{lines:?}"
+    );
+}
+
+/// Story 6.6 review 1 L4: a Play with a STOP after it in the same command
+/// batch (a stalled worker's STOP queued behind the Play) never starts: it
+/// ends `stopped` under its id, no START reaches the controller, and the
+/// STOP still goes out.
+#[test]
+fn c52_play_then_stop_in_one_batch_never_starts() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(28, &piece(50));
+    g.send(WorkerCommand::Stop);
+    let end = g.until_end(28, 100_000);
+    assert_eq!(end.reason, PlayEndReason::Stopped);
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.ctrl(|c| {
+        assert!(c.log().starts.is_empty(), "no START");
+        assert!(c.log().enqueued.is_empty(), "no QUEUE_EVENT");
+        assert_eq!(c.log().stops, 1, "the STOP");
+    });
+    let lines = g.play_lines();
+    assert!(
+        lines.contains(&"end id=28 reason=stopped detail=unstarted queued=0 total=50".to_owned()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("start id=28 ")),
+        "{lines:?}"
+    );
 }

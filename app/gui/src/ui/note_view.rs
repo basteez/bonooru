@@ -107,7 +107,7 @@ pub const DROP_TITLE: &str = "Drop a .mid or score here";
 /// The examples group label (shown uppercase).
 pub const EXAMPLES_LABEL: &str = "Or try an example";
 /// The banner's name tab.
-pub const BANNER_TAB: &str = "Couldn\u{2019}t open";
+pub const BANNER_TAB: &str = crate::interruption::TAB_IMPORT;
 /// The banner's action.
 pub const DISMISS: &str = "Dismiss";
 

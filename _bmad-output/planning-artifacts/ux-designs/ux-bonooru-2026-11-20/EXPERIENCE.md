@@ -247,7 +247,7 @@ Behavioural rules. Visual specs live in `DESIGN.md` › Components.
 | Link lost (playing) | Banner | EVENT LINK_LOST | "Playback stopped at 1:12 – the two boards lost contact. Check the wires, then Resume." (draft). **Story 6.6:** implemented verbatim. |
 | USB suspend / docked (playing) | Banner | EVENT USB_SUSPENDED | "Playback stopped at 1:12 – the Switch went to sleep. Wake it, take the ocarina out, then Resume." (memlog) **Story 6.6:** implemented verbatim. |
 | Bridge unplugged (playing) | Banner | port vanished | "Playback stopped at 1:12 – the bridge was unplugged. Plug it back in, then Resume." (draft). **Story 6.6:** implemented verbatim. |
-| Semantic NAK on QUEUE/START | Banner | NAK BUSY/ORDER/BAD_STATE/ABORTED | Piece abandoned, STOP sent (AD-6); generic "Playback couldn't start" + Details [ASSUMPTION]. **Story 6.6:** "Playback couldn’t start – the controller refused the song. Resume to try again; Details shows the log." (draft), whatever the time. |
+| Semantic NAK on QUEUE/START | Banner | NAK BUSY/ORDER/BAD_STATE/ABORTED | Piece abandoned, STOP sent (AD-6); generic "Playback couldn't start" + Details [ASSUMPTION]. **Story 6.6:** "Playback couldn’t start – the controller refused the song. Resume to try again; Details shows the log." (draft) before the song is reached; after it, "Playback stopped at <m:ss> – the controller refused the song. …" (review 1). |
 | Done | End card | EVENT PLAYBACK_DONE | "You played <Song>!" card; auto-dismiss after 6 s. |
 | Flash: no RPI-RP2 drive | Wizard | no new volume | Specific message + Retry. |
 | Flash: more than one new drive | Wizard | >1 new volume | Specific message + Retry. |

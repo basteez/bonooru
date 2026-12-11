@@ -40,7 +40,7 @@ Source:
 3. **The app ends a play on a stalled worker (6.1 L15, D3).** In `play_drain`, while the playback is `Requested`, `Playing` or `Stopping` and `worker_health()` is `Stalled` (no snapshot for `WORKER_STALL_AFTER`, 3 s; the worker publishes at least once per 1 s scan, more often while playing), the app sends a best-effort STOP (`request_stop`-like, new `StopSource::Stall`, logged `stop requested source=stall …`), ends the play locally with `play idle id=<n> reason=worker_stalled detail=-`, and (when it was `Requested` or `Playing`) shows the banner with the cause `worker`. A later snapshot naming that id changes nothing (the playback is idle; ids decide). An `Ended` worker keeps 6.1's `worker_gone` path and also shows the banner (cause `worker`) when the play was `Requested` or `Playing`.
 4. **Which ends show the banner (D4).** When a play returns to idle (`play_idle` with the worker's end, after 6.5's settle) its end reason picks a cause (`interruption::cause_of_end`): `Abandoned(ControllerAborted{Some(UNDERRUN)})` → underrun; `…Some(LATE)` → late; `…Some(USB_SUSPENDED)` → usb_suspended; `…None` or another code → controller_stopped; `Abandoned(LinkLost)` → link_lost; `Abandoned(ControllerRebooted)` → controller_restarted; `Abandoned(Nak(NotReady))` → switch_not_ready; `Abandoned(Nak(NoLink))` → link_lost; any other `Abandoned(Nak(_))`, `Abandoned(NotPlaying)`, `Failed(_)` → refused; `PortLost` → bridge_unplugged; `Watchdog(NoStatus)` → controller_silent; `Watchdog(NotReady)` → switch_not_ready; `Watchdog(NoLink)` → link_lost; `Refused(NoLink)` → link_lost, `Refused(NotReady)` → switch_not_ready, `Refused(NoPort)` → bridge_unplugged, `Refused(Incompatible)` → firmware, any other `Refused(_)` → refused. **No banner** for `Done` (6.7's end card), `Stopped` (the user's STOP), `Closed` (shutdown, probe window). A countdown cancelled by `countdown_drain` with `Refused::Blocked` gets the cause of its gate block (`interruption::cause_of_block`): `Worker` → worker, `NoBridge` → bridge_unplugged, `BridgeNotReady` → bridge_not_ready, `FirmwareUpdate` → firmware, `ControllerLink` → link_lost, `SwitchNotReady` → switch_not_ready; a cancel for any other reason (`stop`, `dialog`, `updating`, `no_song`, `too_short`, `invalid_score`, …) shows none. The app never sends a Play by itself after any of these (only a user's Resume or Play does).
 5. **STOP clears the latch (UX-DR45).** For every banner cause that left the controller latched, STOP is on its way before the banner shows: the session's own STOP on an abandon (AD-6; unchanged), the watchdog's STOP (AC 2), the stall STOP (AC 3). A port loss needs none (the port is gone); a cancelled countdown sent no START. Tests assert the STOP frame (or the `stop` line) per cause.
-6. **The banner's copy (UX-DR45, D5).** Tab "Playback stopped" and text "Playback stopped at <m:ss> – <cause>. <fix>" when the play reached its song (a stamp with `now_us` > 0, i.e. `held_t` > 0); tab "Playback couldn’t start" and text "Playback couldn’t start – <cause>. <fix>" for a cancelled countdown, an end with `held_t` = 0, and the cause `refused` (semantic NAK) whatever the time. `<m:ss>` is the stop point (AC 7) with `song::clock`. Cause / fix (draft copy where `EXPERIENCE.md` has none; the owner may rewrite it at H.49):
+6. **The banner's copy (UX-DR45, D5).** Tab "Playback stopped" and text "Playback stopped at <m:ss> – <cause>. <fix>" when the play reached its song (a stamp with `now_us` > 0, i.e. `held_t` > 0); tab "Playback couldn’t start" and text "Playback couldn’t start – <cause>. <fix>" for a cancelled countdown and an end with `held_t` = 0 (a semantic NAK before the song was reached included). **Changed by review 1 (L1, verdict b):** the cause `refused` after the song was reached is "Playback stopped at <m:ss> – the controller refused the song. <fix>", like every other cause (the Resume label points mid-song too); the owner may revisit at H.49. `<m:ss>` is the stop point (AC 7) with `song::clock`. Cause / fix (draft copy where `EXPERIENCE.md` has none; the owner may rewrite it at H.49):
 
    | cause | cause text | fix |
    |---|---|---|
@@ -80,7 +80,7 @@ Source:
 - **D1 Abort cause (core).** `AbandonReason::ControllerAborted { event: Option<EventCode> }`. `Session::on_event`: the `_ =>` arm passes `Some(code)`; `on_status` (the rise branch without LINK_LOST/PLAYBACK_DONE) passes `None` (a STATUS `last_event` may be stale: never used as the cause). The log detail is `{reason:?}` as today (`ControllerAborted { event: Some(Underrun) }`). Update the doc comment. Update `sim/tests/recovery.rs:132`, `regress.rs:145, 183, 238`.
 - **D2 Watchdog (worker).** `pub const PLAY_WATCHDOG_US: u64 = 500_000;` in `worker.rs` (next to `PLAY_WAIT_US`; 10 STATUS periods, the same bound as `PLAY_WAIT_US` and `SETTLE_LIMIT`; far above the measured STATUS gaps and the 150 ms LED staleness, so a healthy play never trips it; short enough that the banner shows within about 1 s of the loss, settle included). `ocb_services::stream`: `pub enum Watchdog { NoStatus, NotReady, NoLink }` (`as_str`), `PlayEndReason::Watchdog(Watchdog)` (`as_str` "watchdog", `detail` the cause). Worker state: `play_started_us: Option<u64>` (set when `handle_play` starts a stream), `flags_bad_since: Option<(Watchdog, u64)>` (set by the first STATUS of a streaming play with `!console_ready` (NotReady) or `!link_ok` (NoLink; `link_ok` first), cleared by a STATUS with both set or when the play ends). New `fn watch_play(&mut self, now)` called in `step()` right after `io_pass()` (before the pending Play): with `self.stream` Some and the session `Connected`: `last = max(play_started_us, status rx)`; `now − last ≥ PLAY_WATCHDOG_US` → NoStatus; else `flags_bad_since` older than the limit → that cause; on a cause: `session.stop()`, `stop_cmd_us.get_or_insert(now)`, line `play watchdog id=<n> cause=<…> after_us=<now − since> port=<p>`, `end_play(PlayEndReason::Watchdog(cause))`. Nothing in `Stopping` (the session already gave the piece up). L14's hung controller with the port open and the Switch's sleep (power cut, STATUS stops) both end here.
 - **D3 Stalled worker (app, L15).** In `play_drain`, after the `Ended` check: `if self.worker_health() == WorkerHealth::Stalled && matches!(self.playback, Requested | Playing | Stopping)`: `let show = !matches!(Stopping)`; `request_stop(StopSource::Stall)` unless already `Stopping` (it never waits; a full queue keeps `play_stop_retry`); then `play_idle_with(None, cause_if(show, Cause::Worker))` and the line `play idle id=<n> reason=worker_stalled detail=-` (`play::stalled_line`). `Settling` keeps its own 500 ms limit. Bound: the existing `WORKER_STALL_AFTER` (3 s): no new timeout. The gate then blocks Play (`Block::Worker`), so Resume is disabled until the worker publishes again. `play_worker_gone` (an `Ended` worker) shows the banner too when it was `Requested`/`Playing`.
-- **D4 Model (`app/gui/src/interruption.rs`, new, pure, no egui).** `pub enum Cause { Underrun, Late, LinkLost, UsbSuspended, BridgeUnplugged, BridgeNotReady, ControllerSilent, SwitchNotReady, ControllerStopped, ControllerRestarted, Refused, Firmware, Worker }` (`as_str` = the log values of AC 4), `pub enum Tab { Stopped, NotStarted, Import }`, `pub fn cause_of_end(r: &PlayEndReason) -> Option<Cause>`, `pub fn cause_of_block(b: Block) -> Option<Cause>`, `pub fn tab_of(cause, started: bool) -> Tab` (NotStarted when `!started` or `Refused`), `pub fn cause_text(c) -> &'static str`, `pub fn fix_text(c) -> &'static str`, `pub fn text(cause, tab, at_us) -> String`, constants `TAB_STOPPED = "Playback stopped"`, `TAB_NOT_STARTED = "Playback couldn\u{2019}t start"`, `RESUME_PREFIX = "Resume from "`, `DETAILS = "Details"`, `pub const COPY: [&str; N]` for the banned-words test. `pub struct Banner { pub seq: u64, pub kind: BannerKind }`, `pub enum BannerKind { Import { text: String }, Play { tab: Tab, cause: Cause, text: String, play_id: Option<u64>, countdown_seq: Option<u64>, at_us: u64 } }`, the `shown`/`closed`/`resume`/`details` line builders. `song::resume_point(song, from_us, stop_us) -> u64` (AC 7) lives in `song.rs` next to `play_start_us`.
+- **D4 Model (`app/gui/src/interruption.rs`, new, pure, no egui).** `pub enum Cause { Underrun, Late, LinkLost, UsbSuspended, BridgeUnplugged, BridgeNotReady, ControllerSilent, SwitchNotReady, ControllerStopped, ControllerRestarted, Refused, Firmware, Worker }` (`as_str` = the log values of AC 4), `pub enum Tab { Stopped, NotStarted, Import }`, `pub fn cause_of_end(r: &PlayEndReason) -> Option<Cause>`, `pub fn cause_of_block(b: Block) -> Option<Cause>`, `pub fn tab_of(cause, started: bool) -> Tab` (NotStarted when `!started`; review 1 L1 dropped "or `Refused`"), `pub fn cause_text(c) -> &'static str`, `pub fn fix_text(c) -> &'static str`, `pub fn text(cause, tab, at_us) -> String`, constants `TAB_STOPPED = "Playback stopped"`, `TAB_NOT_STARTED = "Playback couldn\u{2019}t start"`, `RESUME_PREFIX = "Resume from "`, `DETAILS = "Details"`, `pub const COPY: [&str; N]` for the banned-words test. `pub struct Banner { pub seq: u64, pub kind: BannerKind }`, `pub enum BannerKind { Import { text: String }, Play { tab: Tab, cause: Cause, text: String, play_id: Option<u64>, countdown_seq: Option<u64>, at_us: u64 } }`, the `shown`/`closed`/`resume`/`details` line builders. `song::resume_point(song, from_us, stop_us) -> u64` (AC 7) lives in `song.rs` next to `play_start_us`.
 - **D5 Copy.** AC 6's table; the State-pattern strings of `EXPERIENCE.md:245–249` verbatim for underrun, late, link_lost, usb_suspended, bridge_unplugged; the others are drafts recorded in `EXPERIENCE.md` (the owner may rewrite them at H.49). "Resume" in the fix means the banner's button; the button exists in every play banner (also "couldn't start": Resume = Play from cursor from where it began). En dash with spaces as in the mock.
 - **D6 Cursor.** `App::play_idle(end)` becomes `play_idle_with(end, banner_cause)`; before dropping the run: `started = run.held_t > 0`; `stop_us = live::song_us(run, run.held_t, self.song_end_us())`; for a banner cause or `Stopped`: `let at = song::resume_point(song, run.from_us, if started { stop_us } else { run.from_us })`; `set_cursor(at, "play")` when `at != self.cursor_us`; then the banner (D8) with `at_us = at`. `play_drain` calls `self.live_t()` before `self.playback.observe(..)` (it only moves `held_t` while `Playing`; idempotent) so a hidden window still gets the right stop point. `set_cursor` with source `play` calls `cursor_taken()` as every non-preview source.
 - **D7 Banner view (`ui::note_view`).** `NoteViewView.banner: Option<BannerView<'a>>` replaces `Option<&str>`: `pub struct BannerView<'a> { pub seq: u64, pub tab: &'a str, pub text: &'a str, pub resume: Option<ResumeView<'a>>, pub details: bool }`, `ResumeView { label: &'a str, enabled: bool, tooltip: &'a str }`; `NoteViewOutput` gains `resume: Option<u64>`, `details: Option<u64>` and `dismiss` becomes `Option<u64>` (the seq drawn). `banner()`: the tab text from the view; the action row = Resume (when Some) + Dismiss centred as a group with `bd::ACTION_GAP` (10); Details right-aligned at `rect.right() − bd::PADDING_X`, vertically centred on the row. Resume with `widgets::text_button_enabled` + `TextButtonLook::banner_primary()` (new: `BUTTON_MD`, `PRIMARY_FOREGROUND = INK`, `PRIMARY_FILL = PARCHMENT`, no border, `ACTION_HEIGHT`, `ACTION_PADDING_X`, `ACTION_RADIUS`, `on_parchment` false) and the tooltip as hover text and AccessKit description (also when disabled: a disabled button senses hover only (`widgets::button_sense`), so `on_hover_text` and the AccessKit description work as on the big Play buttons, `widgets.rs:954–957`). Details: new `widgets::text_link(ui, rect, id, label) -> Response` (galley `SMALL`, `bd::DETAILS_COLOR` = `TEXT_MUTED`, amber while hovered/focused, a 1 pt line `bd::DETAILS_UNDERLINE_OFFSET` (3) under the baseline, `Role::Link`, focus ring, `Sense::click()` + focusable). Tokens in `theme::components::banner_dialogue`: `PRIMARY_FILL`, `PRIMARY_FOREGROUND`, `ACTION_GAP = 10.0`, `DETAILS_SIZE = 13.0`, `DETAILS_COLOR`, `DETAILS_UNDERLINE_OFFSET = 3.0`. `main_screen::SongView.banner` follows the type; the app builds the view each frame (Resume's enabled/tooltip/label from the frame's `play_cursor` button: `format!("{RESUME_PREFIX}{}", play_cursor.sub)`).
@@ -147,6 +147,7 @@ macOS, `app/target/release/bonooru` at the PR head, both boards plugged, control
 5. Play from cursor; during the countdown turn Wired Communication off → "Playback couldn’t start – the Switch isn't ready. …"; turn it on, Resume.
 6. Esc mid-play: no banner; the cursor is at the stop point; Play from cursor starts there.
 7. Eye check of the banner vs `mockups/key-dialogs.html` (Resume parchment, Dismiss ghost, Details at the right).
+8. (Review 1 D-1) Owner decision: `Failed(_)` and the local refusals `Busy`, `Stopping`, `NoCredit` show "the controller refused the song"; keep or rewrite that copy.
 
 ### Anti-flake (E4-A4)
 
@@ -268,7 +269,7 @@ Claude Opus 5.5 (claude-opus-5-5), gds-dev-story, run without the owner (decisio
 | A19 | `g57_banner_lives_in_logic` | `pub fn egui() {}` in `interruption.rs` | RED (first try with `egui_marker` stayed GREEN: one word, not `egui`; the mutation was wrong, not the test) |
 | G46 | `g46_shortcuts_play_from_cursor_and_from_start` | no `set_cursor(at, "play")` | RED |
 
-- **Declared (E5-A3): A17**, the seq filter on Resume (`out.note_view.resume.filter(|s| self.play_banner(*s))`) removed stays GREEN: the banner is drawn and its click read in the same frame, so through the UI a Resume always names the banner up; a stale seq needs a banner replaced between draw and read, which a frame cannot produce. Alternative: code review, and the same filter shape for Details and Dismiss is exercised (A8, A9, A18); `play_banner` is a one-line `seq == … && is_play()`.
+- **Declared (E5-A3): A17**, the seq filter on Resume (`out.note_view.resume.filter(|s| self.play_banner(*s))`) removed stays GREEN: the banner is drawn and its click read in the same frame, so through the UI a Resume always names the banner up; a stale seq needs a banner replaced between draw and read, which a frame cannot produce. ~~Alternative: code review, and the same filter shape for Details and Dismiss is exercised (A8, A9, A18)~~ (wrong: those proofs touch no filter; corrected by review 1 L7, see "Declared (E5-A3), review 1" below).
 - The sim C.52 tests for LATE, USB_SUSPENDED, the injected UNDERRUN and LINK_LOST share K1/K2's helper (`check`); K1 shows the helper goes red.
 - The proof specs as run (`tools/red-proof.sh --spec`): spec66a (K1–P1), spec66b (L1–U11; its first L5 used a word not in the banned list and stayed GREEN, its first L8 pattern was not unique), spec66c (L5, L8 again), spec66d (A1–G46), spec66e (A19 again):
 
@@ -341,6 +342,73 @@ I=app/gui/src/interruption.rs
 proof --id A19 -p ocb-app --test-target interrupt_app --exact --test g57_banner_lives_in_logic --file $I --old 'pub fn cause_of_end(' --new $'pub fn egui() {}\npub fn cause_of_end('
 ```
 
+- **Review 1 red proofs** (`tools/red-proof.sh --spec spec66r1`, toolchain 1.100.0): 22 of 22 as expected, `.rs` checksums matched.
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| R1 (M1) | `g57_resume_refused_too_short_keeps_the_banner` | no slice check for Resume in `request_play` (`if false && …`) | RED (`closed seq=1 by=resume` logged) |
+| R2 (M2) | `g57_worker_gone_while_settling_keeps_the_end` | `play_worker_gone` ignores the held settle end | RED (no `controller_silent` banner) |
+| R3 (M4) | `g57_blocked_countdown_moves_the_cursor_to_its_start` | no `set_cursor(c.from_us, "play")` | RED ("the cursor at from_us") |
+| R4 (M3) | `g57_muted_controller_watchdog_banner` | watchdog limit − 100 ms | RED (`after_us` 400000) |
+| R5 (L8) | `g57_muted_controller_watchdog_banner` | the watchdog sends no STOP | RED ("a STOP frame after the mute") |
+| R6 (L1) | `g55_tab_of` | `refused` forces not_started again | RED |
+| R7 (L2) | `c52_watchdog_cause_change_starts_over` | the first bad time kept across a cause change | RED |
+| R8 (L4) | `c52_play_then_stop_in_one_batch_never_starts` | a Play before a STOP in the batch starts | RED (START sent) |
+| R9 (L5) | `g57_tempo_edit_rescales_the_banner` | the banner not rescaled on a tempo edit | RED |
+| R10 (L5) | `g55_banner_at` | `BannerKind::at` keeps the old text time | RED |
+| R11 (L7) | `g55_acts_on_its_seq` | `acts_on` without the seq compare | RED ("an older seq") |
+| R12 (L7) | `g55_acts_on_its_seq` | `acts_on` without the play-only check | RED ("no Resume on an import") |
+| R13 (L9) | `g57_details_error_never_logs_the_path` | the opener's error text logged | RED (bounded pump assert) |
+| R14 (L10) | `g57_banner_lives_in_logic` | `Tab::label` uses `crate::ui::note_view::BANNER_TAB` again | RED |
+| R15 (L12) | `g56_details_hot_and_resume_enter` | Details hot only when hovered | RED ("amber while focused") |
+| R16 (L12) | `g56_details_hot_and_resume_enter` | Details hot only when focused | RED ("amber while hovered") |
+| R17 (L12) | `g56_details_hot_and_resume_enter` | no focus ring on Details | RED |
+| R18 (L12) | `g56_details_hot_and_resume_enter` | Resume reports only a pointer click | RED ("Enter on the focused Resume") |
+| R19 (L8) | `g57_semantic_nak_couldnt_start` | the session's abandon sends no STOP (`do_stop`) | RED (bounded pump assert) |
+| R20 (L8) | `g57_controller_interruptions_show_their_banner` | no HELLO after a reboot (`self.open` removed) | RED (bounded pump assert, "the HELLO") |
+| R21 (L8) | `c52_watchdog_not_ready` | the watchdog sends no STOP | RED |
+| R22 (M2, G.54) | `g54_settle_lives_in_logic` | `play_worker_gone` without its `settled` line | RED |
+
+- **Declared (E5-A3), review 1:**
+  - **A17 corrected (L7).** The earlier declaration said "the same filter shape for Details and Dismiss is exercised (A8, A9, A18)": wrong, none of those touch a filter. Now: the decision is one pure function, `interruption::acts_on(banner, seq, play_only)`, unit-tested and red-proven (R11, R12). Removing the call-site filters in `ui()` (Resume `.filter(|s| self.play_banner(*s))`, Details the same, Dismiss `interruption::acts_on(…, false)`) stays GREEN, all three for one reason: the banner is drawn and its click read in the same frame, so through the UI an action always names the banner up; a stale seq needs a banner replaced between draw and read, which a frame cannot produce. Alternative: R11/R12 on the predicate, and code review of the three one-line call sites.
+  - **L3** (`live_t()` first in `play_drain`): kittest always runs `ui()`, which calls `live_t()` every frame, so a hidden window (the only case the move changes) cannot be emulated; same alternative as G.44/G.54/G.57's E4-A5 source checks: code review.
+  - **L6** (dialog cancel with a banner block): the real case is the firmware-update dialog opened by a snapshot during a countdown in the same frame as the block; the sim rig cannot change the controller's protocol version mid-session, and opening a dialog by hand while the gate blocks loses the race to the blocked cancel (which already shows the banner). Alternative: code review; the banner itself on a blocked cancel is A5/R3.
+  - **L11** (`watchdog … detail=stop_failed`): `Session::stop` cannot fail in `Connected` (the watchdog's own guard), so the line cannot be produced; the STOP itself is W5/R5/R21.
+- Review 1 test notes: a mid-song semantic NAK cannot be produced in the G.57 rig (every example is prefilled whole into the controller's queue, so no QUEUE_EVENT follows START); L1 is proven at G.55 (R6, and the exact "stopped at 2:31 … refused" text). The M1 score (`A#5/16 G#5/16 D5/16 C5/16 D#5/16 C#6/4` at tempo 120) was found by a throwaway search: its slices from about half the cursors drop a note (frame rounding) while the whole song plays every note; the test clicks the ruler until such a cursor (bounded).
+- The review-1 proof spec as run (spec66r1):
+
+```bash
+A=app/gui/src/app.rs
+I=app/gui/src/interruption.rs
+W=app/services/src/worker.rs
+WG=app/gui/src/ui/widgets.rs
+N=app/gui/src/ui/note_view.rs
+L=app/core/src/link/mod.rs
+G="-p ocb-app --test-target interrupt_app --exact"
+proof --id R1 $G --test g57_resume_refused_too_short_keeps_the_banner --file $A --old 'if self.slice_too_short(self.play_cursor_start_us()) {' --new 'if false && self.slice_too_short(self.play_cursor_start_us()) {'
+proof --id R2 $G --test g57_worker_gone_while_settling_keeps_the_end --file $A --old 'if let Some((end, since)) = self.settle {' --new 'if let Some((end, since)) = self.settle.filter(|_| false) {'
+proof --id R3 $G --test g57_blocked_countdown_moves_the_cursor_to_its_start --file $A --old 'self.set_cursor(c.from_us, "play");' --new 'let _ = c.from_us;'
+proof --id R4 $G --test g57_muted_controller_watchdog_banner --file $W --old 'if now.saturating_sub(last) >= PLAY_WATCHDOG_US {' --new 'if now.saturating_sub(last) >= PLAY_WATCHDOG_US - 100_000 {'
+proof --id R5 $G --test g57_muted_controller_watchdog_banner --file $W --old 'let stop_failed = c.session.stop().is_err();' --new 'let stop_failed = false;'
+proof --id R6 -p ocb-app --lib --test g55_tab_of --file $I --old $'    if started {\n        Tab::Stopped' --new $'    if started && _cause != Cause::Refused {\n        Tab::Stopped'
+proof --id R7 --test-target play --exact --test c52_watchdog_cause_change_starts_over --file $W --old 'Some((was, t)) if was == cause => (cause, t),' --new 'Some((_, t)) => (cause, t),'
+proof --id R8 --test-target play --exact --test c52_play_then_stop_in_one_batch_never_starts --file $W --old 'if last_stop.is_some_and(|s| s > i) =>' --new 'if last_stop.is_some_and(|s| s > i) && false =>'
+proof --id R9 $G --test g57_tempo_edit_rescales_the_banner --file $A --old 'b.kind.at(at)' --new '{ let _ = at; b.kind }'
+proof --id R10 -p ocb-app --lib --test g55_banner_at --file $I --old '                text: text(cause, tab, at_us),' --new '                text: text(cause, tab, 0),'
+proof --id R11 -p ocb-app --lib --test g55_acts_on_its_seq --file $I --old 'up.is_some_and(|b| b.seq == seq && (!play_only || b.kind.is_play()))' --new 'up.is_some_and(|b| !play_only || b.kind.is_play())'
+proof --id R12 -p ocb-app --lib --test g55_acts_on_its_seq --file $I --old 'up.is_some_and(|b| b.seq == seq && (!play_only || b.kind.is_play()))' --new 'up.is_some_and(|b| b.seq == seq)'
+proof --id R13 $G --test g57_details_error_never_logs_the_path --file $A --old $'                        Err(_) => {\n                            interruption::details_line(seq, Err(interruption::DETAILS_OPEN_FAILED))\n                        }' --new '                        Err(e) => interruption::details_line(seq, Err(e)),'
+proof --id R14 $G --test g57_banner_lives_in_logic --file $I --old 'Self::Import => TAB_IMPORT,' --new 'Self::Import => crate::ui::note_view::BANNER_TAB,'
+proof --id R15 -p ocb-app --test-target banner_ui --exact --test g56_details_hot_and_resume_enter --file $WG --old 'let hot = resp.hovered() || resp.has_focus();' --new 'let hot = resp.hovered();'
+proof --id R16 -p ocb-app --test-target banner_ui --exact --test g56_details_hot_and_resume_enter --file $WG --old 'let hot = resp.hovered() || resp.has_focus();' --new 'let hot = resp.has_focus();'
+proof --id R17 -p ocb-app --test-target banner_ui --exact --test g56_details_hot_and_resume_enter --file $WG --old $'    paint::paint_focus_ring(ui, &resp, 2.0, false);\n    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));' --new '    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));'
+proof --id R18 -p ocb-app --test-target banner_ui --exact --test g56_details_hot_and_resume_enter --file $N --old 'if resp.clicked() && r.enabled {' --new 'if resp.clicked_by(egui::PointerButton::Primary) && r.enabled {'
+proof --id R19 $G --test g57_semantic_nak_couldnt_start --file $L --old $'            self.push_event(LinkEvent::PieceAbandoned { reason });\n        }\n        self.do_stop();' --new $'            self.push_event(LinkEvent::PieceAbandoned { reason });\n        }'
+proof --id R20 $G --test g57_controller_interruptions_show_their_banner --file $L --old $'                reason: AbandonReason::ControllerRebooted,\n            });\n        }\n        self.open(now_us);' --new $'                reason: AbandonReason::ControllerRebooted,\n            });\n        }'
+proof --id R21 --test-target play --exact --test c52_watchdog_not_ready --file $W --old 'let stop_failed = c.session.stop().is_err();' --new 'let stop_failed = false;'
+proof --id R22 -p ocb-app --test-target live_app --exact --test g54_settle_lives_in_logic --file $A --old 'play::settled_line(id, micros(waited), SettledBy::Port)' --new 'format!("{id} {waited:?} {:?}", SettledBy::Port)'
+```
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -354,14 +422,45 @@ proof --id A19 -p ocb-app --test-target interrupt_app --exact --test g57_banner_
 - E5-A2: no new crate, `Cargo.lock` unchanged (`git diff app/Cargo.lock` empty).
 - H.49 (manual, Switch + OoT) not run: row written in `docs/test-plan.md` with an empty result for the owner.
 
+#### Review 1 (2026-12-11)
+
+Review: 0 high, 4 medium, 12 low, 1 deferred (`review1.md`). Fixed:
+- **M1** `request_play` runs `begin_play`'s slice check for a Resume before closing the banner: a Resume refused `too_short` leaves the banner up (G.57 `g57_resume_refused_too_short_keeps_the_banner`, R1).
+- **M2** `play_worker_gone` during `Settling` applies the held end: `play settled … by=port`, its `play idle` line, its banner and its cursor rule (a settling `Done` leaves the cursor); `Stopping` stays the user's STOP (G.57 `g57_worker_gone_while_settling_keeps_the_end`, R2; G.54 source check updated, R22).
+- **M3** G.57 muted watchdog: only `after_us >= PLAY_WATCHDOG_US` (C.52 pins the exact limit) (R4).
+- **M4** G.57 `g57_blocked_countdown_moves_the_cursor_to_its_start`: Play from cursor (the cursor past the last note, `from_us` 0), a `link_ok` 0 block → the cursor moves to `from_us` with its line (R3).
+- **L1** `tab_of` ignores the cause: a refusal after the song was reached is "Playback stopped at m:ss – the controller refused the song. …"; AC 6 changed (verdict b) (G.55, R6).
+- **L2** the watchdog's flag timer is per cause (C.52 `c52_watchdog_cause_change_starts_over`, R7).
+- **L3** `live_t()` refreshed first in `play_drain`, before the worker-gone and stall ends (declared).
+- **L4** the worker never starts a Play with a STOP after it in the same command batch: it ends `Stopped` (`detail=unstarted`), no START (C.52 `c52_play_then_stop_in_one_batch_never_starts`, R8).
+- **L5** a tempo edit rescales the banner's time and text with the cursor (`BannerKind::at`) (G.55 `g55_banner_at` R10, G.57 `g57_tempo_edit_rescales_the_banner` R9).
+- **L6** a countdown cancelled for a dialog still shows the banner when the gate has a banner block at that moment (declared).
+- **L7** the seq filters are one pure predicate `interruption::acts_on` (G.55 `g55_acts_on_its_seq`, R11, R12); the A17 declaration corrected and extended to all three call sites.
+- **L8** STOP per cause asserted: semantic NAK on START (R19), reboot → the session's HELLO (R20), `c52_watchdog_not_ready` one STOP (R21), the muted case's STOP frame time-filtered after the mute (R5); one app-level banner for a non-Switch block (`controller_link` → `link_lost`, M4's test).
+- **L9** Details' error line has the fixed reason `"open failed"` (`interruption::DETAILS_OPEN_FAILED`), never the opener's text (G.57 `g57_details_error_never_logs_the_path`, R13).
+- **L10** the import tab constant lives in `interruption.rs` (`TAB_IMPORT`; `note_view::BANNER_TAB` re-exports it); G.57's source check also forbids `crate::ui` there (R14).
+- **L11** the watchdog logs `play watchdog id=<n> detail=stop_failed port=<p>` if `Session::stop` ever fails (declared: unreachable in `Connected`).
+- **L12** G.56 `g56_details_hot_and_resume_enter`: Details amber while hovered and focused, the focus ring, Enter on the focused Resume (R15–R18).
+
+Deferred:
+- **D-1** (owner, H.49 step 8): `Failed(_)` and the local refusals `Busy`, `Stopping`, `NoCredit` map to `refused` ("the controller refused the song"), which blames the controller for app or worker states. The spec's own choice (AC 4, D10 "a draft; nothing better is known"); the owner decides the copy at H.49.
+
+Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, the red-proof self-test, `cargo deny --locked check licenses bans`, `gui/ci/check-accesskit.sh`: all green. No new crate, `Cargo.lock` unchanged.
+
 #### AC changed / reinterpreted
 
-- AC 9 / D8: the banner closes `by=resume` inside `App::request_play` (after its refusal check, when the trigger is `Resume`) instead of in `ui()`: same observable behaviour (a refused Resume leaves it up), one place for the rule.
-- AC 3: a stall while `Stopping` (the user already stopped) ends the play with no new STOP and no banner, but still applies the cursor rule (the user's STOP moves the cursor, AC 7).
+- AC 7 / AC 3 (review 1 verdict a: **accept**): a user STOP (Esc or STOP) also moves the cursor to the resume point. After M2, a worker that ends while a `Done` settles applies the `Done` (the cursor stays).
+- AC 6 (review 1 verdict b: **partially accepted**, L1 fix): "couldn't start" for every end before the first note is kept; the semantic NAK mid-song is no longer "couldn't start": it is "Playback stopped at m:ss – the controller refused the song. …" when the song was reached (`tab_of` ignores the cause). Owner decision at H.49.
+- AC 9 (review 1 verdict c: **accept**): the import banner (5.7) also closes when a Play starts (`by=play`).
+- AC 2 (review 1 verdict d: **accept**): the watchdog also trips on `console_ready` 0 for 500 ms; the 500 ms is per cause since L2.
+- AC 9 / D8 (review 1 verdict e: **accept after the M1 fix**): the banner closes `by=resume` inside `App::request_play` (after its refusal check, when the trigger is `Resume`) instead of in `ui()`. Review 1 M1: `request_play` now also runs `begin_play`'s slice check (`too_short`) for a Resume before closing, so a refused Resume (gate or slice) leaves the banner up. A confirm cancelled after Resume still leaves it closed (AC 9).
+- AC 3 (review 1 verdict f: **accept**): a stall while `Stopping` (the user already stopped) ends the play with no new STOP and no banner, but still applies the cursor rule (the user's STOP moves the cursor, AC 7).
 - AC 11 G.55: the banned-words check runs over `COPY` (tab labels, "Resume from ", "Details", Dismiss) plus every cause/fix/text per cause, not over a single flat array.
 - AC 11 C.52: the `OpenFolder` test lives in `services/tests/profile_writer.rs` (where the profile thread's fake opener is), not a new file.
 - AC 11 C.52 "no watchdog in `Stopping`": covered as "none after a user's STOP" (the stream is taken at the STOP, so `watch_play` has no play).
-- AC 9: Details' log line on error replaces the log folder's path with `<log folder>` (the path is never logged).
+- AC 9 / D9 (review 1 verdict g: **accept**, L9 hardening): Details goes through the profile thread (`ProfileRequest::OpenFolder`); on error the line has the fixed reason `reason="open failed"` (`interruption::DETAILS_OPEN_FAILED`), never the opener's text (it may hold the path in any form).
+- AC 4 (review 1 L6): a countdown cancelled because a dialog opened (`reason=dialog`) also shows the couldn't-start banner when the gate has a banner block at that moment (e.g. the firmware-update dialog opened by a snapshot with `Block::FirmwareUpdate`).
+- Story 6.1 worker (review 1 L4): a Play with a STOP after it in the same command batch never starts: it ends `Stopped` (`play end … reason=stopped detail=unstarted queued=0`), no START is sent, the STOP goes out.
 
 ### File List
 
@@ -369,7 +468,7 @@ proof --id A19 -p ocb-app --test-target interrupt_app --exact --test g57_banner_
 - `app/sim/src/controller.rs`, `app/sim/tests/abort_cause.rs` (new), `app/sim/tests/recovery.rs`, `app/sim/tests/regress.rs`
 - `app/services/src/stream.rs`, `app/services/src/worker.rs`, `app/services/src/profiles.rs`, `app/services/tests/play.rs`, `app/services/tests/profile_writer.rs`
 - `app/gui/src/interruption.rs` (new), `app/gui/src/lib.rs`, `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/song.rs`, `app/gui/src/stop.rs`, `app/gui/src/ui/main_screen.rs`, `app/gui/src/ui/note_view.rs`, `app/gui/src/ui/theme.rs`, `app/gui/src/ui/widgets.rs`
-- `app/gui/tests/banner_ui.rs` (new), `app/gui/tests/interrupt_app.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/play_app.rs`
+- `app/gui/tests/banner_ui.rs` (new), `app/gui/tests/interrupt_app.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/play_app.rs`, `app/gui/tests/live_app.rs` (review 1)
 - `app/README.md`, `docs/test-plan.md`, `docs/link-protocol.md`
 - `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/DESIGN.md`, `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md`
 - `_bmad-output/implementation-artifacts/6-6-interruption-banner-and-resume.md`, `_bmad-output/implementation-artifacts/sprint-status.yaml`
@@ -378,3 +477,4 @@ proof --id A19 -p ocb-app --test-target interrupt_app --exact --test g57_banner_
 
 - 2026-12-11: Story 6.6 created (ready-for-dev).
 - 2026-12-11: Story 6.6 implemented (abort cause, worker play watchdog, interruption banner with Resume/Dismiss/Details, cursor to the stop point, stalled-worker end); tests C.52, G.55–G.57; docs; status review. H.49 left to the owner.
+- 2026-12-11: Review 1 fixes: M1–M4, L1–L12 (L1 changes AC 6: a refusal mid-song is "Playback stopped at m:ss"); D-1 deferred to the owner at H.49; 22 new red proofs (R1–R22), A17 declaration corrected; status stays review.

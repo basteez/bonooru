@@ -928,16 +928,14 @@ impl App {
                     }
                 }
                 // The banner's Details (Story 6.6 D9): logged with the seq
-                // it names (an older banner's too); never the path.
+                // it names (an older banner's too); never the path: the
+                // opener's error text may hold it in any form, so a fixed
+                // reason (review 1 L9).
                 ProfileOutcome::FolderOpened { seq, result } => {
                     let line = match &result {
                         Ok(()) => interruption::details_line(seq, Ok("opened")),
-                        Err(e) => {
-                            let reason = match self.log_dir.as_ref() {
-                                Some(d) => e.replace(&*d.to_string_lossy(), "<log folder>"),
-                                None => e.clone(),
-                            };
-                            interruption::details_line(seq, Err(&reason))
+                        Err(_) => {
+                            interruption::details_line(seq, Err(interruption::DETAILS_OPEN_FAILED))
                         }
                     };
                     self.log.log("banner", line);
@@ -1109,9 +1107,7 @@ impl App {
 
     /// The play banner up with `seq`, if that is the one up.
     fn play_banner(&self, seq: u64) -> bool {
-        self.banner
-            .as_ref()
-            .is_some_and(|b| b.seq == seq && b.kind.is_play())
+        interruption::acts_on(self.banner.as_ref(), seq, true)
     }
 
     /// Details (Story 6.6 D9): asks the profile thread to open the log
@@ -1284,6 +1280,19 @@ impl App {
                         self.cursor_us = song::rescale_us(self.cursor_us, old, new);
                         self.roll_view.start_us =
                             song::rescale_us(self.roll_view.start_us, old, new);
+                        // The banner's time follows the cursor (Story 6.6
+                        // review 1 L5): "stopped at" and "Resume from" agree.
+                        if let Some(b) = self.banner.take() {
+                            let kind = match &b.kind {
+                                BannerKind::Play { at_us, .. } => {
+                                    let at =
+                                        song::rescale_us(*at_us, old, new).min(roll.duration_us);
+                                    b.kind.at(at)
+                                }
+                                BannerKind::Import { .. } => b.kind,
+                            };
+                            self.banner = Some(Banner { seq: b.seq, kind });
+                        }
                     }
                     self.cursor_us = self.cursor_us.min(roll.duration_us);
                     self.roll_song = Some(roll);
@@ -1436,6 +1445,14 @@ impl App {
             return false;
         }
         if trigger == PlayTrigger::Resume {
+            // `begin_play`'s own check, before the banner closes (review 1
+            // M1): a Resume refused for a slice that would drop a note
+            // leaves the banner up with its cause, fix and Resume.
+            if self.slice_too_short(self.play_cursor_start_us()) {
+                self.log
+                    .log("play", play::refused_line(Refused::TooShort, from, trigger));
+                return false;
+            }
             self.close_banner(CloseBy::Resume);
         }
         if self.settings_file.values.skip_ready_confirm {
@@ -1578,22 +1595,25 @@ impl App {
         let Some(c) = self.countdown else {
             return;
         };
-        if self.any_dialog_open() || self.dialog.is_open() {
-            self.countdown_cancel("dialog", "-");
-            return;
-        }
         // The live gate without the countdown's own `playing` block (the
         // playback is idle while a countdown runs).
         let gate = self.gate_with(self.playback.active());
-        if let Some(r) = self.play_refusal_with(&gate, self.playback.active()) {
-            let block = match (r, gate.play) {
-                (Refused::Blocked, Some(b)) => Some(b),
-                _ => None,
-            };
-            self.countdown_cancel(r.as_str(), block.map_or("-", |b| b.as_str()));
+        let refusal = self.play_refusal_with(&gate, self.playback.active());
+        let block = match (refusal, gate.play) {
+            (Some(Refused::Blocked), Some(b)) => Some(b),
+            _ => None,
+        };
+        let dialog = self.any_dialog_open() || self.dialog.is_open();
+        if dialog || refusal.is_some() {
+            match refusal.filter(|_| !dialog) {
+                Some(r) => self.countdown_cancel(r.as_str(), block.map_or("-", |b| b.as_str())),
+                None => self.countdown_cancel("dialog", "-"),
+            }
             // Story 6.6 AC 4, 7: a link, console, bridge, firmware or worker
             // block shows the couldn't-start banner, the cursor at the
-            // countdown's start; the user's own cancels stay log-only.
+            // countdown's start; the user's own cancels stay log-only. A
+            // dialog that opened by itself with such a block (the firmware
+            // update dialog) shows it too (review 1 L6).
             if let Some(cause) = block.and_then(interruption::cause_of_block) {
                 if c.from_us != self.cursor_us && self.song.is_some() {
                     self.set_cursor(c.from_us, "play");
@@ -1769,6 +1789,10 @@ impl App {
         let Some(id) = self.playback.id() else {
             return;
         };
+        // The stop point is the time shown last (Story 6.6 AC 7): refreshed
+        // first, so every end below (also a gone or stalled worker, review
+        // 1 L3) gets it right with the window hidden (idempotent).
+        let _ = self.live_t();
         if self.worker_health() == WorkerHealth::Ended {
             self.play_worker_gone();
             return;
@@ -1803,9 +1827,6 @@ impl App {
             );
             return;
         }
-        // The stop point is the time shown last (Story 6.6 AC 7): refreshed
-        // here so a hidden window gets it right too (idempotent).
-        let _ = self.live_t();
         let snapshot = self.link_snapshot().map(|s| (s.play, s.phase));
         let now = self.clock.now();
         // Story 6.5 D7: the play settles until the session's STOP is ACKed
@@ -1943,21 +1964,37 @@ impl App {
     }
 
     /// The worker cannot answer: the play is over for the app; the banner
-    /// says why unless the user had stopped it (Story 6.6 AC 3).
+    /// says why unless the user had stopped it (Story 6.6 AC 3). A play
+    /// settling already has its real end (review 1 M2): that end is
+    /// applied (its `settled` and `idle` lines, its banner, its cursor
+    /// rule: a `Done` leaves the cursor).
     fn play_worker_gone(&mut self) {
-        if let Some(id) = self.playback.id() {
-            let show = matches!(
-                self.playback,
-                Playback::Requested { .. } | Playback::Playing { .. }
+        let Some(id) = self.playback.id() else {
+            return;
+        };
+        self.play_stop_retry = None;
+        if let Some((end, since)) = self.settle {
+            let waited = self.clock.now().saturating_sub(since);
+            self.log.log(
+                "play",
+                play::settled_line(id, micros(waited), SettledBy::Port),
             );
-            self.play_stop_retry = None;
-            self.play_idle_with(
-                Some(id),
-                Some(play::worker_gone_line(id)),
-                show.then_some(Cause::Worker),
-                true,
-            );
+            let cause = interruption::cause_of_end(&end.reason);
+            let stopped = end.reason == ocb_services::stream::PlayEndReason::Stopped;
+            self.play_idle_with(Some(id), Some(play::idle_line(&end)), cause, stopped);
+            return;
         }
+        // `Stopping`: the user's STOP; else the worker is the cause.
+        let show = matches!(
+            self.playback,
+            Playback::Requested { .. } | Playback::Playing { .. }
+        );
+        self.play_idle_with(
+            Some(id),
+            Some(play::worker_gone_line(id)),
+            show.then_some(Cause::Worker),
+            true,
+        );
     }
 
     /// The preview's state (Story 5.11).
@@ -3078,7 +3115,7 @@ impl eframe::App for App {
                     // The banner's actions name the banner they were drawn
                     // with (E5-A4): an older seq does nothing.
                     if let Some(seq) = out.note_view.dismiss
-                        && self.banner.as_ref().is_some_and(|b| b.seq == seq)
+                        && interruption::acts_on(self.banner.as_ref(), seq, false)
                     {
                         self.close_banner(CloseBy::Dismiss);
                     }

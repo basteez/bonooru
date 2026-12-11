@@ -635,12 +635,19 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             return;
         }
         // Commands before `io_pass`, in the order sent: a STOP or
-        // SET_STATE frame goes out in this pass.
-        for cmd in commands {
+        // SET_STATE frame goes out in this pass. A Play with a STOP after
+        // it in the same batch never starts (Story 6.6 review 1 L4: the
+        // app stopped it, e.g. a stalled worker's STOP queued behind it):
+        // it ends `stopped` under its id, with nothing sent.
+        let last_stop = commands.iter().rposition(|c| *c == WorkerCommand::Stop);
+        for (i, cmd) in commands.into_iter().enumerate() {
             let now = self.clock.now_us();
             match cmd {
                 WorkerCommand::Stop => self.handle_stop(now),
                 WorkerCommand::SetState(s) => self.handle_set_state(now, s),
+                WorkerCommand::Play { id, events, .. } if last_stop.is_some_and(|s| s > i) => {
+                    self.stop_unstarted(id, events.len());
+                }
                 WorkerCommand::Play {
                     id,
                     events,
@@ -1340,6 +1347,20 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         self.dirty = true;
     }
 
+    /// A Play that a later STOP in its batch overrode (review 1 L4): it
+    /// ends `stopped` with nothing queued, and no START is sent.
+    fn stop_unstarted(&mut self, id: u64, total: usize) {
+        self.log.log(
+            "play",
+            format!("end id={id} reason=stopped detail=unstarted queued=0 total={total}"),
+        );
+        self.last_end = Some(PlayEnd {
+            id,
+            reason: PlayEndReason::Stopped,
+        });
+        self.dirty = true;
+    }
+
     fn refuse_play(&mut self, id: u64, r: Refusal, port: &str) {
         self.log.log(
             "play",
@@ -1411,9 +1432,16 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 _ => return,
             }
         };
-        // `stop()` cannot fail in `Connected`.
-        let _ = c.session.stop();
+        // `stop()` cannot fail in `Connected`; if that ever changes, the
+        // log says the STOP did not go (review 1 L11).
+        let stop_failed = c.session.stop().is_err();
         let port = c.name.clone();
+        if stop_failed {
+            self.log.log(
+                "play",
+                format!("watchdog id={id} detail=stop_failed port={port}"),
+            );
+        }
         self.stop_cmd_us.get_or_insert(now);
         self.log.log(
             "play",
@@ -1529,7 +1557,9 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 self.status = Some((*v, now));
                 self.dirty = true;
                 // The play watchdog's flags (Story 6.6 AC 2): `link_ok`
-                // first; the first bad STATUS keeps its time.
+                // first; the first bad STATUS of a cause keeps its time,
+                // and a change of cause starts over (review 1 L2: "every
+                // STATUS said" is per cause).
                 if self.stream.is_some() {
                     let bad = if !v.link_ok {
                         Some(Watchdog::NoLink)
@@ -1538,8 +1568,9 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                     } else {
                         None
                     };
-                    self.flags_bad_since = bad.map(|cause| {
-                        (cause, self.flags_bad_since.map_or(now, |(_, t)| t))
+                    self.flags_bad_since = bad.map(|cause| match self.flags_bad_since {
+                        Some((was, t)) if was == cause => (cause, t),
+                        _ => (cause, now),
                     });
                 }
                 // The running play's clock (Story 6.5, E5-A4): only a

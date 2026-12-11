@@ -22,7 +22,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,10 +38,10 @@ use ocb_app::song::{self, EXAMPLES};
 use ocb_app::ui::note_view::DISMISS;
 use ocb_audio::fake::FakeControl;
 use ocb_core::link::Phase;
-use ocb_core::protocol::consts::{MSG_START, NAK_VERSION};
+use ocb_core::protocol::consts::{MSG_START, MSG_STOP, NAK_VERSION};
 use ocb_core::protocol::{EventCode, Mode as CtrlMode, NakReason};
 use ocb_services::log::{LogHandle, Logger, MemorySink};
-use ocb_services::profiles::Opener;
+use ocb_services::profiles::{self, Opener};
 use ocb_services::settings::Store;
 use ocb_services::sim::{Device, FakeBackend, FakePort};
 use ocb_services::worker::{Clock as _, FakeClock, PLAY_WATCHDOG_US};
@@ -84,6 +84,8 @@ struct Rig {
     sink: MemorySink,
     log: LogHandle,
     opened: Arc<Mutex<Vec<PathBuf>>>,
+    /// The fake opener fails (with the path in its error) while set.
+    open_fails: Arc<AtomicBool>,
     log_dir: PathBuf,
     _audio: FakeControl,
     _logger: Logger,
@@ -118,9 +120,15 @@ fn rig(settings: &str) -> Rig {
     let log_dir = dir.join("logs");
     let opened = Arc::new(Mutex::new(Vec::new()));
     let rec = Arc::clone(&opened);
+    let open_fails = Arc::new(AtomicBool::new(false));
+    let fails = Arc::clone(&open_fails);
     let mut opener: Option<Opener> = Some(Box::new(move |p: &Path| {
         rec.lock().unwrap().push(p.to_path_buf());
-        Ok(())
+        if fails.load(Ordering::SeqCst) {
+            Err(format!("no app opens \"{}\"", p.display()))
+        } else {
+            Ok(())
+        }
     }));
     let published = Arc::new(AtomicU64::new(0));
     let (c, b, u, ld) = (clock.clone(), backend.clone(), ui.clone(), log_dir.clone());
@@ -154,6 +162,7 @@ fn rig(settings: &str) -> Rig {
         sink,
         log: app_log,
         opened,
+        open_fails,
         log_dir,
         _audio: audio,
         _logger: logger,
@@ -238,6 +247,79 @@ impl Rig {
             Device::Controller(c) => f(c),
             Device::Silent => panic!("no controller"),
         }
+    }
+
+    /// The STOP frames written to the bridge at or after `since` (worker
+    /// clock µs).
+    fn stop_frames_since(&self, since: u64) -> usize {
+        let st = self.backend.state();
+        st.writes
+            .iter()
+            .filter(|(t, n, _)| n == CU && *t >= since)
+            .map(|(_, _, b)| {
+                b.split(|&x| x == 0)
+                    .filter(|f| !f.is_empty())
+                    .filter(|enc| {
+                        ocb_core::protocol::decode_frame(
+                            ocb_core::protocol::RxSide::Controller,
+                            enc,
+                        )
+                        .is_ok_and(|f| f.ty == MSG_STOP)
+                    })
+                    .count()
+            })
+            .sum()
+    }
+
+    fn hellos(&self) -> u32 {
+        let st = self.backend.state();
+        match &st.ports[0].device {
+            Device::Controller(c) => c.log().hellos,
+            Device::Silent => 0,
+        }
+    }
+
+    /// Opens a text score (bounded wait for it).
+    fn open_text(&mut self, name: &str, text: &str) {
+        let dir = std::env::temp_dir().join(format!("bonooru-g57-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        self.h.state_mut().open_path(path);
+        self.pump("the file", 1_000, |r| {
+            r.h.state()
+                .song()
+                .is_some_and(|s| s.file == name && !r.h.state().loading())
+        });
+        self.h.step();
+    }
+
+    /// Clicks the Roll's ruler `dx` pt into the lanes (as G.46): returns
+    /// the cursor.
+    fn ruler(&mut self, dx: f32) -> u64 {
+        use egui::{PointerButton, pos2};
+        use ocb_app::ui::layout::regions;
+        use ocb_app::ui::{note_view, roll};
+        let card = regions(self.h.ctx.content_rect()).note_card;
+        let body = egui::Rect::from_min_max(
+            pos2(card.left(), note_view::header_rect(card).bottom()),
+            card.max,
+        );
+        let lay = roll::layout(body, 19, roll::Zones::default());
+        let p = pos2(lay.lanes.left() + dx, lay.ruler.center().y);
+        self.h.event(Event::PointerMoved(p));
+        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.h.step();
+        }
+        self.h.step();
+        self.h.state().cursor_us()
     }
 
     fn stops(&self) -> usize {
@@ -418,6 +500,7 @@ fn g57_controller_interruptions_show_their_banner() {
         let mut r = rig(QUICK);
         let last = r.playing_into_the_song();
         let stops = r.stops();
+        let hellos = r.hellos();
         r.ctrl_mut(act);
         r.until_banner();
         let at = r.check_cursor(last);
@@ -440,7 +523,11 @@ fn g57_controller_interruptions_show_their_banner() {
             "{name}: {:?}",
             r.kind("banner")
         );
-        if name != "reboot" {
+        if name == "reboot" {
+            // A rebooted controller has no latch; the session's HELLO
+            // (which also clears one) reached it (AC 5; review 1 L8).
+            r.pump("the HELLO", 1_000, |r| r.hellos() > hellos);
+        } else {
             // The session's STOP reached the controller (AD-6).
             r.pump("the STOP", 1_000, |r| r.stops() > stops);
         }
@@ -488,10 +575,8 @@ fn g57_port_lost_shows_bridge_unplugged() {
 fn g57_muted_controller_watchdog_banner() {
     let mut r = rig(QUICK);
     let last = r.playing_into_the_song();
-    {
-        let now = r.clock.now_us();
-        r.backend.state().ports[0].mutes.push((now, None));
-    }
+    let muted = r.clock.now_us();
+    r.backend.state().ports[0].mutes.push((muted, None));
     r.until_banner();
     r.check_cursor(last);
     let (_, tab, _, cause) = r.banner();
@@ -508,25 +593,56 @@ fn g57_muted_controller_watchdog_banner() {
         .parse()
         .unwrap();
     assert!(dog[0].starts_with("watchdog id=1 cause=no_status after_us="));
-    assert!(
-        (PLAY_WATCHDOG_US..PLAY_WATCHDOG_US + 50_000).contains(&after),
-        "{after}"
-    );
+    // Only the lower bound (review 1 M3): the worker thread may lag the
+    // fake clock on a loaded machine; C.52 pins the exact limit.
+    assert!(after >= PLAY_WATCHDOG_US, "{after}");
     assert!(play.contains(&"idle id=1 reason=watchdog detail=no_status".to_owned()));
-    // The watchdog's STOP was written (the controller is muted: the worker
-    // logs the session's STOP as a command's).
-    let st = r.backend.state();
-    let stop_after = st
-        .writes
-        .iter()
-        .filter(|(_, n, _)| n == CU)
-        .any(|(_, _, b)| {
-            b.split(|&x| x == 0).filter(|f| !f.is_empty()).any(|enc| {
-                ocb_core::protocol::decode_frame(ocb_core::protocol::RxSide::Controller, enc)
-                    .is_ok_and(|f| f.ty == ocb_core::protocol::consts::MSG_STOP)
-            })
-        });
-    assert!(stop_after, "a STOP frame");
+    // The watchdog's STOP frame was written after the mute (the
+    // controller is muted: it never executes it; review 1 L8).
+    assert!(
+        r.stop_frames_since(muted) > 0,
+        "a STOP frame after the mute"
+    );
+}
+
+/// Review 1 M2 (AC 4, 7): the worker ends while the watchdog's end is
+/// settling (the STOP is never ACKed): that end is applied (its `settled`
+/// and `idle` lines, the `controller_silent` banner, the cursor rule), not
+/// a `worker_gone` with no banner.
+#[test]
+fn g57_worker_gone_while_settling_keeps_the_end() {
+    let mut r = rig(QUICK);
+    let last = r.playing_into_the_song();
+    let muted = r.clock.now_us();
+    r.backend.state().ports[0].mutes.push((muted, None));
+    // Only the worker clock moves: the settle (UI clock) never times out.
+    r.pump("settling", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Settling { id: 1 })
+    });
+    assert!(r.h.state_mut().shut_down_link());
+    r.h.step();
+    r.h.step();
+    assert_eq!(r.h.state().playback(), Playback::Idle);
+    let up =
+        r.h.state()
+            .banner_view()
+            .map(|b| (b.kind.cause(), b.kind.tab()));
+    assert_eq!(up, Some((Some(Cause::ControllerSilent), Tab::Stopped)));
+    let play = r.kind("play");
+    assert!(
+        play.contains(&"idle id=1 reason=watchdog detail=no_status".to_owned()),
+        "{play:?}"
+    );
+    assert!(
+        play.iter()
+            .any(|l| l.starts_with("settled id=1 ") && l.ends_with(" by=port")),
+        "{play:?}"
+    );
+    assert!(
+        !play.iter().any(|l| l.contains("reason=worker_gone")),
+        "{play:?}"
+    );
+    r.check_cursor(last);
 }
 
 /// AC 4, 6 (6.1 AC 4): a semantic NAK on START → "Playback couldn’t start
@@ -536,9 +652,13 @@ fn g57_semantic_nak_couldnt_start() {
     let mut r = rig(QUICK);
     r.until_ready();
     r.load_example(0);
+    let stops = r.stops();
     r.ctrl_mut(|c| c.inject_nak(MSG_START, NakReason::BadState));
     r.click_play();
     r.until_banner();
+    // The session's STOP after the NAK reached the controller (AC 5;
+    // review 1 L8).
+    r.pump("the STOP", 1_000, |r| r.stops() > stops);
     let (_, tab, text, cause) = r.banner();
     assert_eq!(cause, Some(Cause::Refused));
     assert_eq!(tab, Tab::NotStarted);
@@ -811,6 +931,186 @@ fn g57_details_opens_the_log_folder() {
     assert!(r.h.state().banner_view().is_none());
 }
 
+/// Review 1 L9: an opener error is logged with a fixed reason, never the
+/// log folder's path (whatever form the error gives it in).
+#[test]
+fn g57_details_error_never_logs_the_path() {
+    let mut r = rig(QUICK);
+    r.playing_into_the_song();
+    r.ctrl_mut(|c| c.force_abort(None));
+    r.until_banner();
+    let (seq, ..) = r.banner();
+    r.open_fails.store(true, Ordering::SeqCst);
+    r.h.get_by_role_and_label(Role::Link, DETAILS).click();
+    r.h.step();
+    r.pump("the error", 0, |r| {
+        r.has(
+            "banner",
+            &format!("details seq={seq} result=error reason=\"open failed\""),
+        )
+    });
+    let dir = r.log_dir.to_string_lossy().into_owned();
+    let all = r.all_now();
+    assert!(!all.iter().any(|l| l.contains(&dir)), "{all:?}");
+    assert_eq!(r.h.state().banner_view().map(|b| b.seq), Some(seq));
+}
+
+/// Review 1 M1 (AC 9): a Resume refused for a slice that would drop a note
+/// (`begin_play`'s check) leaves the banner up: no `closed … by=resume`.
+#[test]
+fn g57_resume_refused_too_short_keeps_the_banner() {
+    // A score whose slice from some cursors drops a note (frame rounding),
+    // while the whole song plays every note.
+    const CUT: &str = "tempo 120\nA#5/16 G#5/16 D5/16 C5/16 D#5/16 C#6/4\n";
+    let mut r = rig(QUICK);
+    r.until_ready();
+    r.open_text("cut.txt", CUT);
+    assert_eq!(r.h.state().song().unwrap().too_short_count(), 0);
+    r.ctrl_mut(|c| c.inject_nak(MSG_START, NakReason::BadState));
+    r.click_play();
+    r.until_banner();
+    let (seq, ..) = r.banner();
+    // A cursor whose slice is too short (bounded search along the ruler).
+    let p = profiles::bundled_only().profile;
+    let mut dx = 1.0;
+    loop {
+        assert!(dx < 600.0, "no too-short cursor found");
+        let c = r.ruler(dx);
+        let s = r.h.state().song().unwrap();
+        let from = song::play_start_us(s, c);
+        if from > 0
+            && song::from_cursor(s, from, &p).is_some_and(|x| !x.report.too_short.is_empty())
+        {
+            break;
+        }
+        dx += 1.0;
+    }
+    assert_eq!(r.h.state().banner_view().map(|b| b.seq), Some(seq));
+    r.pump("Resume enabled", 1_000, |r| {
+        r.resume_enabled() == Some(true)
+    });
+    let label = r.resume_label();
+    r.h.get_by_role_and_label(Role::Button, &label).click();
+    r.h.step();
+    r.h.step();
+    assert!(
+        r.has(
+            "play",
+            "refused reason=too_short from=cursor trigger=resume"
+        ),
+        "{:?}",
+        r.kind("play")
+    );
+    let banner = r.kind("banner");
+    assert!(
+        !banner.contains(&format!("closed seq={seq} by=resume")),
+        "{banner:?}"
+    );
+    assert_eq!(r.h.state().banner_view().map(|b| b.seq), Some(seq));
+}
+
+/// Review 1 M4, L8 (AC 4, 7; G.51): a Play from cursor whose countdown is
+/// cancelled by a link block (not the Switch's): the `link_lost`
+/// couldn't-start banner, the cursor moved to the countdown's `from_us`
+/// (0 here: the cursor past the last note plays from the start) with its
+/// `song cursor … source=play` line.
+#[test]
+fn g57_blocked_countdown_moves_the_cursor_to_its_start() {
+    let mut r = rig("countdown_s = 3\nskip_ready_confirm = true\n");
+    r.until_ready();
+    r.open_text("short.txt", "C5/4 D5/4 E5/4\n");
+    let last_note =
+        r.h.state()
+            .song()
+            .unwrap()
+            .fit
+            .notes
+            .iter()
+            .map(|n| n.start_us)
+            .max()
+            .unwrap();
+    let mut dx = 20.0;
+    let cursor = loop {
+        assert!(dx < 900.0, "no cursor past the last note");
+        let c = r.ruler(dx);
+        if c > last_note && song::play_start_us(r.h.state().song().unwrap(), c) == 0 {
+            break c;
+        }
+        dx += 20.0;
+    };
+    r.h.get_by_role_and_label(Role::Button, PLAY_CURSOR_LABEL)
+        .click();
+    r.h.step();
+    r.h.step();
+    assert!(
+        r.has(
+            "countdown",
+            "start seq=1 from=cursor trigger=button seconds=3 from_us=0"
+        ),
+        "{:?}",
+        r.kind("countdown")
+    );
+    assert_eq!(r.h.state().cursor_us(), cursor);
+    r.ctrl_mut(|c| c.set_link_flag(false));
+    r.pump("the banner", 1_000, |r| r.h.state().banner_view().is_some());
+    assert!(
+        r.has(
+            "countdown",
+            "cancelled seq=1 reason=blocked detail=controller_link"
+        ),
+        "{:?}",
+        r.kind("countdown")
+    );
+    let (seq, tab, text, cause) = r.banner();
+    assert_eq!(cause, Some(Cause::LinkLost));
+    assert_eq!(tab, Tab::NotStarted);
+    assert_eq!(
+        text,
+        interruption::text(Cause::LinkLost, Tab::NotStarted, 0)
+    );
+    assert!(r.has(
+        "banner",
+        &format!(
+            "shown seq={seq} kind=play tab=not_started cause=link_lost play_id=- countdown_seq=1 at_us=0"
+        )
+    ));
+    assert_eq!(r.h.state().cursor_us(), 0, "the cursor at from_us");
+    assert!(
+        r.has("song", "cursor us=0 source=play"),
+        "{:?}",
+        r.kind("song")
+    );
+}
+
+/// Review 1 L5: a tempo edit with a banner up rescales its time with the
+/// cursor: "stopped at" and "Resume from" agree.
+#[test]
+fn g57_tempo_edit_rescales_the_banner() {
+    use ocb_app::song::SongEdit;
+    let mut r = rig(QUICK);
+    r.playing_into_the_song();
+    r.ctrl_mut(|c| c.inject_event(EventCode::Underrun.to_u8()));
+    r.until_banner();
+    let (seq, ..) = r.banner();
+    let before = r.h.state().cursor_us();
+    r.h.state_mut()
+        .apply_edit(SongEdit::Tempo { from: 100, to: 50 });
+    r.pump("the tempo", 1_000, |r| {
+        r.h.state()
+            .song()
+            .is_some_and(|s| s.settings.tempo_pct == 50)
+            && !r.h.state().loading()
+    });
+    r.h.step();
+    let at = r.h.state().cursor_us();
+    assert!(at > before, "{at} {before}");
+    let (seq2, tab, text, cause) = r.banner();
+    assert_eq!(seq2, seq, "the same banner");
+    assert_eq!(text, interruption::text(cause.unwrap(), tab, at));
+    assert!(text.contains(&song::clock(at)), "{text}");
+    assert_eq!(r.resume_label(), format!("Resume from {}", song::clock(at)));
+}
+
 /// AC 9: a Play that starts closes a banner still up (`by=play`); a new
 /// song closes it (`by=song`).
 #[test]
@@ -933,6 +1233,11 @@ fn g57_banner_lives_in_logic() {
     )
     .unwrap();
     assert!(model.contains("pub fn cause_of_end"), "the right file");
+    // Review 1 L10: no UI module either.
+    assert!(
+        !common::code_only(&model).contains("crate::ui"),
+        "interruption.rs uses a UI module"
+    );
     let hits: Vec<String> = common::code_only(&model)
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|w| matches!(*w, "egui" | "eframe" | "epaint" | "egui_kittest"))

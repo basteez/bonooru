@@ -252,6 +252,48 @@ fn g56_enabled_actions() {
     assert!(seen.contains(&Some(note_view::details_id())), "{seen:?}");
 }
 
+/// AC 8, 9 (review 1 L12): Details turns amber while hovered and while
+/// focused, with the focus ring around it when focused; Resume with the
+/// focus takes Enter (one click with the seq).
+#[test]
+fn g56_details_hot_and_resume_enter() {
+    let mut h = screen(1280.0, 800.0, Kind::Play { enabled: true });
+    let details_in = |h: &Harness<'static, Drawn>, c: egui::Color32| {
+        let flat = common::shapes_flat(&h.output().shapes);
+        flat.iter().any(|f| {
+            matches!(&f.shape,
+            Shape::Text(t) if t.galley.text() == DETAILS && t.fallback_color == c)
+        })
+    };
+    assert!(details_in(&h, bd::DETAILS_COLOR), "muted at rest");
+    let link = h.get_by_role_and_label(Role::Link, DETAILS).rect();
+    h.event(Event::PointerMoved(link.center()));
+    h.run();
+    assert!(details_in(&h, bd::DETAILS_HOT_COLOR), "amber while hovered");
+    h.event(Event::PointerMoved(Pos2::new(2.0, 2.0)));
+    h.run();
+    assert!(details_in(&h, bd::DETAILS_COLOR), "muted again");
+    h.ctx
+        .memory_mut(|m| m.request_focus(note_view::details_id()));
+    h.run();
+    assert!(details_in(&h, bd::DETAILS_HOT_COLOR), "amber while focused");
+    let flat = common::shapes_flat(&h.output().shapes);
+    assert!(
+        flat.iter().any(|f| matches!(&f.shape,
+            Shape::Rect(r) if r.stroke.color == theme::AMBER
+                && r.rect.contains_rect(link)
+                && r.rect.width() < link.width() + 12.0)),
+        "the focus ring around Details"
+    );
+    assert!(h.state().resume.is_empty());
+    h.ctx
+        .memory_mut(|m| m.request_focus(note_view::resume_id()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().resume, vec![7], "Enter on the focused Resume");
+}
+
 /// AC 8: disabled, Resume is drawn at 45 %, takes no click, is not in the
 /// Tab ring, and shows Play from cursor's disabled tooltip on hover (and as
 /// its description).

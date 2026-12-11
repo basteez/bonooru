@@ -701,7 +701,9 @@ fn g54_locks_while_playing() {
 }
 
 /// E4-A5: the settle lives in `play_drain` (called from `logic` only), and
-/// `Playback::Settling` is entered nowhere else.
+/// `Playback::Settling` is entered nowhere else. Story 6.6 review 1 M2: a
+/// worker that ends mid-settle settles it in `play_worker_gone` (reached
+/// from `play_drain`) with the held end.
 #[test]
 fn g54_settle_lives_in_logic() {
     let src = std::fs::read_to_string(
@@ -719,7 +721,12 @@ fn g54_settle_lives_in_logic() {
     );
     assert!(code[drain..drain_end].contains("Playback::Settling { id };"));
     assert!(code[drain..drain_end].contains("play::settled_line("));
-    assert_eq!(code.matches("play::settled_line(").count(), 1);
+    let gone = code
+        .find("fn play_worker_gone(")
+        .expect("fn play_worker_gone");
+    let gone_end = gone + code[gone..].find("\n    fn ").unwrap();
+    assert!(code[gone..gone_end].contains("play::settled_line("));
+    assert_eq!(code.matches("play::settled_line(").count(), 2);
 }
 
 /// AC 6: the port leaving the listing while the play settles ends the

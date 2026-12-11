@@ -110,19 +110,27 @@ impl Tab {
         match self {
             Self::Stopped => TAB_STOPPED,
             Self::NotStarted => TAB_NOT_STARTED,
-            Self::Import => crate::ui::note_view::BANNER_TAB,
+            Self::Import => TAB_IMPORT,
         }
     }
 }
 
+/// The import failure's tab (Story 5.7; `ui::note_view::BANNER_TAB`
+/// re-exports it, so this model needs no UI module: review 1 L10).
+pub const TAB_IMPORT: &str = "Couldn\u{2019}t open";
 /// The tab of a play that stopped after reaching its song.
 pub const TAB_STOPPED: &str = "Playback stopped";
-/// The tab of a play that never reached its song, or was refused.
+/// The tab of a play that never reached its song.
 pub const TAB_NOT_STARTED: &str = "Playback couldn\u{2019}t start";
 /// Resume's label before the time ("Resume from 1:12").
 pub const RESUME_PREFIX: &str = "Resume from ";
 /// The Details link.
 pub const DETAILS: &str = "Details";
+
+/// The reason of a failed Details open in its `details … result=error`
+/// line: fixed, as the opener's own error may name the log folder (its
+/// path holds the user's name; review 1 L9).
+pub const DETAILS_OPEN_FAILED: &str = "open failed";
 
 /// The fixed strings of the banner (the banned-words check also runs on
 /// every [`cause_text`] and [`fix_text`]).
@@ -179,14 +187,16 @@ pub fn cause_of_block(b: Block) -> Option<Cause> {
     })
 }
 
-/// The tab for `cause`: "couldn’t start" when the play never reached its
-/// song (`started` false) and for a refusal, else "stopped" (AC 6).
+/// The tab: "couldn’t start" when the play never reached its song
+/// (`started` false), else "stopped", whatever the cause (AC 6 as changed
+/// by review 1 L1: a refusal mid-song is "Playback stopped at m:ss – the
+/// controller refused the song", as its Resume time says).
 #[must_use]
-pub fn tab_of(cause: Cause, started: bool) -> Tab {
-    if !started || cause == Cause::Refused {
-        Tab::NotStarted
-    } else {
+pub fn tab_of(_cause: Cause, started: bool) -> Tab {
+    if started {
         Tab::Stopped
+    } else {
+        Tab::NotStarted
     }
 }
 
@@ -326,6 +336,38 @@ impl BannerKind {
     pub fn is_play(&self) -> bool {
         matches!(self, Self::Play { .. })
     }
+
+    /// This banner with its resume point moved to `at_us` (a tempo edit
+    /// rescales the cursor, review 1 L5): the text follows; an import
+    /// banner is unchanged.
+    #[must_use]
+    pub fn at(self, at_us: u64) -> Self {
+        match self {
+            Self::Play {
+                tab,
+                cause,
+                play_id,
+                countdown_seq,
+                ..
+            } => Self::Play {
+                tab,
+                cause,
+                text: text(cause, tab, at_us),
+                play_id,
+                countdown_seq,
+                at_us,
+            },
+            other @ Self::Import { .. } => other,
+        }
+    }
+}
+
+/// Which banners an action drawn with `seq` acts on (AC 9, 10; E5-A4):
+/// only the banner up, and only if it has that seq; Resume and Details
+/// (`play_only`) only on a play banner. Dismiss closes either kind.
+#[must_use]
+pub fn acts_on(up: Option<&Banner>, seq: u64, play_only: bool) -> bool {
+    up.is_some_and(|b| b.seq == seq && (!play_only || b.kind.is_play()))
 }
 
 /// The one banner up, named by its sequence number (E5-A4).
@@ -534,17 +576,18 @@ mod tests {
     /// G.55 (AC 6): the tab.
     #[test]
     fn g55_tab_of() {
+        // Review 1 L1: a refusal mid-song is "stopped" too.
         for c in Cause::ALL {
             assert_eq!(tab_of(c, false), Tab::NotStarted, "{c:?}");
-            let started = if c == Cause::Refused {
-                Tab::NotStarted
-            } else {
-                Tab::Stopped
-            };
-            assert_eq!(tab_of(c, true), started, "{c:?}");
+            assert_eq!(tab_of(c, true), Tab::Stopped, "{c:?}");
         }
+        assert_eq!(
+            BannerKind::play(Cause::Refused, true, 151_000_000, Some(1), None).text(),
+            "Playback stopped at 2:31 \u{2013} the controller refused the song. Resume to try again; Details shows the log."
+        );
         assert_eq!(Tab::Stopped.label(), "Playback stopped");
         assert_eq!(Tab::NotStarted.label(), "Playback couldn\u{2019}t start");
+        assert_eq!(Tab::Import.label(), "Couldn\u{2019}t open");
     }
 
     /// G.55 (AC 6): the exact text of every cause, in both forms.
@@ -646,6 +689,47 @@ mod tests {
         for s in &all {
             assert_eq!(crate::leds::banned_word(s), None, "{s}");
         }
+    }
+
+    /// G.55 (AC 9, 10; review 1 L7): an action acts only on the banner up
+    /// with its seq; Resume and Details only on a play banner.
+    #[test]
+    fn g55_acts_on_its_seq() {
+        let play = Banner {
+            seq: 4,
+            kind: BannerKind::play(Cause::Late, true, 0, Some(1), None),
+        };
+        let import = Banner {
+            seq: 5,
+            kind: BannerKind::Import {
+                text: "x".to_owned(),
+            },
+        };
+        for play_only in [false, true] {
+            assert!(acts_on(Some(&play), 4, play_only));
+            assert!(!acts_on(Some(&play), 3, play_only), "an older seq");
+            assert!(!acts_on(Some(&play), 5, play_only), "another seq");
+            assert!(!acts_on(None, 4, play_only), "no banner up");
+        }
+        assert!(acts_on(Some(&import), 5, false), "Dismiss on an import");
+        assert!(!acts_on(Some(&import), 5, true), "no Resume on an import");
+    }
+
+    /// G.55 (review 1 L5): a tempo edit moves the resume point; the text
+    /// follows; an import banner stays.
+    #[test]
+    fn g55_banner_at() {
+        let b = BannerKind::play(Cause::Underrun, true, 72_000_000, Some(2), None);
+        let moved = b.at(144_000_000);
+        assert_eq!(
+            moved,
+            BannerKind::play(Cause::Underrun, true, 144_000_000, Some(2), None)
+        );
+        assert!(moved.text().starts_with("Playback stopped at 2:24 "));
+        let i = BannerKind::Import {
+            text: "x".to_owned(),
+        };
+        assert_eq!(i.clone().at(5), i);
     }
 
     /// G.55 (AC 9): the `banner` lines.
