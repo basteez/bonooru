@@ -129,7 +129,7 @@ fn c11_abort_without_event_abandons() {
     s.ctrl.force_abort(None); // app timeout, DTR edge or core stall: no EVENT
     assert!(common::wait_event(&mut s, 500_000, |e| *e
         == LinkEvent::PieceAbandoned {
-            reason: AbandonReason::ControllerAborted
+            reason: AbandonReason::ControllerAborted { event: None }
         }));
     assert!(common::wait_event(&mut s, 500_000, |e| *e == LinkEvent::Stopped));
     assert!(!s.ctrl.aborted(), "STOP cleared the latch");

@@ -13,6 +13,9 @@ pub enum StopSource {
     /// The virtual gamepad: the gate turned blocked while it held an input
     /// (Story 4.8 rule 8c; SET_STATE NEUTRAL might be refused).
     Gamepad,
+    /// The worker stopped publishing mid-play (Story 6.6 AC 3): a
+    /// best-effort STOP before the app ends the play locally.
+    Stall,
 }
 
 impl StopSource {
@@ -23,6 +26,7 @@ impl StopSource {
             Self::Esc => "esc",
             Self::Button => "button",
             Self::Gamepad => "gamepad",
+            Self::Stall => "stall",
         }
     }
 }
@@ -54,7 +58,7 @@ impl CommandResult {
     }
 }
 
-/// The text of the app's `stop` line: `requested source=<esc|button|gamepad>
+/// The text of the app's `stop` line: `requested source=<esc|button|gamepad|stall>
 /// dialog=<open|none> command=<queued|no_worker|worker_gone|queue_full>`.
 #[must_use]
 pub fn requested_line(source: StopSource, dialog_open: bool, result: CommandResult) -> String {

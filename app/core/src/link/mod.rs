@@ -475,7 +475,7 @@ impl Session {
                 self.push_event(LinkEvent::PlaybackDone);
                 self.do_stop();
             } else {
-                self.abandon(AbandonReason::ControllerAborted);
+                self.abandon(AbandonReason::ControllerAborted { event: None });
             }
             return;
         }
@@ -563,7 +563,7 @@ impl Session {
                 self.do_stop();
             }
             EventCode::LinkLost => self.abandon(AbandonReason::LinkLost),
-            _ => self.abandon(AbandonReason::ControllerAborted),
+            _ => self.abandon(AbandonReason::ControllerAborted { event: Some(code) }),
         }
     }
 

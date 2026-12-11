@@ -758,6 +758,10 @@ fn g46_shortcuts_play_from_cursor_and_from_start() {
     });
     r.esc();
     r.until_idle("stopped 2");
+    // Story 6.6 AC 7: a STOP leaves the cursor at the stop point (play 2
+    // began at 0 and stopped in its lead): set it again.
+    assert_eq!(r.h.state().cursor_us(), 0, "the cursor at play 2's stop");
+    assert_eq!(r.set_cursor(150.0), c);
     // Play from start focused: Cmd+Enter is consumed at frame start, so it
     // never fake-clicks the focused button (one Play, from the cursor).
     r.h.get_by_role_and_label(Role::Button, PLAY_START_LABEL)

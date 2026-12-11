@@ -810,3 +810,39 @@ fn c45_log_lines() {
         ["open error reason=\"nothing\""]
     );
 }
+
+/// C.52 (Story 6.6 D9, E5-A4): `OpenFolder` opens the folder with the
+/// opener and answers with the request's seq: ok, or the opener's error.
+#[test]
+fn c52_open_folder_answers_with_its_seq() {
+    let d = TempDir::new("ofolder");
+    let dir = d.profiles();
+    let logs = d.0.join("logs");
+    let bad = d.0.join("gone");
+    let (open, calls) = fake_opener(vec![bad.clone()]);
+    let mut w = ProfileWorker::spawn(dir, open, vec![], Box::new(|| {})).unwrap();
+    assert!(w.request(ProfileRequest::OpenFolder {
+        path: logs.clone(),
+        seq: 4
+    }));
+    assert!(w.request(ProfileRequest::OpenFolder {
+        path: bad.clone(),
+        seq: 5
+    }));
+    let got = take(&w, 2);
+    assert_eq!(
+        got,
+        vec![
+            ProfileOutcome::FolderOpened {
+                seq: 4,
+                result: Ok(())
+            },
+            ProfileOutcome::FolderOpened {
+                seq: 5,
+                result: Err("no app for this file".to_owned())
+            },
+        ]
+    );
+    assert_eq!(*calls.lock().unwrap(), [logs, bad]);
+    assert!(w.shut_down(Duration::from_secs(20)));
+}
