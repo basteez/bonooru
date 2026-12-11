@@ -1348,8 +1348,15 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
     }
 
     /// A Play that a later STOP in its batch overrode (review 1 L4): it
-    /// ends `stopped` with nothing queued, and no START is sent.
+    /// ends `stopped` with nothing queued, and no START is sent. The app
+    /// sends a Play only with no play running (gated on `active` and
+    /// `stop_pending`); with a stream running, the batch's STOP would end
+    /// it and overwrite this end (review 2 N7).
     fn stop_unstarted(&mut self, id: u64, total: usize) {
+        debug_assert!(
+            self.stream.is_none(),
+            "a Play stopped in its batch while a stream runs"
+        );
         self.log.log(
             "play",
             format!("end id={id} reason=stopped detail=unstarted queued=0 total={total}"),

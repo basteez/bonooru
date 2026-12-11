@@ -192,7 +192,7 @@ pub fn cause_of_block(b: Block) -> Option<Cause> {
 /// by review 1 L1: a refusal mid-song is "Playback stopped at m:ss – the
 /// controller refused the song", as its Resume time says).
 #[must_use]
-pub fn tab_of(_cause: Cause, started: bool) -> Tab {
+pub fn tab_of(started: bool) -> Tab {
     if started {
         Tab::Stopped
     } else {
@@ -294,7 +294,7 @@ impl BannerKind {
         play_id: Option<u64>,
         countdown_seq: Option<u64>,
     ) -> Self {
-        let tab = tab_of(cause, started);
+        let tab = tab_of(started);
         Self::Play {
             tab,
             cause,
@@ -576,11 +576,10 @@ mod tests {
     /// G.55 (AC 6): the tab.
     #[test]
     fn g55_tab_of() {
-        // Review 1 L1: a refusal mid-song is "stopped" too.
-        for c in Cause::ALL {
-            assert_eq!(tab_of(c, false), Tab::NotStarted, "{c:?}");
-            assert_eq!(tab_of(c, true), Tab::Stopped, "{c:?}");
-        }
+        // Review 1 L1: a refusal mid-song is "stopped" too (the tab
+        // depends on `started` only; review 2 N5 dropped the cause).
+        assert_eq!(tab_of(false), Tab::NotStarted);
+        assert_eq!(tab_of(true), Tab::Stopped);
         assert_eq!(
             BannerKind::play(Cause::Refused, true, 151_000_000, Some(1), None).text(),
             "Playback stopped at 2:31 \u{2013} the controller refused the song. Resume to try again; Details shows the log."

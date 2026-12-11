@@ -58,6 +58,9 @@ pub enum SettledBy {
     Port,
     /// [`SETTLE_LIMIT`] passed.
     Timeout,
+    /// The worker thread ended while the play settled (Story 6.6 review 2
+    /// N4): the end it had already sent is applied.
+    Worker,
 }
 
 impl SettledBy {
@@ -68,6 +71,7 @@ impl SettledBy {
             Self::Ack => "ack",
             Self::Port => "port",
             Self::Timeout => "timeout",
+            Self::Worker => "worker",
         }
     }
 }

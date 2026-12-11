@@ -1607,7 +1607,8 @@ impl App {
         if dialog || refusal.is_some() {
             match refusal.filter(|_| !dialog) {
                 Some(r) => self.countdown_cancel(r.as_str(), block.map_or("-", |b| b.as_str())),
-                None => self.countdown_cancel("dialog", "-"),
+                // The block a dialog hid is still named (review 2 N3).
+                None => self.countdown_cancel("dialog", block.map_or("-", |b| b.as_str())),
             }
             // Story 6.6 AC 4, 7: a link, console, bridge, firmware or worker
             // block shows the couldn't-start banner, the cursor at the
@@ -1977,7 +1978,7 @@ impl App {
             let waited = self.clock.now().saturating_sub(since);
             self.log.log(
                 "play",
-                play::settled_line(id, micros(waited), SettledBy::Port),
+                play::settled_line(id, micros(waited), SettledBy::Worker),
             );
             let cause = interruption::cause_of_end(&end.reason);
             let stopped = end.reason == ocb_services::stream::PlayEndReason::Stopped;

@@ -409,6 +409,35 @@ proof --id R21 --test-target play --exact --test c52_watchdog_not_ready --file $
 proof --id R22 -p ocb-app --test-target live_app --exact --test g54_settle_lives_in_logic --file $A --old 'play::settled_line(id, micros(waited), SettledBy::Port)' --new 'format!("{id} {waited:?} {:?}", SettledBy::Port)'
 ```
 
+- **Review 2 red proofs** (`tools/red-proof.sh --spec spec66r2`, toolchain 1.100.0): 6 of 6 as expected, `.rs` checksums matched.
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| R23 (N1) | `g57_worker_gone_while_stop_settles_no_banner` | the settling end applied with `stopped = false` | RED (cursor not at the stop point) |
+| R24 (N1) | `g57_worker_gone_while_stop_settles_no_banner` | the settling end applied with a `worker` cause | RED (a banner is up) |
+| R25 (N2) | `g57_blocked_countdown_keeps_a_mid_song_cursor` | the blocked cancel always sets the cursor to 0 | RED ("the cursor at from_us") |
+| R26 (N2) | `g57_blocked_countdown_keeps_a_mid_song_cursor` | the blocked cancel sets the cursor without the `from_us != cursor` guard | RED (a second `source=play` line) |
+| R27 (N4) | `g57_worker_gone_while_settling_keeps_the_end` | `SettledBy::Port` again in `play_worker_gone` | RED (no `by=worker`) |
+| R28 (N4) | `g57_worker_gone_while_stop_settles_no_banner` | `SettledBy::Port` again in `play_worker_gone` | RED (no `by=worker`) |
+
+- **Declared (E5-A3), review 2:**
+  - **N1, the `Done` variant**: a `Done` end cannot be settling in the rig (nor in practice): the worker handles a STOP before its I/O pass and ends the stream `stopped`, so no later `PLAYBACK_DONE` ends that play. The `Stopped` variant is tested (R23, R24); a `Done` takes the same branch with `cause_of_end(Done) = None` and `stopped = false` (G.55 covers `cause_of_end`).
+  - **N2, `set_cursor(c.from_us)` vs `set_cursor(0)`**: the song panel is locked while a countdown runs (`busy`), so a `from_us` > 0 is always the cursor and the guarded `set_cursor` runs only for `from_us` 0, where both mutations agree (an equivalent mutant on every reachable state). The mid-song test pins the cursor and the banner at `from_us` and no reset (R25, R26); the `from_us` 0 move is R3.
+  - **N3** (`reason=dialog detail=<block>`): the same path as L6 (a dialog and a banner block in one `countdown_drain`), which the rig cannot produce (L6's reason). Alternative: code review of the one-line change.
+  - **N5, N6, N7**: no behaviour change (an unused parameter dropped, the rig's temp dir, a `debug_assert!`); covered by the existing G.55/G.57/C.52 tests.
+- The review-2 proof spec as run (spec66r2):
+
+```bash
+A=app/gui/src/app.rs
+G="-p ocb-app --test-target interrupt_app --exact"
+proof --id R23 $G --test g57_worker_gone_while_stop_settles_no_banner --file $A --old $'cause, stopped);\n            return;' --new $'cause, false);\n            return;'
+proof --id R24 $G --test g57_worker_gone_while_stop_settles_no_banner --file $A --old $'cause, stopped);\n            return;' --new $'Some(Cause::Worker), stopped);\n            return;'
+proof --id R25 $G --test g57_blocked_countdown_keeps_a_mid_song_cursor --file $A --old $'if c.from_us != self.cursor_us && self.song.is_some() {\n                    self.set_cursor(c.from_us, "play");' --new $'if self.song.is_some() {\n                    self.set_cursor(0, "play");'
+proof --id R26 $G --test g57_blocked_countdown_keeps_a_mid_song_cursor --file $A --old 'if c.from_us != self.cursor_us && self.song.is_some() {' --new 'if self.song.is_some() {'
+proof --id R27 $G --test g57_worker_gone_while_settling_keeps_the_end --file $A --old 'play::settled_line(id, micros(waited), SettledBy::Worker),' --new 'play::settled_line(id, micros(waited), SettledBy::Port),'
+proof --id R28 $G --test g57_worker_gone_while_stop_settles_no_banner --file $A --old 'play::settled_line(id, micros(waited), SettledBy::Worker),' --new 'play::settled_line(id, micros(waited), SettledBy::Port),'
+```
+
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created
@@ -447,6 +476,19 @@ Deferred:
 
 Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, the red-proof self-test, `cargo deny --locked check licenses bans`, `gui/ci/check-accesskit.sh`: all green. No new crate, `Cargo.lock` unchanged.
 
+#### Review 2 (2026-12-11)
+
+Review: 0 high, 0 medium, 4 low, 3 nit (`review2.md`). Fixed:
+- **N1** G.57 `g57_worker_gone_while_stop_settles_no_banner`: the worker ends while the user's STOP settles: `settled … by=worker`, `idle id=1 reason=stopped detail=-`, no banner, the cursor at the stop point (R23, R24); the `Done` variant declared (unreachable).
+- **N2** G.57 `g57_blocked_countdown_keeps_a_mid_song_cursor`: a mid-song `from_us`: banner and cursor at `from_us`, no reset line (R25, R26); `set_cursor(0)` declared an equivalent mutant (the panel is locked during a countdown).
+- **N3** a countdown cancelled for a dialog names the gate's block in `detail=` (`reason=dialog detail=<block|->`); README updated (declared, L6's path).
+- **N4** `SettledBy::Worker` (`by=worker`): a worker that ends while a play settles logs `play settled … by=worker`, not `by=port`; README and G.57 updated (R27, R28).
+- **N5** `interruption::tab_of(started)`: the unused cause parameter dropped.
+- **N6** G.57 `open_text` writes into the rig's temp dir (removed with the rig).
+- **N7** `stop_unstarted` has `debug_assert!(self.stream.is_none())`.
+
+Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, the red-proof self-test, `cargo deny --locked check licenses bans`, `gui/ci/check-accesskit.sh`: all green. No new crate, `Cargo.lock` unchanged. Status stays review until H.49 (manual, owner).
+
 #### AC changed / reinterpreted
 
 - AC 7 / AC 3 (review 1 verdict a: **accept**): a user STOP (Esc or STOP) also moves the cursor to the resume point. After M2, a worker that ends while a `Done` settles applies the `Done` (the cursor stays).
@@ -469,6 +511,7 @@ Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targ
 - `app/services/src/stream.rs`, `app/services/src/worker.rs`, `app/services/src/profiles.rs`, `app/services/tests/play.rs`, `app/services/tests/profile_writer.rs`
 - `app/gui/src/interruption.rs` (new), `app/gui/src/lib.rs`, `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/song.rs`, `app/gui/src/stop.rs`, `app/gui/src/ui/main_screen.rs`, `app/gui/src/ui/note_view.rs`, `app/gui/src/ui/theme.rs`, `app/gui/src/ui/widgets.rs`
 - `app/gui/tests/banner_ui.rs` (new), `app/gui/tests/interrupt_app.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/play_app.rs`, `app/gui/tests/live_app.rs` (review 1)
+- Review 2: `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/interruption.rs`, `app/services/src/worker.rs`, `app/gui/tests/interrupt_app.rs`, `app/README.md`, `docs/test-plan.md`
 - `app/README.md`, `docs/test-plan.md`, `docs/link-protocol.md`
 - `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/DESIGN.md`, `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md`
 - `_bmad-output/implementation-artifacts/6-6-interruption-banner-and-resume.md`, `_bmad-output/implementation-artifacts/sprint-status.yaml`
@@ -478,3 +521,4 @@ Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targ
 - 2026-12-11: Story 6.6 created (ready-for-dev).
 - 2026-12-11: Story 6.6 implemented (abort cause, worker play watchdog, interruption banner with Resume/Dismiss/Details, cursor to the stop point, stalled-worker end); tests C.52, G.55–G.57; docs; status review. H.49 left to the owner.
 - 2026-12-11: Review 1 fixes: M1–M4, L1–L12 (L1 changes AC 6: a refusal mid-song is "Playback stopped at m:ss"); D-1 deferred to the owner at H.49; 22 new red proofs (R1–R22), A17 declaration corrected; status stays review.
+- 2026-12-11: Review 2 fixes: N1–N7 (`SettledBy::Worker`, the dialog cancel names its block, two new G.57 tests, nits); 6 new red proofs (R23–R28), N1 `Done`/N2/N3 declarations; status stays review (H.49 pending).

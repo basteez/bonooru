@@ -89,7 +89,7 @@ struct Rig {
     log_dir: PathBuf,
     _audio: FakeControl,
     _logger: Logger,
-    _dir: TempDir,
+    dir: TempDir,
     _serial: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -166,7 +166,7 @@ fn rig(settings: &str) -> Rig {
         log_dir,
         _audio: audio,
         _logger: logger,
-        _dir: TempDir(dir),
+        dir: TempDir(dir),
         _serial: serial,
     }
 }
@@ -281,9 +281,8 @@ impl Rig {
 
     /// Opens a text score (bounded wait for it).
     fn open_text(&mut self, name: &str, text: &str) {
-        let dir = std::env::temp_dir().join(format!("bonooru-g57-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
+        // The rig's temp dir, removed with the rig (review 2 N6).
+        let path = self.dir.0.join(name);
         std::fs::write(&path, text).unwrap();
         self.h.state_mut().open_path(path);
         self.pump("the file", 1_000, |r| {
@@ -635,7 +634,49 @@ fn g57_worker_gone_while_settling_keeps_the_end() {
     );
     assert!(
         play.iter()
-            .any(|l| l.starts_with("settled id=1 ") && l.ends_with(" by=port")),
+            .any(|l| l.starts_with("settled id=1 ") && l.ends_with(" by=worker")),
+        "{play:?}"
+    );
+    assert!(
+        !play.iter().any(|l| l.contains("reason=worker_gone")),
+        "{play:?}"
+    );
+    r.check_cursor(last);
+}
+
+/// Review 2 N1 (AC 4, 7): the worker ends while the user's STOP settles
+/// (Esc with the controller muted: the STOP is never ACKed): that
+/// `stopped` end is applied, `settled … by=worker` (review 2 N4) before
+/// `idle id=1 reason=stopped detail=-`, no banner, the cursor at the stop
+/// point (Esc's cursor rule). A `Done` end cannot be settling in the rig:
+/// a STOP in the worker ends the stream `stopped` before any later
+/// PLAYBACK_DONE is read.
+#[test]
+fn g57_worker_gone_while_stop_settles_no_banner() {
+    let mut r = rig(QUICK);
+    let last = r.playing_into_the_song();
+    let muted = r.clock.now_us();
+    r.backend.state().ports[0].mutes.push((muted, None));
+    r.esc();
+    // Only the worker clock moves: the settle (UI clock) never times out.
+    r.pump("settling", 1_000, |r| {
+        matches!(r.h.state().playback(), Playback::Settling { id: 1 })
+    });
+    assert!(r.h.state_mut().shut_down_link());
+    r.h.step();
+    r.h.step();
+    assert_eq!(r.h.state().playback(), Playback::Idle);
+    assert!(r.h.state().banner_view().is_none());
+    assert!(r.kind("banner").is_empty(), "{:?}", r.kind("banner"));
+    let play = r.kind("play");
+    let settled = play
+        .iter()
+        .position(|l| l.starts_with("settled id=1 ") && l.ends_with(" by=worker"));
+    let idle = play
+        .iter()
+        .position(|l| l == "idle id=1 reason=stopped detail=-");
+    assert!(
+        settled.is_some() && idle.is_some() && settled < idle,
         "{play:?}"
     );
     assert!(
@@ -1077,6 +1118,67 @@ fn g57_blocked_countdown_moves_the_cursor_to_its_start() {
     assert_eq!(r.h.state().cursor_us(), 0, "the cursor at from_us");
     assert!(
         r.has("song", "cursor us=0 source=play"),
+        "{:?}",
+        r.kind("song")
+    );
+}
+
+/// Review 2 N2 (AC 7): a Play from a cursor inside the song (`from_us` =
+/// the cursor, > 0) whose countdown a link block cancels: the banner and
+/// the cursor are at that `from_us`, the cursor not reset (no
+/// `source=play` line: it is already there). The song panel is locked
+/// while the countdown runs (`busy`), so a `from_us` > 0 is always the
+/// cursor; the cursor moves (with its line) only for `from_us` 0, the
+/// case of `g57_blocked_countdown_moves_the_cursor_to_its_start`.
+#[test]
+fn g57_blocked_countdown_keeps_a_mid_song_cursor() {
+    let mut r = rig("countdown_s = 3\nskip_ready_confirm = true\n");
+    r.until_ready();
+    r.load_example(0);
+    let mut dx = 200.0;
+    let from = loop {
+        assert!(dx < 900.0, "no cursor inside the song");
+        let c = r.ruler(dx);
+        if c > 0 && song::play_start_us(r.h.state().song().unwrap(), c) == c {
+            break c;
+        }
+        dx += 20.0;
+    };
+    r.h.get_by_role_and_label(Role::Button, PLAY_CURSOR_LABEL)
+        .click();
+    r.h.step();
+    r.h.step();
+    assert!(
+        r.has(
+            "countdown",
+            &format!("start seq=1 from=cursor trigger=button seconds=3 from_us={from}")
+        ),
+        "{:?}",
+        r.kind("countdown")
+    );
+    // The song panel is locked while the countdown runs.
+    assert_eq!(r.ruler(dx + 120.0), from);
+    r.ctrl_mut(|c| c.set_link_flag(false));
+    r.pump("the banner", 1_000, |r| r.h.state().banner_view().is_some());
+    assert!(
+        r.has(
+            "countdown",
+            "cancelled seq=1 reason=blocked detail=controller_link"
+        ),
+        "{:?}",
+        r.kind("countdown")
+    );
+    let (seq, tab, _, cause) = r.banner();
+    assert_eq!((cause, tab), (Some(Cause::LinkLost), Tab::NotStarted));
+    assert!(r.has(
+        "banner",
+        &format!(
+            "shown seq={seq} kind=play tab=not_started cause=link_lost play_id=- countdown_seq=1 at_us={from}"
+        )
+    ));
+    assert_eq!(r.h.state().cursor_us(), from, "the cursor at from_us");
+    assert!(
+        !r.kind("song").iter().any(|l| l.ends_with(" source=play")),
         "{:?}",
         r.kind("song")
     );
