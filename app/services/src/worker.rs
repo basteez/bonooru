@@ -24,7 +24,7 @@ use ocb_core::protocol::{Info, Mode, NakReason, RxSide, State, decode_frame};
 
 use crate::log::LogHandle;
 use crate::port::{Backend, OpenError, OpenPort, PortLost, permission_message};
-use crate::stream::{PlayEnd, PlayEndReason, PlayView, Refusal, Streamer};
+use crate::stream::{PlayEnd, PlayEndReason, PlayView, Refusal, Streamer, Watchdog};
 
 /// Ports are listed this often, idle or connected (AC 4), µs.
 pub const SCAN_PERIOD_US: u64 = 1_000_000;
@@ -438,11 +438,26 @@ pub struct WorkerCore<B: Backend, C: Clock> {
     /// STATUS that gives the credit (review 2026-11-30): retried every pass
     /// until [`PLAY_WAIT_US`] after it came.
     pending_play: Option<PendingPlay>,
+    /// When the running play started (worker clock; Story 6.6 AC 2): the
+    /// watchdog counts a missing STATUS from the later of this and the
+    /// last STATUS.
+    play_started_us: Option<u64>,
+    /// Since when every STATUS of the running play said `link_ok` 0
+    /// (`NoLink`) or `console_ready` 0 (`NotReady`); cleared by a STATUS
+    /// with both set and when the play ends.
+    flags_bad_since: Option<(Watchdog, u64)>,
 }
 
 /// How long a Play waits for a STOP's ACK and the next STATUS before it is
 /// refused, µs (STATUS comes every 50 ms, AD-19).
 pub const PLAY_WAIT_US: u64 = 500_000;
+
+/// The play watchdog's limit, µs (Story 6.6 AC 2; 6.1 review L14): a
+/// streaming play with no STATUS, or with `console_ready` or `link_ok` 0 in
+/// every STATUS, for this long is ended with STOP. Ten STATUS periods
+/// (AD-19), the bound of [`PLAY_WAIT_US`]; far above the STATUS gaps of a
+/// healthy play.
+pub const PLAY_WATCHDOG_US: u64 = 500_000;
 
 #[derive(Debug, Clone)]
 struct PendingPlay {
@@ -531,6 +546,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             stream: None,
             last_end: None,
             pending_play: None,
+            play_started_us: None,
+            flags_bad_since: None,
         };
         let ends = Endpoints {
             commands: cmd_tx,
@@ -669,6 +686,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         if self.conn.is_some() {
             self.io_pass();
         }
+        let now = self.clock.now_us();
+        self.watch_play(now);
         // A waiting Play, once the STOP is ACKed and a STATUS gave credit.
         if let Some(p) = self.pending_play.take() {
             let now = self.clock.now_us();
@@ -1206,6 +1225,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                     ),
                 );
                 self.stream = Some(stream);
+                self.play_started_us = Some(now);
+                self.flags_bad_since = None;
                 self.dirty = true;
             }
             Err((r @ (Refusal::Stopping | Refusal::NoCredit), port))
@@ -1343,6 +1364,8 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         let Some(stream) = self.stream.take() else {
             return;
         };
+        self.play_started_us = None;
+        self.flags_bad_since = None;
         let v = stream.view();
         self.log.log(
             "play",
@@ -1357,6 +1380,50 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         );
         self.last_end = Some(PlayEnd { id: v.id, reason });
         self.dirty = true;
+    }
+
+    /// The play watchdog (Story 6.6 AC 2, D2): with a play streaming and
+    /// the session `Connected`, [`PLAY_WATCHDOG_US`] without a STATUS
+    /// (counted from the later of the play's start and the last STATUS),
+    /// or with `link_ok`/`console_ready` 0 in every STATUS, ends the play
+    /// with STOP: one `play watchdog` line, then its `play end`.
+    fn watch_play(&mut self, now: u64) {
+        let Some(id) = self.stream.as_ref().map(Streamer::id) else {
+            return;
+        };
+        let Some(c) = self.conn.as_mut() else {
+            return;
+        };
+        if c.session.phase() != Phase::Connected {
+            return;
+        }
+        let Some(started) = self.play_started_us else {
+            return;
+        };
+        let last = self.status.map_or(started, |(_, rx)| rx.max(started));
+        let (cause, since) = if now.saturating_sub(last) >= PLAY_WATCHDOG_US {
+            (Watchdog::NoStatus, last)
+        } else {
+            match self.flags_bad_since {
+                Some((cause, since)) if now.saturating_sub(since) >= PLAY_WATCHDOG_US => {
+                    (cause, since)
+                }
+                _ => return,
+            }
+        };
+        // `stop()` cannot fail in `Connected`.
+        let _ = c.session.stop();
+        let port = c.name.clone();
+        self.stop_cmd_us.get_or_insert(now);
+        self.log.log(
+            "play",
+            format!(
+                "watchdog id={id} cause={} after_us={} port={port}",
+                cause.as_str(),
+                now.saturating_sub(since)
+            ),
+        );
+        self.end_play(PlayEndReason::Watchdog(cause));
     }
 
     /// Queues the running play's next events (greedy, AD-15). A local
@@ -1461,6 +1528,20 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
             LinkEvent::Status(v) => {
                 self.status = Some((*v, now));
                 self.dirty = true;
+                // The play watchdog's flags (Story 6.6 AC 2): `link_ok`
+                // first; the first bad STATUS keeps its time.
+                if self.stream.is_some() {
+                    let bad = if !v.link_ok {
+                        Some(Watchdog::NoLink)
+                    } else if !v.console_ready {
+                        Some(Watchdog::NotReady)
+                    } else {
+                        None
+                    };
+                    self.flags_bad_since = bad.map(|cause| {
+                        (cause, self.flags_bad_since.map_or(now, |(_, t)| t))
+                    });
+                }
                 // The running play's clock (Story 6.5, E5-A4): only a
                 // STATUS after one covered its START.
                 let covered = self

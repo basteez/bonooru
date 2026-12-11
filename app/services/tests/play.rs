@@ -23,9 +23,9 @@ use ocb_core::protocol::consts::{
 use ocb_core::protocol::{Mode, NEUTRAL, NakReason, RxSide, State, decode_frame};
 use ocb_services::log::{Logger, MemorySink};
 use ocb_services::sim::{Device, FakeBackend, FakePort, SimRig};
-use ocb_services::stream::{PlayEnd, PlayEndReason, Refusal};
-use ocb_services::worker::PLAY_WAIT_US;
+use ocb_services::stream::{PlayEnd, PlayEndReason, Refusal, Watchdog};
 use ocb_services::worker::{Clock as _, FakeClock, WorkerCommand};
+use ocb_services::worker::{PLAY_WAIT_US, PLAY_WATCHDOG_US};
 use ocb_sim::{ControllerConfig, FakeController};
 
 const S: &str = "53032847189C2E9C";
@@ -798,4 +798,202 @@ fn c51_observe_status_guards() {
         80,
         "an IDLE STATUS kept nothing"
     );
+}
+
+// ------------------------------------------------------------ C.52 watchdog
+
+impl Rig {
+    /// The controller behind the port is cut off from now on.
+    fn mute(&self) {
+        let now = self.r.clock.now_us();
+        self.r.backend.state().ports[0].mutes.push((now, None));
+    }
+
+    /// The last STATUS's arrival time (worker clock) in the snapshot.
+    fn status_rx(&self) -> u64 {
+        self.r.snapshot.as_ref().unwrap().status.unwrap().1
+    }
+
+    /// The end of play `id` in the snapshot, if any.
+    fn ended(&self, id: u64) -> Option<PlayEndReason> {
+        self.r
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.play.last_end)
+            .filter(|e| e.id == id)
+            .map(|e| e.reason)
+    }
+
+    /// Steps until a STATUS says `pred`; returns its arrival time.
+    fn until_status(&mut self, pred: impl Fn(&ocb_core::link::StatusView) -> bool) -> u64 {
+        let limit = self.r.clock.now_us() + 500_000;
+        loop {
+            assert!(self.r.clock.now_us() < limit, "no such STATUS");
+            self.r.step();
+            if let Some((v, rx)) = self.r.snapshot.as_ref().and_then(|s| s.status)
+                && pred(&v)
+            {
+                return rx;
+            }
+        }
+    }
+
+    /// AC 2, E4-A4: steps on the fake clock to 1 µs before `since +
+    /// PLAY_WATCHDOG_US` (play `id` still running), then to the limit
+    /// itself (play `id` ended): returns that end.
+    fn at_the_limit(&mut self, id: u64, since: u64) -> PlayEndReason {
+        let limit = since + PLAY_WATCHDOG_US;
+        self.r.run_until(limit - 1_000);
+        self.r.tick_us = 999;
+        self.r.step();
+        self.r.tick_us = 1;
+        self.r.step(); // at limit - 1 µs
+        assert_eq!(self.r.clock.now_us(), limit);
+        assert_eq!(self.ended(id), None, "ended before the limit");
+        self.r.tick_us = 1_000;
+        self.r.step(); // at the limit
+        let end = self.ended(id);
+        assert!(end.is_some(), "not ended at the limit");
+        end.unwrap()
+    }
+}
+
+/// C.52 (Story 6.6 AC 2, 5, 10): a controller muted mid-play (unplugged
+/// from the Switch, hung, the Switch asleep): exactly `PLAY_WATCHDOG_US`
+/// after the last STATUS the play ends `watchdog no_status` under its id,
+/// a STOP frame is written, and one `play watchdog` line says why.
+#[test]
+fn c52_watchdog_no_status_mid_play() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(21, &piece(200));
+    g.r.run_until(g.r.clock.now_us() + 300_000);
+    assert!(g.r.snapshot.as_ref().unwrap().play.active.is_some());
+    g.mute();
+    let muted = g.r.clock.now_us();
+    g.r.run_until(muted + 100_000);
+    let last = g.status_rx();
+    assert!(last <= muted, "a STATUS after the mute");
+    let end = g.at_the_limit(21, last);
+    assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NoStatus));
+    let t = g.r.clock.now_us();
+    g.r.run_until(t + 10_000);
+    assert!(
+        stop_writes(&g).iter().any(|&w| w >= t - 1_000),
+        "no STOP after the watchdog"
+    );
+    let lines = g.play_lines();
+    let dog: Vec<&String> = lines.iter().filter(|l| l.starts_with("watchdog")).collect();
+    assert_eq!(
+        dog,
+        [&format!(
+            "watchdog id=21 cause=no_status after_us={PLAY_WATCHDOG_US} port={CU}"
+        )],
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("end id=21 reason=watchdog detail=no_status ")),
+        "{lines:?}"
+    );
+}
+
+/// C.52: muted from the START on (no STATUS after it): the limit counts
+/// from the play's start, not from the older STATUS.
+#[test]
+fn c52_watchdog_counts_from_the_start() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.r.run_until(g.r.clock.now_us() + 40_000);
+    let before = g.status_rx();
+    g.mute();
+    let started = g.r.clock.now_us();
+    assert!(before < started);
+    g.play(22, &piece(200));
+    let end = g.at_the_limit(22, started);
+    assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NoStatus));
+}
+
+/// C.52: `console_ready` 0 in every STATUS for the limit → `not_ready`;
+/// 450 ms then back to 1 → no end (the piece plays to the end).
+#[test]
+fn c52_watchdog_not_ready() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(23, &piece(200));
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.ctrl_mut(|c| c.set_console_ready(false));
+    let since = g.until_status(|v| !v.console_ready);
+    let end = g.at_the_limit(23, since);
+    assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NotReady));
+    let lines = g.play_lines();
+    assert!(
+        lines.contains(&format!(
+            "watchdog id=23 cause=not_ready after_us={PLAY_WATCHDOG_US} port={CU}"
+        )),
+        "{lines:?}"
+    );
+
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let events = piece(100);
+    g.play(24, &events);
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.ctrl_mut(|c| c.set_console_ready(false));
+    let since = g.until_status(|v| !v.console_ready);
+    g.r.run_until(since + 450_000);
+    g.ctrl_mut(|c| c.set_console_ready(true));
+    g.until_status(|v| v.console_ready);
+    assert_eq!(g.ended(24), None);
+    assert_eq!(g.until_end(24, 5_000_000).reason, PlayEndReason::Done);
+    g.ctrl(|c| assert_eq!(c.log().applied, events.to_vec()));
+    let lines = g.play_lines();
+    assert!(
+        !lines.iter().any(|l| l.starts_with("watchdog")),
+        "{lines:?}"
+    );
+}
+
+/// C.52: `link_ok` 0 in every STATUS (no abort rise, so the session does
+/// not abandon) for the limit → `no_link`.
+#[test]
+fn c52_watchdog_no_link() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.play(25, &piece(200));
+    g.r.run_until(g.r.clock.now_us() + 200_000);
+    g.ctrl_mut(|c| c.set_link_flag(false));
+    let since = g.until_status(|v| !v.link_ok);
+    let end = g.at_the_limit(25, since);
+    assert_eq!(end, PlayEndReason::Watchdog(Watchdog::NoLink));
+    g.r.run_until(g.r.clock.now_us() + 10_000);
+    g.ctrl(|c| assert_eq!(c.log().stops, 1, "the watchdog's STOP"));
+}
+
+/// C.52: no watchdog without a play, nor once a STOP ended the play
+/// (the session waits for the STOP's ACK).
+#[test]
+fn c52_no_watchdog_without_a_play() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    g.mute();
+    g.r.run_until(g.r.clock.now_us() + 2 * PLAY_WATCHDOG_US);
+    assert!(stop_writes(&g).is_empty());
+
+    let mut g2 = Rig::new(vec![bridge()]);
+    g2.ready();
+    g2.play(26, &piece(200));
+    g2.r.run_until(g2.r.clock.now_us() + 200_000);
+    g2.mute();
+    g2.send(WorkerCommand::Stop);
+    assert_eq!(g2.until_end(26, 100_000).reason, PlayEndReason::Stopped);
+    g2.r.run_until(g2.r.clock.now_us() + 2 * PLAY_WATCHDOG_US);
+    assert_eq!(g2.ended(26), Some(PlayEndReason::Stopped));
+    for lines in [g.play_lines(), g2.play_lines()] {
+        assert!(
+            !lines.iter().any(|l| l.starts_with("watchdog")),
+            "{lines:?}"
+        );
+    }
 }
