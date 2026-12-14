@@ -179,6 +179,19 @@ impl Rig {
     fn play_lines(self) -> Vec<String> {
         self.lines("play")
     }
+
+    /// The `play` and `stop` lines in log order, each as `<kind> <text>`.
+    fn play_and_stop_lines(mut self) -> Vec<String> {
+        let sink = self.sink.clone();
+        let logger = self.logger.take().unwrap();
+        drop(self);
+        logger.stop();
+        sink.lines()
+            .iter()
+            .filter(|l| matches!(l.split(' ').nth(2), Some("play" | "stop")))
+            .map(|l| l.splitn(3, ' ').nth(2).unwrap_or("").to_owned())
+            .collect()
+    }
 }
 
 /// AC 1: a piece several times longer than the queue: prefill of exactly
@@ -882,19 +895,28 @@ fn c52_watchdog_no_status_mid_play() {
         stop_writes(&g).iter().any(|&w| w >= t - 1_000),
         "no STOP after the watchdog"
     );
-    let lines = g.play_lines();
-    let dog: Vec<&String> = lines.iter().filter(|l| l.starts_with("watchdog")).collect();
+    let lines = g.play_and_stop_lines();
+    let dog: Vec<usize> = (0..lines.len())
+        .filter(|&k| lines[k].starts_with("play watchdog"))
+        .collect();
+    assert_eq!(dog.len(), 1, "{lines:?}");
     assert_eq!(
-        dog,
-        [&format!(
-            "watchdog id=21 cause=no_status after_us={PLAY_WATCHDOG_US} port={CU}"
-        )],
+        lines[dog[0]],
+        format!("play watchdog id=21 cause=no_status after_us={PLAY_WATCHDOG_US} port={CU}"),
+        "{lines:?}"
+    );
+    // H.49 F2: the watchdog's STOP is logged like a STOP command's, right
+    // before its `play watchdog` line.
+    assert!(dog[0] > 0, "{lines:?}");
+    assert_eq!(
+        lines[dog[0] - 1],
+        format!("stop sent port={CU}"),
         "{lines:?}"
     );
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("end id=21 reason=watchdog detail=no_status ")),
+            .any(|l| l.starts_with("play end id=21 reason=watchdog detail=no_status ")),
         "{lines:?}"
     );
 }

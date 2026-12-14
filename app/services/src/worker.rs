@@ -1448,6 +1448,10 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 "play",
                 format!("watchdog id={id} detail=stop_failed port={port}"),
             );
+        } else {
+            // The same `stop sent` line as a STOP command (H.49 F2): the
+            // frame goes out in this step's `io_pass`.
+            self.log.log("stop", format!("sent port={port}"));
         }
         self.stop_cmd_us.get_or_insert(now);
         self.log.log(

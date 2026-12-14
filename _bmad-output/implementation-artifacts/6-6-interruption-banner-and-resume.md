@@ -4,7 +4,7 @@ baseline_commit: 282c6bc
 
 # Story 6.6: Interruption banner and Resume
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -158,6 +158,15 @@ macOS, `app/target/release/bonooru` at the PR head, both boards plugged, control
 ### E4-A5
 
 Banner creation, the cursor rule, the stall end and the countdown's blocked cancel run in `play_drain`/`countdown_drain` (first pass of `logic`), so a hidden window still stops, moves the cursor and arms the banner. Resume, Dismiss and Details are user input read in `ui()` first pass (like the Play click); Resume then goes through `request_play`/`begin_play`, whose countdown advances in `logic`. The watchdog runs in the worker. A source assertion in G.57 (the banner is shown only from functions called by `logic`).
+
+### Deferred out of this story (H.49 triage, 2026-12-14)
+
+| Item | Decision |
+|---|---|
+| H.49 F1: in "Greensleeves" near 0:06 the same three notes (G, A, B: one long, two short) never sound on the Switch, in every play, with nothing logged | Deferred to Story 6.7 (its AC 2 asks for 0 wrong notes on the reference piece). Not a 6.6 change: the compiled timeline is valid and the controller plays it without an EVENT. Compiler output (fit +12): 4.5167 s A+stick↑ (B5, 83); 5.0167 s R+stick↑ (G5, 79) pressed in the same event that releases A (a direct button swap, no gap); 5.75 s R released and the stick centred, 5.7667 s A (A5, 81); 6.0167 s Y (B5, 83) in the same event that releases A. Hypotheses, to check on the bench with `ocb-dev` and these exact events: (a) OoT ignores a note button pressed in the same frame another is released (no release gap between different buttons; the profile has `min_gap_same_button` only); (b) R as a note button behaves differently from the other buttons when pressed with the stick held (R+stick↑ is the only R note); (c) the 1-frame modifier lead before A at 5.7667 s (stick centred 16.7 ms before) is under OoT's 2-frame (U7) minimum. DW-1. |
+| H.49 F3: a controller re-plugged after the watchdog reboots, but the app sees it only at the next Play (`nak PieceAbandoned reason=ControllerRebooted` → "couldn’t start – the controller restarted"); the LEDs are green and Resume is enabled meanwhile | Deferred to the Epic 6 retrospective (an action or a small story before or with 6.7). Hypothesis: the reboot rules cannot fire. `NAK VERSION` comes only for a session command, and the STATUS rule (`abort_count` 0 and `last_event` NONE after one that was not both, `docs/link-protocol.md:401`) cannot see it, because the play was cut by the app's watchdog: the controller had no abort before it lost power. The retransmitted STOP, a sync point, is then ACKed by the fresh boot (`stop acked … after_us=92550601`). After Switch sleep the controller did abort (USB suspend), so the STATUS rule fired. Candidate fix: after a `no_status` watchdog the worker re-HELLOs when STATUS comes back (HELLO has STOP semantics, harmless while idle); or a boot id in STATUS (protocol and firmware change). DW-2. |
+| H.49 F4 (owner request): the Switch shows its controller assignment screen ("press L+R … press A") at the first Play after the boards are plugged and after a controller re-plug (not after a bridge re-plug); workaround: A on the app's gamepad | Deferred as a story proposal for the Epic 6 retrospective: an automatic way past the assignment screen (e.g. after a controller (re)enumeration, the readiness confirm offers or sends the A press, subject to `console_ready`). Not trivially in scope: it changes what the app sends on its own, against "the app never restarts by itself". DW-3. |
+| Review 1 D-1: `Failed`/`Busy`/`Stopping`/`NoCredit` show "the controller refused the song" | Closed at H.49: the owner keeps the copy. |
 
 ### E5-A2 (new dependencies)
 
@@ -489,6 +498,21 @@ Review: 0 high, 0 medium, 4 low, 3 nit (`review2.md`). Fixed:
 
 Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, the red-proof self-test, `cargo deny --locked check licenses bans`, `gui/ci/check-accesskit.sh`: all green. No new crate, `Cargo.lock` unchanged. Status stays review until H.49 (manual, owner).
 
+#### H.49 triage (2026-12-14)
+
+- H.49 PASS on macOS (release build at `8e0cac9`); result in `docs/test-plan.md`. Owner decisions: D-1 keeps "the controller refused the song"; the sleep copy (`controller_silent`) and the draft copy seen at the bench (`controller_restarted`/`not_started`, `bridge_unplugged`, `switch_not_ready`) are accepted.
+- F2 fixed: the watchdog's STOP now writes `stop sent port=<p>` (before its `play watchdog` line), like a STOP command. The STOP frame itself was already written (C.52 asserts it). The late `stop acked … after_us=92550601` is expected: the unplugged controller had no power, and the session's STOP was ACKed by the re-plugged one. C.52 `c52_watchdog_no_status_mid_play` asserts the line; red proof R29 (spec below). README updated.
+- F1, F3, F4 deferred (Dev Notes › "Deferred out of this story"; `deferred-work.md` DW-1..DW-3).
+
+```bash
+W=app/services/src/worker.rs
+proof --id R29 --test-target play --exact --test c52_watchdog_no_status_mid_play --file $W --old $'self.log.log("stop", format!("sent port={port}"));\n        }\n        self.stop_cmd_us.get_or_insert(now);' --new $'}\n        self.stop_cmd_us.get_or_insert(now);'
+```
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| R29 | `c52_watchdog_no_status_mid_play` | drop the watchdog's `stop sent` line | RED (assertion: the line before `play watchdog` is not `stop sent`) |
+
 #### AC changed / reinterpreted
 
 - AC 7 / AC 3 (review 1 verdict a: **accept**): a user STOP (Esc or STOP) also moves the cursor to the resume point. After M2, a worker that ends while a `Done` settles applies the `Done` (the cursor stays).
@@ -522,3 +546,4 @@ Checks: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targ
 - 2026-12-11: Story 6.6 implemented (abort cause, worker play watchdog, interruption banner with Resume/Dismiss/Details, cursor to the stop point, stalled-worker end); tests C.52, G.55–G.57; docs; status review. H.49 left to the owner.
 - 2026-12-11: Review 1 fixes: M1–M4, L1–L12 (L1 changes AC 6: a refusal mid-song is "Playback stopped at m:ss"); D-1 deferred to the owner at H.49; 22 new red proofs (R1–R22), A17 declaration corrected; status stays review.
 - 2026-12-11: Review 2 fixes: N1–N7 (`SettledBy::Worker`, the dialog cancel names its block, two new G.57 tests, nits); 6 new red proofs (R23–R28), N1 `Done`/N2/N3 declarations; status stays review (H.49 pending).
+- 2026-12-14: H.49 PASS (macOS). Triage: F2 fixed (`stop sent` for the watchdog's STOP, R29); F1 deferred to Story 6.7, F3 and F4 to the Epic 6 retrospective (DW-1..DW-3); D-1 closed (copy kept). Status done.

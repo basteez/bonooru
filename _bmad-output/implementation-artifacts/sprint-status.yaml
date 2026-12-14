@@ -98,7 +98,7 @@ development_status:
   6-3-readiness-confirm: done
   6-4-countdown: done
   6-5-playing-state-and-live-gamepad-view: done
-  6-6-interruption-banner-and-resume: review
+  6-6-interruption-banner-and-resume: done
   6-7-end-of-song-card-and-reference-piece: backlog
   epic-6-retrospective: optional
 
@@ -244,7 +244,7 @@ action_items:
   - id: E5-A3
     source: epic-5-retrospective
     action: A red proof that cannot go red (race, unobservable order) is declared with its reason and an alternative (deterministic seam or source assertion); the review accepts it explicitly
-    status: in-progress # 6.1: declared bad_event/start_refused/local: and the STOP-retry test with reasons; G.44 logic check as a declared alternative; 6.2: 40 proofs, three review fixes declared (too-short slice guard, cursor_taken, then tested picker); 6.3: 38 + V1-V5 proofs, declared: STOP-frame guard, toggle arming, g12 Tab widening, V5 Esc path, R9 label height; 6.4: 66 proofs (50 + 16 after two reviews), declared: tick id counter, too-short slice before the countdown, shown-start race, repaint on every pass, first tick in begin_play, tick held while a preview stop is resent; 6.5: 51 + 9 proofs after review 1, declared: live_t id filter, 16 ms repaint, monotonic playhead, settle without a snapshot, drop highlight, gear guard, two sim smoke tests; 6.6: 48 + 22 + 6 proofs (dev, review 1, review 2), declared: A17 and the banner seq call sites, L3 hidden window, L6/N3 dialog-cancel race, L11 stop_failed, N1 settling Done, N2 from_us equivalent mutant
+    status: in-progress # 6.1: declared bad_event/start_refused/local: and the STOP-retry test with reasons; G.44 logic check as a declared alternative; 6.2: 40 proofs, three review fixes declared (too-short slice guard, cursor_taken, then tested picker); 6.3: 38 + V1-V5 proofs, declared: STOP-frame guard, toggle arming, g12 Tab widening, V5 Esc path, R9 label height; 6.4: 66 proofs (50 + 16 after two reviews), declared: tick id counter, too-short slice before the countdown, shown-start race, repaint on every pass, first tick in begin_play, tick held while a preview stop is resent; 6.5: 51 + 9 proofs after review 1, declared: live_t id filter, 16 ms repaint, monotonic playhead, settle without a snapshot, drop highlight, gear guard, two sim smoke tests; 6.6: 48 + 22 + 6 proofs (dev, review 1, review 2), declared: A17 and the banner seq call sites, L3 hidden window, L6/N3 dialog-cancel race, L11 stop_failed, N1 settling Done, N2 from_us equivalent mutant; H.49 triage: R29 (watchdog stop sent)
   - id: E5-A4
     source: epic-5-retrospective
     action: Every async result carries a generation or sequence id naming the request it answers; review checklist item for Epic 6 (streamer, STATUS, countdown, Resume)
