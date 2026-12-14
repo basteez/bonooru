@@ -85,7 +85,7 @@ const SONGS: [(&str, &[u8]); 12] = [
 #[test]
 fn c36_bundled_songs() {
     let p = oot();
-    assert_eq!(p.schema, 2);
+    assert_eq!(p.schema, 3);
     let got: Vec<(&str, &[u8])> = p
         .songs
         .iter()

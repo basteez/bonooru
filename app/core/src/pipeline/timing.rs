@@ -10,8 +10,11 @@
 //!   they differ from the previous note's, and stay set until the next
 //!   change (neutral only at the end).
 //! - Steal time: a note is released at `min(max(end, onset + P), next
-//!   onset − need)`, `need` = `G` for the same button, `L` for a modifier
-//!   change, the larger for both, else 0. A note that cannot get `P`
+//!   onset − need)`, `need` = `G` for the same button (`max(G, L)` with a
+//!   modifier change), and for another button `Go` (the profile's
+//!   `min_gap_other_button_frames`, Story 6.7, DW-1: the game missed a
+//!   note button pressed in the frame another was released), `max(Go, L)`
+//!   with a modifier change. A note that cannot get `P`
 //!   frames is too short: it is not played, and the rest is timed again
 //!   without it (the fingering included).
 //! - Sustain: a press lasts at most `S` frames; then `G` frames off and a
@@ -197,15 +200,16 @@ struct Cand {
 }
 
 /// The release gap a transition from `a` to `b` needs (frames): `G` for
-/// the same button, `L` for a modifier change, the larger for both.
+/// the same button, `Go` for another button, and at least `L` with a
+/// modifier change (Story 6.7, D7).
 fn need(a: &Fingering, b: &Fingering, p: &Profile, rules: &Rules) -> i64 {
     let same = a.button == b.button;
     let change = mods(a, p) != mods(b, p);
     match (same, change) {
         (true, true) => rules.gap.max(rules.lead),
         (true, false) => rules.gap,
-        (false, true) => rules.lead,
-        (false, false) => 0,
+        (false, true) => rules.gap_other.max(rules.lead),
+        (false, false) => rules.gap_other,
     }
 }
 
@@ -227,6 +231,8 @@ fn releases(c: &[Cand], fings: &[Fingering], p: &Profile, rules: &Rules) -> Vec<
 struct Rules {
     press: i64,
     gap: i64,
+    /// `Go`: all-released frames between two different note buttons.
+    gap_other: i64,
     lead: i64,
     sustain: i64,
 }
@@ -299,6 +305,7 @@ pub fn compile(fit: &Fit, p: &Profile) -> Compiled {
     let rules = Rules {
         press: i64::from(p.timing.min_press_frames),
         gap: i64::from(p.timing.min_gap_same_button_frames),
+        gap_other: i64::from(p.timing.min_gap_other_button_frames),
         lead: i64::from(p.timing.modifier_lead_frames),
         sustain: i64::from(p.timing.max_sustain_ms) * i64::try_from(fr).unwrap_or(60) / 1000,
     };

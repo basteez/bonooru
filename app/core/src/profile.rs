@@ -15,7 +15,7 @@ use std::fmt;
 use serde::Deserialize;
 
 /// The schema this version reads and writes.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// The message shown when a user copy is refused (the Settings modal,
 /// Story 5.13).
@@ -30,10 +30,39 @@ pub struct Migration {
     pub apply: fn(&mut toml::Table) -> Result<(), ProfileError>,
 }
 
-/// The real migration chain: empty. Schema 2 (Story 5.6) added the required
+/// The real migration chain. Schema 2 (Story 5.6) added the required
 /// `[[songs]]` table; a step from 1 would have to invent the song list, so
-/// a schema-1 copy is refused instead (no user copy existed yet).
-pub const MIGRATIONS: &[Migration] = &[];
+/// a schema-1 copy is refused instead (no user copy existed yet). Schema 3
+/// (Story 6.7) added `timing.min_gap_other_button_frames`: 2 → 3 inserts it
+/// with the bundled value 1.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    from: 2,
+    apply: migrate_2_to_3,
+}];
+
+/// 2 → 3 (Story 6.7, D8): `timing.min_gap_other_button_frames = 1`. A
+/// schema-2 table that already has the key is refused (an unknown key at
+/// schema 2), like any other unknown key.
+fn migrate_2_to_3(table: &mut toml::Table) -> Result<(), ProfileError> {
+    const KEY: &str = "min_gap_other_button_frames";
+    let Some(toml::Value::Table(timing)) = table.get_mut("timing") else {
+        return Err(ProfileError::invalid(
+            "timing",
+            "",
+            "missing or not a table at schema 2",
+        ));
+    };
+    if let Some(v) = timing.get(KEY) {
+        return Err(ProfileError::invalid(
+            format!("timing.{KEY}"),
+            v.as_integer()
+                .map_or_else(|| v.type_str().to_owned(), |n| n.to_string()),
+            "unknown at schema 2",
+        ));
+    }
+    timing.insert(KEY.to_owned(), toml::Value::Integer(1));
+    Ok(())
+}
 
 /// Why a profile text cannot be used.
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +213,9 @@ pub struct Range {
 pub struct Timing {
     pub min_press_frames: u32,
     pub min_gap_same_button_frames: u32,
+    /// All-released frames between two different note buttons (Story 6.7,
+    /// DW-1). 0 is allowed (the A/B value); no AD-15 floor.
+    pub min_gap_other_button_frames: u32,
     pub modifier_lead_frames: u32,
     pub max_sustain_ms: u32,
     pub start_lead_ms: u32,
@@ -261,6 +293,13 @@ impl Profile {
     #[must_use]
     pub fn min_gap_same_button_us(&self) -> u32 {
         self.frames_us(self.timing.min_gap_same_button_frames)
+    }
+
+    /// The minimum all-released gap between two different note buttons,
+    /// µs (Story 6.7).
+    #[must_use]
+    pub fn min_gap_other_button_us(&self) -> u32 {
+        self.frames_us(self.timing.min_gap_other_button_frames)
     }
 
     /// How long a modifier leads its note button, µs.
@@ -387,6 +426,7 @@ struct RawRange {
 struct RawTiming {
     min_press_frames: i64,
     min_gap_same_button_frames: i64,
+    min_gap_other_button_frames: i64,
     modifier_lead_frames: i64,
     max_sustain_ms: i64,
     start_lead_ms: i64,
@@ -564,6 +604,12 @@ fn validate(raw: RawFile) -> Result<Profile, ProfileError> {
             "timing.min_gap_same_button_frames",
             t.min_gap_same_button_frames,
             1,
+            MAX_FRAMES,
+        )?,
+        min_gap_other_button_frames: u32_in(
+            "timing.min_gap_other_button_frames",
+            t.min_gap_other_button_frames,
+            0,
             MAX_FRAMES,
         )?,
         modifier_lead_frames: u32_in(

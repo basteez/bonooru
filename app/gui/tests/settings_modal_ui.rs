@@ -750,6 +750,17 @@ fn g41_copy_not_editable_here() {
     let ok = profile::with_timing(BUNDLED, TimingField::MinPressFrames, 4).unwrap();
     assert_eq!(view_of(&ok, true, None).not_editable(), None);
     assert!(view_of(&ok, true, None).reset_enabled());
+    // Story 6.7 (D8): a schema-2 user copy (no `min_gap_other_button_frames`
+    // line, migrated at load) is still editable and resettable here.
+    let schema_2 = ok
+        .replace("\r\n", "\n")
+        .replacen("min_gap_other_button_frames = 1\n", "", 1)
+        .replacen("schema = 3", "schema = 2", 1);
+    assert!(!schema_2.contains("min_gap_other_button_frames ="));
+    let v2 = view_of(&schema_2, true, None);
+    assert_eq!(v2.not_editable(), None);
+    assert!(v2.editable());
+    assert!(v2.reset_enabled());
     // An editable copy where the bundled values are refused (1 fps, min
     // press 2, min gap 2: max sustain 6000 ms holds 2 x 2 + 2 frames, but
     // not the bundled 2 x 3 + 5 = 11 s): Reset disabled, no message, the

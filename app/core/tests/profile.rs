@@ -64,7 +64,7 @@ fn user(name: &str, text: &str) -> UserFile {
 #[test]
 fn c30_bundled_values() {
     let p = profile::parse(&bundled()).unwrap();
-    assert_eq!(p.schema, 2);
+    assert_eq!(p.schema, 3);
     assert_eq!(p.name, "OoT Switch 2");
     assert_eq!(p.game_version, "1.1.1");
     assert_eq!(p.frame_rate, 60);
@@ -88,11 +88,12 @@ fn c30_bundled_values() {
         (
             t.min_press_frames,
             t.min_gap_same_button_frames,
+            t.min_gap_other_button_frames,
             t.modifier_lead_frames,
             t.max_sustain_ms,
             t.start_lead_ms
         ),
-        (3, 5, 1, 6000, 500)
+        (3, 5, 1, 1, 6000, 500)
     );
     let c = p.cost;
     assert_eq!(
@@ -130,6 +131,7 @@ fn c30_bundled_values() {
     assert_eq!(p.frame_us(), 16_666);
     assert_eq!(p.min_press_us(), 49_998);
     assert_eq!(p.min_gap_same_button_us(), 83_330);
+    assert_eq!(p.min_gap_other_button_us(), 16_666);
     assert_eq!(p.modifier_lead_us(), 16_666);
     assert_eq!(p.max_sustain_us(), 6_000_000);
     assert_eq!(p.start_lead_us(), 500_000);
@@ -187,6 +189,16 @@ fn c30_validation_rules() {
             "modifier_lead_frames = 1",
             "modifier_lead_frames = -1",
             "timing.modifier_lead_frames",
+        ),
+        (
+            "min_gap_other_button_frames = 1",
+            "min_gap_other_button_frames = -1",
+            "timing.min_gap_other_button_frames",
+        ),
+        (
+            "min_gap_other_button_frames = 1",
+            "min_gap_other_button_frames = 601",
+            "timing.min_gap_other_button_frames",
         ),
         (
             "max_sustain_ms = 6000",
@@ -282,7 +294,7 @@ fn c30_shape() {
         at + b[at..].find('\n').unwrap() + 1
     })
     .collect();
-    spots.push(b.find("schema = 2").unwrap());
+    spots.push(b.find("schema = 3").unwrap());
     for at in spots {
         let text = format!("{}zz_extra = 1\n{}", &b[..at], &b[at..]);
         let e = profile::parse(&text).unwrap_err();
@@ -306,20 +318,20 @@ fn c30_shape() {
 /// AC 6: schema check and the migration chain.
 #[test]
 fn c30_schema_and_migration() {
-    assert_eq!(profile::SCHEMA, 2);
+    assert_eq!(profile::SCHEMA, 3);
     // Newer, older without a path, negative: refused with the value.
     for (to, found) in [
-        ("schema = 3", Some(3)),
+        ("schema = 4", Some(4)),
         ("schema = 1", Some(1)),
         ("schema = 0", Some(0)),
         ("schema = -1", Some(-1)),
     ] {
-        let e = profile::parse(&edit("schema = 2", to)).unwrap_err();
+        let e = profile::parse(&edit("schema = 3", to)).unwrap_err();
         assert_eq!(e, ProfileError::Schema { found }, "{to}");
         assert_eq!(e.reason(), "schema");
     }
-    for to in ["schema = \"2\"", "schema = 2.0", ""] {
-        let e = profile::parse(&edit("schema = 2", to)).unwrap_err();
+    for to in ["schema = \"3\"", "schema = 3.0", ""] {
+        let e = profile::parse(&edit("schema = 3", to)).unwrap_err();
         assert_eq!(e, ProfileError::Schema { found: None }, "{to:?}");
     }
     // A test-only step 1 → 2: this "schema 1" had no `start_lead_ms`.
@@ -331,26 +343,141 @@ fn c30_schema_and_migration() {
         timing.insert("start_lead_ms".to_owned(), toml::Value::Integer(250));
         Ok(())
     }
-    let steps = [Migration {
-        from: 1,
-        apply: add_start_lead,
-    }];
-    let old = edit("schema = 2", "schema = 1").replacen("start_lead_ms = 500", "", 1);
+    // Then the real 2 → 3 (Story 6.7): the steps run in order.
+    let steps = [
+        Migration {
+            from: 1,
+            apply: add_start_lead,
+        },
+        profile::MIGRATIONS[0],
+    ];
+    let old =
+        schema_2()
+            .replacen("schema = 2", "schema = 1", 1)
+            .replacen("start_lead_ms = 500", "", 1);
     let p = profile::parse_with(&old, &steps).unwrap();
-    assert_eq!(p.schema, 2);
+    assert_eq!(p.schema, 3);
     assert_eq!(p.timing.start_lead_ms, 250);
-    // Without the step the same file is refused; schema 3 is never guessed.
+    assert_eq!(p.timing.min_gap_other_button_frames, 1);
+    // Without the step the same file is refused; schema 4 is never guessed.
     assert_eq!(
         profile::parse(&old).unwrap_err(),
         ProfileError::Schema { found: Some(1) }
     );
     assert_eq!(
-        profile::parse_with(&edit("schema = 2", "schema = 3"), &steps).unwrap_err(),
-        ProfileError::Schema { found: Some(3) }
+        profile::parse_with(&edit("schema = 3", "schema = 4"), &steps).unwrap_err(),
+        ProfileError::Schema { found: Some(4) }
     );
-    // The real chain is empty: schema 2 added a required table (Story 5.6)
-    // that no step could fill without inventing data.
-    assert!(profile::MIGRATIONS.is_empty());
+    // The real chain: one step, from 2 (schema 2 added a required table,
+    // Story 5.6, that no step from 1 could fill without inventing data).
+    let froms: Vec<u32> = profile::MIGRATIONS.iter().map(|m| m.from).collect();
+    assert_eq!(froms, [2]);
+}
+
+/// A schema-2 text (the bundled one as it was before Story 6.7: no
+/// `min_gap_other_button_frames` line, `schema = 2`), like the owner's user
+/// copy.
+fn schema_2() -> String {
+    let b = bundled();
+    let at = b.find("\nmin_gap_other_button_frames = 1\n").unwrap();
+    let text = format!(
+        "{}{}",
+        &b[..=at],
+        &b[at + "\nmin_gap_other_button_frames = 1\n".len()..]
+    );
+    let text = text.replacen("schema = 3", "schema = 2", 1);
+    assert!(!text.contains("min_gap_other_button_frames ="));
+    text
+}
+
+/// C.53 (Story 6.7, AC 5): the migration 2 → 3 inserts
+/// `min_gap_other_button_frames = 1`; a schema-2 table that already has the
+/// key is refused naming it; a schema-3 text without the key is refused;
+/// 0 and `MAX_FRAMES` are accepted, one more is not; a schema-2 user copy
+/// resolves (schema 3, source user) and Settings can still edit it.
+#[test]
+fn c53_schema_3_migration() {
+    let old = schema_2();
+    let p = profile::parse(&old).unwrap();
+    assert_eq!(p.schema, 3);
+    assert_eq!(p.timing.min_gap_other_button_frames, 1);
+    // Every other value as in the bundled file.
+    let mut want = profile::parse(&bundled()).unwrap();
+    want.timing.min_gap_other_button_frames = 1;
+    assert_eq!(p, want);
+    // A schema-2 table with the key: unknown at schema 2.
+    let with_key = old.replacen(
+        "min_gap_same_button_frames = 5\n",
+        "min_gap_same_button_frames = 5\nmin_gap_other_button_frames = 0\n",
+        1,
+    );
+    assert_eq!(
+        profile::parse(&with_key).unwrap_err(),
+        ProfileError::Invalid {
+            field: "timing.min_gap_other_button_frames".to_owned(),
+            value: "0".to_owned(),
+            rule: "unknown at schema 2".to_owned(),
+            line: None,
+        }
+    );
+    // A schema-2 text without a [timing] table at all: refused, not
+    // panicking.
+    let no_timing = old.replacen("[timing]\n", "[timing_x]\n", 1);
+    assert_eq!(profile::parse(&no_timing).unwrap_err().reason(), "invalid");
+    // Schema 3 without the key: a missing key, with its name.
+    let missing = old.replacen("schema = 2", "schema = 3", 1);
+    let e = profile::parse(&missing).unwrap_err();
+    assert_eq!(e.reason(), "invalid");
+    assert!(e.to_string().contains("min_gap_other_button_frames"), "{e}");
+    // The range: 0 (the A/B value, no AD-15 floor) to MAX_FRAMES = 600.
+    for (v, ok) in [(0, true), (600, true), (601, false)] {
+        let text = edit(
+            "min_gap_other_button_frames = 1\n",
+            &format!("min_gap_other_button_frames = {v}\n"),
+        );
+        assert_eq!(profile::parse(&text).is_ok(), ok, "{v}");
+        if ok {
+            let p = profile::parse(&text).unwrap();
+            assert_eq!(p.timing.min_gap_other_button_frames, v);
+            assert!(p.check_report_period(24_000).is_ok());
+        }
+    }
+    // The owner's schema-2 user copy resolves through the migration.
+    let mine = old.replacen("max_sustain_ms = 6000", "max_sustain_ms = 5000", 1);
+    let r = profile::resolve(&bundled(), &[user("oot-switch2-1.1.1.toml", &mine)]).unwrap();
+    assert_eq!(
+        r.source,
+        Source::User {
+            file: "oot-switch2-1.1.1.toml".to_owned()
+        }
+    );
+    assert_eq!(r.profile.schema, 3);
+    assert_eq!(r.profile.timing.min_gap_other_button_frames, 1);
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Settings (Story 5.13) still edits it: the five lines exist; the text
+    // stays at schema 2 and keeps loading.
+    let edited = profile::with_timing(&r.text, TimingField::MinPressFrames, 4).unwrap();
+    assert_eq!(diff_lines(&r.text, &edited).len(), 1);
+    assert!(edited.contains("schema = 2"));
+    assert_eq!(profile::parse(&edited).unwrap().timing.min_press_frames, 4);
+    let bundled_timing = profile::parse(&bundled()).unwrap().timing;
+    let reset = profile::reset_timing(&edited, &bundled_timing).unwrap();
+    assert_eq!(profile::parse(&reset).unwrap().timing, bundled_timing);
+    // Reset leaves the new key as it is on a schema-3 copy (not a
+    // Settings field).
+    let zero = edit(
+        "min_gap_other_button_frames = 1\n",
+        "min_gap_other_button_frames = 0\n",
+    );
+    let reset = profile::reset_timing(&zero, &bundled_timing).unwrap();
+    assert_eq!(reset, zero);
+    assert_eq!(
+        profile::parse(&reset)
+            .unwrap()
+            .timing
+            .min_gap_other_button_frames,
+        0
+    );
 }
 
 /// AC 7: the AD-15 floor, at load (frame time) and with a report period.
@@ -417,7 +544,7 @@ fn c30_resolve() {
             &b.replacen("min_press_frames = 3", "min_press_frames = 1", 1),
         ),
         user("b-parse.toml", "schema = = 1"),
-        user("c-schema.toml", &b.replacen("schema = 2", "schema = 9", 1)),
+        user("c-schema.toml", &b.replacen("schema = 3", "schema = 9", 1)),
         UserFile {
             name: "a-io.toml".to_owned(),
             text: Err("permission denied".to_owned()),
@@ -623,6 +750,7 @@ fn c44_timing_fields() {
     let t = Timing {
         min_press_frames: 1,
         min_gap_same_button_frames: 2,
+        min_gap_other_button_frames: 9,
         modifier_lead_frames: 3,
         max_sustain_ms: 4,
         start_lead_ms: 5,

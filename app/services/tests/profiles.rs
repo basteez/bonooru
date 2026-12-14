@@ -72,7 +72,7 @@ fn c31_load_from_dir() {
     );
     assert_eq!(
         lines[2],
-        "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=user file=\"mine.toml\""
+        "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=user file=\"mine.toml\""
     );
     // File names only, never a path.
     for l in &lines {
@@ -101,13 +101,13 @@ fn c31_log_lines() {
             "ignored file=\"a.toml\" reason=other_identity".to_owned(),
             "ignored file=\"c.toml\" reason=duplicate".to_owned(),
             "refused file=\"d.toml\" reason=invalid detail=\"timing.min_press_frames = 1: 16666 us is below 2 x max(report period, frame) = 33332 us\"".to_owned(),
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=user file=\"b.toml\"".to_owned(),
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=user file=\"b.toml\"".to_owned(),
         ]
     );
     assert_eq!(
         profiles::log_lines(&profiles::bundled_only()),
         vec![
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=bundled file=-"
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=bundled file=-"
                 .to_owned()
         ]
     );
@@ -221,5 +221,38 @@ fn c31_candidates_and_hostile_files() {
     );
     // Control characters and line separators become spaces.
     assert_eq!(profiles::detail("a\u{1b}b\0c\u{2028}d"), "a b c d");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// C.53 (Story 6.7, AC 5): a schema-2 user copy (before
+/// `timing.min_gap_other_button_frames`, like the owner's) loads through
+/// the 2 → 3 migration and is logged at schema 3 from the user file.
+#[test]
+fn c53_schema_2_user_copy_loads() {
+    let d = temp_dir("schema2");
+    let p = d.join("profiles");
+    fs::create_dir_all(&p).unwrap();
+    let line = "min_gap_other_button_frames = 1\n";
+    let at = BUNDLED.replace("\r\n", "\n");
+    assert_eq!(at.matches(line).count(), 1);
+    let old = at
+        .replacen(line, "", 1)
+        .replacen("schema = 3", "schema = 2", 1);
+    fs::write(p.join("oot-switch2-1.1.1.toml"), &old).unwrap();
+    let r = profiles::load_from(&p);
+    assert_eq!(
+        r.source,
+        Source::User {
+            file: "oot-switch2-1.1.1.toml".to_owned()
+        }
+    );
+    assert_eq!(r.profile.timing.min_gap_other_button_frames, 1);
+    assert_eq!(
+        profiles::log_lines(&r),
+        vec![
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=user file=\"oot-switch2-1.1.1.toml\""
+                .to_owned()
+        ]
+    );
     fs::remove_dir_all(&d).unwrap();
 }

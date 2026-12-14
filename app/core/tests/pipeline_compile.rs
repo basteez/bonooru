@@ -43,6 +43,14 @@ fn oot_with(from: &str, to: &str) -> Profile {
     profile::parse(&b.replacen(from, to, 1)).unwrap()
 }
 
+/// The OoT profile with `min_gap_other_button_frames = go` (Story 6.7).
+fn with_go(go: u32) -> Profile {
+    oot_with(
+        "min_gap_other_button_frames = 1\n",
+        &format!("min_gap_other_button_frames = {go}\n"),
+    )
+}
+
 /// A frame at 60 Hz in µs, rounded: the expected grid.
 fn f(k: u64) -> u64 {
     (k * 1_000_000 + 30) / 60
@@ -208,14 +216,16 @@ fn c35_grid() {
 /// AC 4: steal time, the needs, too short, sustain, U3.
 #[test]
 fn c35_timing_rules() {
-    let p = oot(); // P 3, G 5, L 1, S 360
-    // Different buttons, same modifiers (A5 then B5 = Y): need 0, the
-    // earlier note is cut at the next onset; never two buttons together.
+    let p = oot(); // P 3, G 5, Go 1, L 1, S 360
+    // Different buttons, same modifiers (A5 then B5 = Y): need Go = 1
+    // (Story 6.7), the earlier note is cut one frame before the next
+    // onset; never two buttons together.
     let c = compile(&frames(&[(81, 0, 50), (83, 20, 20)]), &p);
     assert_eq!(
         shape(&c, 1),
         vec![
             (0, BTN_A, HAT_NEUTRAL, STICK_CENTER),
+            (19, 0, HAT_NEUTRAL, STICK_CENTER),
             (20, BTN_Y, HAT_NEUTRAL, STICK_CENTER),
             (40, 0, HAT_NEUTRAL, STICK_CENTER)
         ]
@@ -247,7 +257,7 @@ fn c35_timing_rules() {
         ]
     );
     // A modifier change on another button (A5, then C#6 = X + down): need
-    // L = 1.
+    // max(Go, L) = 1.
     let c = compile(&frames(&[(81, 0, 30), (85, 20, 10)]), &p);
     assert_eq!(
         shape(&c, 1),
@@ -507,8 +517,11 @@ proptest! {
     fn c35_properties(
         raw in prop::collection::vec((71u8..=89, 1u64..30, 1u64..500), 0..40),
         jitter in prop::collection::vec(0u64..16_000, 40),
+        go in 0u32..=7,
     ) {
-        let p = oot();
+        // Story 6.7: any `Go`, below, at and above G = 5.
+        let p = with_go(go);
+        let go = i64::from(go);
         let mut on = 0u64;
         let mut notes = Vec::new();
         for (pitch, gap, len) in raw {
@@ -574,6 +587,12 @@ proptest! {
         for w in presses.windows(2) {
             if w[0].2 == w[1].2 {
                 prop_assert!(w[1].0 - w[0].1 >= 5, "min gap same button");
+            } else {
+                // Story 6.7 (DW-1): another button waits at least Go
+                // released frames, so with Go ≥ 1 (the bundled 1) it is
+                // never pressed in the frame one is released.
+                prop_assert!(go == 0 || w[1].0 > w[0].1, "pressed in the release frame");
+                prop_assert!(w[1].0 - w[0].1 >= go, "min gap other button");
             }
         }
         // Every played note is annotated, and only played notes.
@@ -590,11 +609,12 @@ proptest! {
         }
         prop_assert_eq!(&multi, &c.report.repressed);
         // A too-short note was crowded: another candidate's onset lies
-        // closer than P + max(G, L) = 8 frames (it is never dropped for
+        // closer than P + max(G, L, Go) frames (it is never dropped for
         // nothing).
+        let window = 3 + 5i64.max(1).max(go);
         let onset = |i: usize| ((u128::from(fit.notes[i].start_us) * 60 + 500_000) / 1_000_000) as i64;
         for &t in &c.report.too_short {
-            let crowded = fit.notes.iter().any(|o| o.index != t && (onset(o.index) - onset(t)).abs() < 8);
+            let crowded = fit.notes.iter().any(|o| o.index != t && (onset(o.index) - onset(t)).abs() < window);
             prop_assert!(crowded, "note {} dropped without a close neighbour", t);
         }
         // Every modifier change serves the next press, exactly L = 1 frame
@@ -639,4 +659,268 @@ fn c51_song_offset_us() {
     q.frame_rate = 60;
     q.timing.modifier_lead_frames = 1;
     assert_eq!(ocb_core::pipeline::song_offset_us(&q), 16_667);
+}
+
+/// C.53 (Story 6.7, AC 4): the release gap between different buttons on
+/// exact frames. No modifier change: released at `onset − Go`; with a
+/// change: at `onset − max(Go, L)`, the modifier at `onset − L`. `Go = 0`
+/// is the old shape (a press in the release frame).
+#[test]
+fn c53_gap_other_button_frames() {
+    // A5 (A) then B5 (Y), same modifiers.
+    let ay = frames(&[(81, 0, 50), (83, 20, 20)]);
+    let ay_at = |go: u32, release: i64| {
+        let mut v = vec![(0, BTN_A, HAT_NEUTRAL, STICK_CENTER)];
+        if release < 20 {
+            v.push((release, 0, HAT_NEUTRAL, STICK_CENTER));
+        }
+        v.push((20, BTN_Y, HAT_NEUTRAL, STICK_CENTER));
+        v.push((40, 0, HAT_NEUTRAL, STICK_CENTER));
+        assert_eq!(shape(&compile(&ay, &with_go(go)), 1), v, "Go = {go}");
+    };
+    ay_at(0, 20);
+    ay_at(1, 19);
+    ay_at(3, 17);
+    // The bundled profile is Go = 1.
+    assert_eq!(oot().timing.min_gap_other_button_frames, 1);
+    assert_eq!(
+        shape(&compile(&ay, &oot()), 1),
+        shape(&compile(&ay, &with_go(1)), 1)
+    );
+    // A5 (A) then C#6 (X + D-down): a modifier change, L = 1.
+    let ax = frames(&[(81, 0, 30), (85, 20, 10)]);
+    let lead_only = vec![
+        (0, BTN_A, HAT_NEUTRAL, STICK_CENTER),
+        (19, 0, HAT_DOWN, STICK_CENTER),
+        (20, BTN_X, HAT_DOWN, STICK_CENTER),
+        (30, 0, HAT_NEUTRAL, STICK_CENTER),
+    ];
+    assert_eq!(shape(&compile(&ax, &with_go(0)), 1), lead_only);
+    assert_eq!(shape(&compile(&ax, &with_go(1)), 1), lead_only);
+    // Go = 3 > L: released 3 frames before, the D-pad still 1 before.
+    assert_eq!(
+        shape(&compile(&ax, &with_go(3)), 1),
+        vec![
+            (0, BTN_A, HAT_NEUTRAL, STICK_CENTER),
+            (17, 0, HAT_NEUTRAL, STICK_CENTER),
+            (19, 0, HAT_DOWN, STICK_CENTER),
+            (20, BTN_X, HAT_DOWN, STICK_CENTER),
+            (30, 0, HAT_NEUTRAL, STICK_CENTER),
+        ]
+    );
+    // The same button keeps G = 5 whatever Go is.
+    let aa = frames(&[(81, 0, 30), (81, 20, 10)]);
+    for go in [0, 1, 7] {
+        assert_eq!(shape(&compile(&aa, &with_go(go)), 1)[1].0, 15, "Go = {go}");
+    }
+    // The timing-aware fingering and the too-short rule use the same need:
+    // A5 at frames 0 and 4 needs two A5 fingerings on different buttons
+    // (need max(Go, L)); P + 1 = 4 fits at Go = 1, P + 2 = 5 does not at
+    // Go = 2, so the earlier note is too short.
+    let fast = frames(&[(81, 0, 4), (81, 4, 20)]);
+    assert!(compile(&fast, &with_go(1)).report.too_short.is_empty());
+    assert_eq!(compile(&fast, &with_go(2)).report.too_short, vec![0]);
+}
+
+/// (onset frame, release frame, button, onset µs) of each press.
+fn presses(c: &Compiled) -> Vec<(i64, i64, u16, u32)> {
+    let k = |t: u32| (0..400_000u64).find(|&k| f(k) == u64::from(t)).unwrap() as i64;
+    let mut out = Vec::new();
+    let mut open: Option<(i64, u16, u32)> = None;
+    for e in &c.timeline.events {
+        let b = e.state.buttons & NOTE_BUTTONS;
+        match open {
+            Some((t0, b0, us)) if b != b0 => {
+                out.push((t0, k(e.t_us), b0, us));
+                open = (b != 0).then_some((k(e.t_us), b, e.t_us));
+            }
+            None if b != 0 => open = Some((k(e.t_us), b, e.t_us)),
+            _ => {}
+        }
+    }
+    assert!(open.is_none());
+    out
+}
+
+/// (from, to, released frames between, the second press's µs) of each
+/// transition between two presses of different buttons.
+fn other_button_transitions(c: &Compiled) -> Vec<(u16, u16, i64, u32)> {
+    presses(c)
+        .windows(2)
+        .filter(|w| w[0].2 != w[1].2)
+        .map(|w| (w[0].2, w[1].2, w[1].0 - w[0].1, w[1].3))
+        .collect()
+}
+
+/// A fixture score compiled with the automatic shift (as the app does).
+fn compile_score(file: &str, p: &Profile) -> (i8, Compiled) {
+    let src = std::fs::read_to_string(file).unwrap();
+    let parsed = text::parse(&src);
+    assert_eq!(parsed.errors, vec![], "{file}");
+    let fit = pipeline::fit(
+        &pipeline::mono(&parsed.score.notes),
+        &FitInput {
+            score_transpose: parsed.score.transpose,
+            manual: None,
+        },
+        p,
+    );
+    let shift = fit.auto_shift;
+    (shift, pipeline::compile(&fit, p))
+}
+
+fn fixture(name: &str) -> String {
+    fixtures().join(name).to_string_lossy().into_owned()
+}
+
+/// C.53 (AC 6): the DW-1 probe. At `Go = 0` its transitions are the DW-1
+/// pattern (a note button pressed in another one's release frame); at the
+/// bundled `Go = 1` each of them has exactly one all-released frame, and no
+/// onset moves.
+#[test]
+fn c53_dw1_probe() {
+    let file = fixture("dw1-probe.txt");
+    let (shift0, old) = compile_score(&file, &with_go(0));
+    let (shift1, new) = compile_score(&file, &oot());
+    for (shift, c) in [(shift0, &old), (shift1, &new)] {
+        assert_eq!(shift, 0);
+        assert_eq!(c.report.played, 17);
+        assert!(c.report.too_short.is_empty(), "{:?}", c.report);
+        assert!(c.report.songs.is_empty(), "{:?}", c.report.songs);
+    }
+    // Part 1 at Go = 0: B5 is A + stick up, then G5 is R + stick up in
+    // A's release frame (1.5167 s).
+    let at = |c: &Compiled, t: u32| *c.timeline.events.iter().find(|e| e.t_us == t).unwrap();
+    let ev = &old.timeline.events;
+    let g5 = ev.iter().position(|e| e.t_us == 1_516_667).unwrap();
+    assert_eq!(
+        (ev[g5 - 1].state.buttons, ev[g5 - 1].state.ly),
+        (BTN_A, 0x00)
+    );
+    assert_eq!((ev[g5].state.buttons, ev[g5].state.ly), (BTN_R, 0x00));
+    assert_eq!(ev[g5].note.unwrap().pitch, 79);
+    // Every direct swap at Go = 0, in order: part 1 (A → R + stick up,
+    // A → Y), part 2 (A → Y, Y → A, A → Y, Y → R, R → A, A → R), and the
+    // part-3 control's G5 → A5 (A + stick down → Y + stick down).
+    let swaps: Vec<(u16, u16, u32)> = other_button_transitions(&old)
+        .into_iter()
+        .filter(|t| t.2 == 0)
+        .map(|t| (t.0, t.1, t.3))
+        .collect();
+    assert_eq!(
+        swaps,
+        vec![
+            (BTN_A, BTN_R, 1_516_667),
+            (BTN_A, BTN_Y, 2_516_667),
+            (BTN_A, BTN_Y, 5_516_667),
+            (BTN_Y, BTN_A, 6_016_667),
+            (BTN_A, BTN_Y, 6_516_667),
+            (BTN_Y, BTN_R, 7_016_667),
+            (BTN_R, BTN_A, 7_516_667),
+            (BTN_A, BTN_R, 8_016_667),
+            (BTN_A, BTN_Y, 14_016_667),
+        ]
+    );
+    // Part 2's last A5 is Y + stick down after a 1-frame gap (a modifier
+    // change), already at Go = 0.
+    assert_eq!(
+        (
+            at(&old, 8_516_667).state.buttons,
+            at(&old, 8_516_667).state.ly
+        ),
+        (BTN_Y, 0xFF)
+    );
+    // Go = 1: the same transitions, each with exactly one released frame;
+    // no transition between different buttons has none.
+    let gaps: Vec<(u16, u16, i64, u32)> = other_button_transitions(&new);
+    for (a, b, t) in &swaps {
+        let g = gaps.iter().find(|g| g.3 == *t).unwrap();
+        assert_eq!((g.0, g.1, g.2), (*a, *b, 1), "at {t}");
+    }
+    assert!(gaps.iter().all(|g| g.2 >= 1), "{gaps:?}");
+    // Onsets never move.
+    let onsets = |c: &Compiled| -> Vec<u32> { presses(c).iter().map(|p| p.3).collect() };
+    assert_eq!(onsets(&old), onsets(&new));
+    assert_eq!(
+        old.timeline.events.last().unwrap().t_us,
+        new.timeline.events.last().unwrap().t_us
+    );
+}
+
+/// C.53 (AC 6, A.1): the 1-minute reference piece: 99 notes, all 19
+/// pitches, shift 0, no official song, nothing too short (at Go = 0 and at
+/// the bundled Go = 1), against its committed timeline.
+#[test]
+fn c53_reference_1min_golden() {
+    let file = fixture("reference-1min.txt");
+    for p in [with_go(0), oot()] {
+        let (shift, c) = compile_score(&file, &p);
+        assert_eq!(shift, 0);
+        assert_eq!(c.report.played, 99);
+        assert!(c.report.too_short.is_empty(), "{:?}", c.report);
+        assert!(c.report.songs.is_empty(), "{:?}", c.report.songs);
+        assert_eq!(c.timeline.events.last().unwrap().t_us, 56_016_667);
+    }
+    let (_, c) = compile_score(&file, &oot());
+    let mut seen: Vec<u8> = c
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note.map(|r| r.pitch))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, (71..=89).collect::<Vec<u8>>(), "all 19 pitches");
+    assert!(other_button_transitions(&c).iter().all(|g| g.2 >= 1));
+    let csv = c.timeline.to_csv();
+    let path = fixtures().join("reference-1min.timeline.csv");
+    if std::env::var_os("OCB_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, &csv).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        committed, csv,
+        "the 1-minute reference timeline changed: review it, then OCB_WRITE_FIXTURES=1"
+    );
+}
+
+/// C.53 (AC 4): `Go = 0` gives today's timeline byte for byte (the Story
+/// 5.5 golden), and the golden has no direct swap, so `Go = 1` keeps it.
+#[test]
+fn c53_go_zero_is_the_old_timeline() {
+    let committed = std::fs::read_to_string(fixtures().join("reference.timeline.csv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for go in [0, 1] {
+        let (_, c) = compile_score(&fixture("reference.txt"), &with_go(go));
+        assert_eq!(c.timeline.to_csv(), committed, "Go = {go}");
+    }
+}
+
+/// C.53 (What must keep working): the four bundled examples play the same
+/// number of notes at `Go = 1` as at `Go = 0`, and no onset moves.
+#[test]
+fn c53_bundled_examples_keep_their_notes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    for (name, notes) in [
+        ("greensleeves.txt", 37),
+        ("ode-to-joy.txt", 30),
+        ("frere-jacques.txt", 32),
+        ("twinkle-twinkle.txt", 42),
+    ] {
+        let file = dir.join(name).to_string_lossy().into_owned();
+        let (_, old) = compile_score(&file, &with_go(0));
+        let (_, new) = compile_score(&file, &oot());
+        assert_eq!(old.report.played, notes, "{name}");
+        assert_eq!(new.report.played, notes, "{name}");
+        assert!(new.report.too_short.is_empty(), "{name}");
+        let onsets = |c: &Compiled| -> Vec<u32> { presses(c).iter().map(|p| p.3).collect() };
+        assert_eq!(onsets(&old), onsets(&new), "{name}");
+        assert!(
+            other_button_transitions(&new).iter().all(|g| g.2 >= 1),
+            "{name}"
+        );
+    }
 }
