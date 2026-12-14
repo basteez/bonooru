@@ -412,13 +412,13 @@ fn c53_schema_3_migration() {
         1,
     );
     assert_eq!(
-        profile::parse(&with_key).unwrap_err(),
-        ProfileError::Invalid {
+        profile::parse(&with_key).err(),
+        Some(ProfileError::Invalid {
             field: "timing.min_gap_other_button_frames".to_owned(),
             value: "0".to_owned(),
             rule: "unknown at schema 2".to_owned(),
             line: None,
-        }
+        })
     );
     // A schema-2 text without a [timing] table at all: refused, not
     // panicking.

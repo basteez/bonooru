@@ -444,7 +444,9 @@ fn g59_hover_pauses_the_timer() {
     for _ in 0..10 {
         r.ui_advance(1_000_000);
     }
-    let card = r.h.state().end_card_view().unwrap().clone();
+    let card = r.h.state().end_card_view().cloned();
+    assert!(card.is_some(), "still up after 10 s hovered");
+    let card = card.unwrap();
     assert!(card.hovered, "hovered");
     assert_eq!(card.left_us, 5_000_000, "hovered time does not count");
     r.h.event(Event::PointerMoved(pos2(5.0, 5.0)));
