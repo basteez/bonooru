@@ -190,7 +190,6 @@ impl EndCard {
         self.left_us == 0
     }
 
-    /// An action drawn with `seq` acts on this card.
     /// The time to the next `logic` pass this card needs, µs: the time
     /// left, or [`HOVER_WAKE_US`] at most while hovered.
     #[must_use]
@@ -202,6 +201,7 @@ impl EndCard {
         }
     }
 
+    /// An action drawn with `seq` acts on this card.
     #[must_use]
     pub fn acts_on(&self, seq: u64) -> bool {
         self.seq == seq

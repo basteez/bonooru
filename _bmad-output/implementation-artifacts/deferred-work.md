@@ -6,7 +6,7 @@ origin: H.49 bench of 6-6-interruption-banner-and-resume.md (finding F1), 2026-1
 location: app/core/src/pipeline/timing.rs (compiled events at 5.0167 s, 5.7667 s and 6.0167 s of app/examples/greensleeves.txt)
 severity: high
 reason: Not a 6.6 change. Story 6.7 must play the reference piece with 0 wrong notes. Hypotheses: a direct button swap (A->R, A->Y) with no release gap, R+stick-up as a note, or a 1-frame modifier lead; details in the 6.6 story's "Deferred out of this story". Target: Story 6.7.
-status: open
+status: in-progress (Story 6.7: a release gap between different note buttons, `timing.min_gap_other_button_frames` = 1, profile schema 3; closed when H.50 confirms it on the Switch)
 
 ### DW-2: A controller reboot after a no_status watchdog is seen only at the next Play
 
