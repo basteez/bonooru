@@ -59,10 +59,10 @@ Source:
   # Part 1, from 0:00: Greensleeves bars 3-4 (its 0:03.5-0:06.5) at sounding pitch:
   # D6, B5 (A + stick up), G5 (R + stick up), A5 (A), B5 (Y), C6.
   D6/2 B5/4 G5/4. A5/8 B5/4 C6/2 r/2
-  # Part 2, from 0:04: one note button straight to another, no modifier:
+  # Part 2, from 0:05: one note button straight to another, no modifier:
   # A5 B5 A5 B5 (A Y A Y), F5 A5 F5 A5 (R A R A).
   A5/4 B5/4 A5/4 B5/4 F5/4 A5/4 F5/4 A5/4 r/1
-  # Part 3, from 0:10: G5 alone after silence, then G5 A5.
+  # Part 3, from 0:11: G5 alone after silence, then G5 A5.
   G5/2 r/2 G5/2 A5/2
   ```
 
@@ -260,9 +260,38 @@ claude-opus-5-5
 | D1 | `g3_end_card_tokens` | `SONG_NAME` = ink | RED |
 | CF | `g48_dont_ask_again_and_reset` (changed: closes the card first) | Close leaves the card | RED |
 
+- Review 1 red proofs (spec67r1, run 4: 7 of 7 as expected, `.rs` checksums matched):
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| R1 | `g59_play_again_refused_too_short_keeps_the_card` | no slice pre-check for Again and `by=again` on `request_play`'s true alone (both M1 fixes undone; either one alone keeps it green) | RED |
+| R2 | `c53_reset_ignores_go` | Reset also enabled when only Go differs | RED |
+| R3 | `g58_shows_card_only_for_its_run` | the end id not compared | RED |
+| R4 | `c53_schema_3_migration` | bundled Go = 2 (the migration still inserts 1) | RED |
+| R5 | `g59_play_again_gated_keeps_the_card` | no `endcard again` line in the dispatch | RED |
+| R6 | `g58_hover_wake_is_short` | the full time left while hovered | RED |
+| R7 | `g59_hover_pauses_the_timer` | `endcard_drain` asks the time left, not `wake_us()` | RED |
+
+```bash
+# spec67r1 (run 4, review 1)
+A=app/gui/src/app.rs
+E=app/gui/src/endcard.rs
+M=app/gui/src/ui/settings_modal.rs
+B=app/profiles/oot-switch2-1.1.1.toml
+proof --id R1 -p ocb-app --test-target endcard_app --test g59_play_again_refused_too_short_keeps_the_card --exact --file $A --old 'if matches!(trigger, PlayTrigger::Resume | PlayTrigger::Again) {' --new 'if trigger == PlayTrigger::Resume {' --file $A --old 'if self.request_play(from, PlayTrigger::Again) && self.play_started() {' --new 'if self.request_play(from, PlayTrigger::Again) {'
+proof --id R2 -p ocb-app --test-target settings_modal_ui --test c53_reset_ignores_go --exact --file $M --old 'self.editable() && self.user_copy && differs && self.resettable' --new 'self.editable() && self.user_copy && (differs || self.timing != self.bundled) && self.resettable'
+proof --id R3 -p ocb-app --lib --test g58_shows_card_only_for_its_run --file $E --old 'done && end_id == run_id && idle_id == Some(run_id)' --new 'done && idle_id == Some(run_id)'
+proof --id R4 -p ocb-core --test-target profile --test c53_schema_3_migration --exact --file $B --old 'min_gap_other_button_frames = 1' --new 'min_gap_other_button_frames = 2'
+proof --id R5 -p ocb-app --test-target endcard_app --test g59_play_again_gated_keeps_the_card --exact --file $A --old $'                            self.log.log("endcard", endcard::again_line(seq, f));\n' --new ''
+proof --id R6 -p ocb-app --lib --test g58_hover_wake_is_short --file $E --old 'self.left_us.min(HOVER_WAKE_US)' --new 'self.left_us'
+proof --id R7 -p ocb-app --test-target endcard_app --test g59_hover_pauses_the_timer --exact --file $A --old 'let left = Duration::from_micros(card.wake_us());' --new 'let left = Duration::from_micros(card.left_us);'
+```
+
 - Declared (E5-A3):
   - T6 `c53_go_zero_is_the_old_timeline` cannot go red through the Go = 0 rule: `reference.txt` has no transition between different buttons tighter than 3 frames, so any change that only touches tight different-button swaps leaves its timeline as is (that is also why the golden does not change). Alternative: T6c (the probe pins the Go = 0 swaps: `gap_other.max(1)` turns it red) and T6b (the same test goes red at Go = 1).
-  - A stale `PlayEnd` id (E5-A4: `end.id == run.id && id == Some(run.id)` in `play_idle_with`): the fake worker always names the app's own run, so the rig cannot deliver a foreign `Done` to an idle path; the guard mirrors `play_drain`'s existing id check. Alternative: review, and A15 shows the guard's `reason == Done` half.
+  - A stale `PlayEnd` id: replaced in review 1 (L3) by the pure `endcard::shows_card` and its G.58 test (R3); the rig still cannot deliver a foreign `Done`, so the app path is the call to it (A15 still covers `reason == Done`).
+  - Review 1 L7 (Esc with the native file picker open): the picker cannot be opened in the kittest rig; the condition is now the Play dispatch's (`any_dialog_open() || dialog.is_open()`), the app-dialog half covered as before.
+  - Review 1 L6 for the Stop and Dialog refusal paths: a Play again click in a STOP frame or under a modal cannot be produced in the rig (the modal takes the click); the line is logged once in the dispatch before every path, R5 proves it is there.
   - "No sound" (`g59_done_shows_the_card` asserts `FakeControl::plays()` unchanged): the card has no code path to the audio thread, so no honest mutation adds one. The assertion guards a future regression.
   - A hidden window (no `ui()` pass) still timing out: kittest always runs `ui()`. Alternative: A16 / the G.59 source check (`endcard_drain` only in `logic`'s first pass; no tick or expiry in `ui()`).
   - The schema-literal updates (`core/tests/profile.rs` schema 3 asserts, `pipeline_songs.rs`, `services/tests/profiles.rs`, `gui/tests/profile_app.rs`): they went red on their own when `SCHEMA` became 3 and were updated to the new literal; no separate proof.
@@ -383,13 +412,27 @@ proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_ed
 - The elapsed time uses the worker clock's `now_us()` when `end_play` runs for the `PLAYBACK_DONE`, not the STATUS `now_us`.
 - `confirm_app.rs` `g48_dont_ask_again_and_reset` (Story 6.3) now closes the card the finished play leaves before it opens Settings: the card stays under a dialog (D6), and its Close shares the Settings modal's "Close" label, so the test's by-label query found two nodes.
 
+#### Review 1 (2026-12-14)
+
+- M1: a Play again that `begin_play` refuses after `request_play` accepted it (the slice too short with the confirm skipped; with `countdown_s = 0` a send that is not queued) closed the card with nothing started. Now `request_play` pre-checks the slice for `Again` as for `Resume` (`refused reason=too_short … trigger=again`), and `endcard_again` closes `by=again` only when a confirm, a countdown or a play is under way (`play_started`); otherwise the card stays. G.59 `g59_play_again_refused_too_short_keeps_the_card` (R1).
+- M2: Reset to defaults compared the whole `Timing`, which now holds Go, so a copy differing only in Go kept Reset enabled forever. `reset_enabled` compares only the five `TimingField::ALL` values. `c53_reset_ignores_go` (R2).
+- L3: the show condition is `endcard::shows_card(done, end_id, run_id, idle_id)`, tested in G.58 with a stale end id and a settled id of another run (R3).
+- L4: comments in `migrate_2_to_3` and in the bundled profile: the migration's inserted value must follow the bundled Go. `schema_2()` now drops the Go line whatever its value and C.53 compares the migrated profile with the bundled one unchanged, so a disagreement fails (R4).
+- L6: `endcard again seq=… from=…` is logged in the dispatch before the Stop, Dialog and play paths (R5).
+- L7: Esc closes the card only when neither an app dialog nor the native file picker is open (the Play dispatch's condition). Declared (see Debug Log).
+- L10: while hovered `logic` asks the next pass `HOVER_WAKE_US` (250 ms) ahead at most (`EndCard::wake_us`), so a window hidden with the pointer last over the card bills at most 250 ms as hovered (R6, R7).
+- L14: the probe's comments say part 2 from 0:05 and part 3 from 0:11 (fixture and D9); `docs/score-format-and-mapping.md` states the shortest onset spacing between different note buttons is now P + Go frames.
+- `endcard_again` also checks the seq itself (`acts_on`), beside the caller's filter.
+- Gates: fmt clean, clippy clean, `cargo test --locked --workspace` 112 binaries, 1020 tests, all pass.
+
 #### AC changed / reinterpreted
 
 - AC 1 / D4: the buttons use the app's parchment button metrics (16 pt padding) instead of the mock's 18 pt.
 - AC 3 / D6: Esc closes the card only when no dialog is open; with a dialog open, Esc belongs to the dialog and the card stays (its STOP is still sent).
 - AC 3: "any Play start" includes the countdown's start (`begin_play`): the card closes `by=play` before `countdown start`.
 - AC 6: the probe's pinned Go = 0 swaps include the part-3 control transition (nine swaps, not eight).
-- AC 9: T6 declared (see Debug Log); a stale id, "no sound" and the hidden window are declared with their alternatives.
+- AC 9: T6 declared (see Debug Log); "no sound" and the hidden window are declared with their alternatives; the stale id is tested on `shows_card` since review 1.
+- AC 3 (review 1 M1): "a refused Play again leaves the card up" now also covers a refusal inside `begin_play` or a send that is not queued: `by=again` is logged only when a confirm, a countdown or a play started.
 
 ### File List
 
@@ -399,6 +442,7 @@ proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_ed
 - `app/services/src/stream.rs`, `app/services/src/worker.rs`, `app/services/tests/play.rs`, `app/services/tests/profiles.rs`
 - `app/gui/src/endcard.rs` (new), `app/gui/src/ui/end_card.rs` (new), `app/gui/src/lib.rs`, `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/live.rs`, `app/gui/src/ui/mod.rs`, `app/gui/src/ui/note_view.rs`, `app/gui/src/ui/main_screen.rs`, `app/gui/src/ui/theme.rs`, `app/gui/src/ui/widgets.rs`
 - `app/gui/tests/endcard_app.rs` (new), `app/gui/tests/endcard_ui.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/banner_ui.rs`, `app/gui/tests/confirm_app.rs`, `app/gui/tests/settings_modal_ui.rs`, `app/gui/tests/profile_app.rs`
+- Review 1: `app/gui/src/app.rs`, `app/gui/src/endcard.rs`, `app/gui/src/ui/settings_modal.rs`, `app/core/src/profile.rs`, `app/profiles/oot-switch2-1.1.1.toml`, `app/core/tests/profile.rs`, `app/core/tests/fixtures/scores/dw1-probe.txt`, `app/gui/tests/endcard_app.rs`, `app/gui/tests/settings_modal_ui.rs`, `docs/score-format-and-mapping.md`, `docs/test-plan.md`
 - `app/README.md`, `docs/score-format-and-mapping.md`, `docs/ocarina-input-mechanics.md`, `docs/test-plan.md`
 - `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md`
 - `_bmad-output/implementation-artifacts/6-7-end-of-song-card-and-reference-piece.md`, `_bmad-output/implementation-artifacts/sprint-status.yaml`
@@ -407,3 +451,4 @@ proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_ed
 
 - 2026-12-14: Story 6.7 created (ready-for-dev), DW-1 taken in (AC 4–6).
 - 2026-12-14: Dev: DW-1 release gap (Go), profile schema 3 with the 2 → 3 migration, the probe and 1-minute fixtures, `PlayEnd.elapsed_us`, the end-of-song card (model, view, app wiring), C.53/G.58/G.59, docs, red proofs; status review (H.50/A.1 left to the owner).
+- 2026-12-14: Review 1 fixes (M1, M2, L3, L4, L6, L7, L10, L14), red proofs R1–R7; status stays review.
