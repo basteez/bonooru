@@ -378,6 +378,10 @@ pub enum ProfileRequest {
     Reload,
     /// "Open profile file".
     Open(OpenTarget),
+    /// Open a folder with the system opener (Story 6.6 D9: the banner's
+    /// "Details" opens the log folder until the Log view of Epic 8); `seq`
+    /// names the banner that asked and comes back in the outcome (E5-A4).
+    OpenFolder { path: PathBuf, seq: u64 },
 }
 
 /// A result of the profile thread.
@@ -407,6 +411,12 @@ pub enum ProfileOutcome {
         opened: Result<Opened, String>,
         created: Option<Resolved>,
         blocked: bool,
+    },
+    /// The [`ProfileRequest::OpenFolder`] with this `seq`: opened, or the
+    /// opener's error.
+    FolderOpened {
+        seq: u64,
+        result: Result<(), String>,
     },
 }
 
@@ -439,6 +449,10 @@ fn run_request(
 ) -> ProfileOutcome {
     match r {
         ProfileRequest::Reload => ProfileOutcome::Loaded(load_from(dir)),
+        ProfileRequest::OpenFolder { path, seq } => ProfileOutcome::FolderOpened {
+            seq: *seq,
+            result: open(path),
+        },
         ProfileRequest::Open(OpenTarget::File(path)) => ProfileOutcome::Opened {
             opened: open_in_system(path, open),
             created: None,

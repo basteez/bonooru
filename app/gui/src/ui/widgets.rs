@@ -480,6 +480,73 @@ impl TextButtonLook {
             on_parchment: false,
         }
     }
+
+    /// The banner's primary action (`.bb.p`, Story 6.6: Resume):
+    /// `parchment` fill, `ink` text, no border; the ghost's geometry.
+    #[must_use]
+    pub fn banner_primary() -> Self {
+        use theme::components::banner_dialogue as b;
+        Self {
+            style: theme::BUTTON_MD,
+            foreground: b::PRIMARY_FOREGROUND,
+            fill: Some(b::PRIMARY_FILL),
+            border: None,
+            radius: b::ACTION_RADIUS,
+            padding_x: b::ACTION_PADDING_X,
+            height: Some(b::ACTION_HEIGHT),
+            text_height: 20.0,
+            padding_y: 0.0,
+            on_parchment: false,
+        }
+    }
+}
+
+/// The size of a [`text_link`] with `label`.
+#[must_use]
+pub fn text_link_size(ctx: &egui::Context, label: &str) -> egui::Vec2 {
+    use theme::components::banner_dialogue as bd;
+    let galley = paint::layout_line(ctx, &theme::BANNER_LINK, label, Color32::PLACEHOLDER);
+    vec2(galley.rect.width().ceil(), bd::DETAILS_HEIGHT)
+}
+
+/// A text link (Story 6.6: the banner's "Details", mock `.details`):
+/// `label` in `typography` 13 pt at `rect` (its height centred), in
+/// `text-muted`, `amber` while hovered or focused, underlined 1 pt
+/// [`DETAILS_UNDERLINE_OFFSET`](theme::components::banner_dialogue::DETAILS_UNDERLINE_OFFSET)
+/// under the baseline; focusable with the focus ring; one `Role::Link`
+/// node named `label`.
+pub fn text_link(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> Response {
+    use theme::components::banner_dialogue as bd;
+    let resp = ui.allocate_rect(rect, Sense::hover());
+    let resp = ui.interact(resp.rect, id, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hot = resp.hovered() || resp.has_focus();
+        let color = if hot {
+            bd::DETAILS_HOT_COLOR
+        } else {
+            bd::DETAILS_COLOR
+        };
+        let galley = paint::layout_line(ui.ctx(), &theme::BANNER_LINK, label, color);
+        let pos = egui::pos2(rect.left(), rect.center().y - galley.rect.height() / 2.0)
+            - galley.rect.min.to_vec2();
+        let baseline = galley
+            .rows
+            .first()
+            .and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
+            .unwrap_or(galley.rect.height());
+        let ppp = ui.ctx().pixels_per_point();
+        let y = pos.y + baseline + bd::DETAILS_UNDERLINE_OFFSET;
+        let x0 = pos.x + galley.rect.min.x;
+        let x1 = x0 + galley.rect.width();
+        ui.painter().galley(pos, galley, color);
+        ui.painter().line_segment(
+            [egui::pos2(x0, y), egui::pos2(x1, y)],
+            paint::stroke(bd::DETAILS_UNDERLINE, color, ppp),
+        );
+    }
+    paint::paint_focus_ring(ui, &resp, 2.0, false);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));
+    resp
 }
 
 /// The size of a [`text_button`] with `label`.

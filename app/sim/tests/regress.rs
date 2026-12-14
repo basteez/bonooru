@@ -142,7 +142,7 @@ fn an_event_before_the_first_status_does_not_hide_a_later_abort() {
     s.ctrl.force_abort(None); // app timeout: no EVENT
     assert!(common::wait_event(&mut s, 500_000, |e| *e
         == LinkEvent::PieceAbandoned {
-            reason: AbandonReason::ControllerAborted
+            reason: AbandonReason::ControllerAborted { event: None }
         }));
     assert!(common::wait_event(&mut s, 500_000, |e| *e == LinkEvent::Stopped));
     assert!(!s.ctrl.aborted());
@@ -179,9 +179,12 @@ fn a_reboot_while_idle_is_seen_from_status() {
         e,
         LinkEvent::Connected(_)
     )));
-    assert!(!s.events().contains(&LinkEvent::PieceAbandoned {
-        reason: AbandonReason::ControllerAborted
-    }));
+    assert!(!s.events().iter().any(|e| matches!(
+        e,
+        LinkEvent::PieceAbandoned {
+            reason: AbandonReason::ControllerAborted { .. }
+        }
+    )));
     common::assert_clean(&s);
 }
 
@@ -235,7 +238,7 @@ fn an_abort_after_a_finished_piece_is_not_reported_as_done() {
     s.ctrl.force_abort(None);
     assert!(common::wait_event(&mut s, 500_000, |e| *e
         == LinkEvent::PieceAbandoned {
-            reason: AbandonReason::ControllerAborted
+            reason: AbandonReason::ControllerAborted { event: None }
         }));
     let done_after = s
         .events()

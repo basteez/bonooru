@@ -267,6 +267,13 @@ impl FakeController {
         self.link_ok = ok;
     }
 
+    /// Only the STATUS `link_ok` bit (Story 6.6, the app's play watchdog):
+    /// no abort, no EVENT, nothing discarded; a bridge reporting the link
+    /// down while the controller has not latched.
+    pub fn set_link_flag(&mut self, ok: bool) {
+        self.link_ok = ok;
+    }
+
     /// The next NAK is computed and acted on but lost on the wire.
     pub fn lose_next_nak(&mut self) {
         self.lose_next_nak = true;

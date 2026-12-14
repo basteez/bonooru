@@ -404,6 +404,13 @@ The app's sans-IO session (`app/core/src/link/`, crate `ocb-core`) follows the "
 - **PING.** Only while DIRECT input is active: after `app_timeout_ms / 4` (in µs, so a tiny timeout still pings) without any app frame sent (resends count), when the window has room.
 - **The caller's clock.** The adapter calls `handle_timeout` whenever `poll_timeout` is at or before now, and `poll_transmit` until it returns nothing after every input, command and timeout; `poll_timeout` is never left in the past after that, so the adapter can sleep until it.
 
+### Rules the app applies to a play (Story 6.6)
+
+App-side rules only. **No wire value changed**: no message, NAK reason, EVENT code, constant or `PROTO_VERSION` change, and the conformance vectors are unchanged.
+
+- **The abort's cause.** An abort the controller reports is kept with its EVENT: `UNDERRUN`, `LATE` or `USB_SUSPENDED` abandon the piece as `ControllerAborted { event: Some(code) }`, a rise of `abort_count` with no EVENT as `ControllerAborted { event: None }`; `LINK_LOST` stays `LinkLost`. The recovery (STOP, then nothing until its ACK) is unchanged.
+- **The play watchdog.** While a play streams and the session is connected, the serial worker stops it when, for `PLAY_WATCHDOG_US` (500 ms; exactly 500 ms trips, 1 µs less does not): no STATUS arrived (counted from the later of the last STATUS and the play's start; a muted or unplugged controller), or every STATUS said `link_ok` 0 (`no_link`, checked first) or `console_ready` 0 (`not_ready`). It sends STOP through the session (the same STOP and ACK rule as a user's STOP), logs `play watchdog id=<n> cause=<no_status|not_ready|no_link> after_us=<n> port=<p>` and ends the play `watchdog`. A good STATUS clears the flag timer. The controller's own rules (the app timeout, the link watchdog, the underrun rule) are untouched: the app watchdog only makes the app notice sooner and send its STOP.
+
 ## Controller → app reporting (AD-19)
 
 - **STATUS body:** `free u16, now_us u32` (µs since t0; 0 when IDLE or during the lead), `last_seq` (= `expected−1`), `mode`, `abort_count`, `last_event`, `flags u8`. Debug builds add counters: max gap between app frames (W.1), watchdog trips, dropped bytes.

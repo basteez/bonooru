@@ -27,8 +27,9 @@ pub struct NoteViewView<'a> {
     pub song: Option<&'a Song>,
     /// A file hovers the window (UX-DR48).
     pub hovering: bool,
-    /// The import-failure banner's text, if one is up.
-    pub banner: Option<&'a str>,
+    /// The banner, if one is up (Story 5.7: an import failure; Story 6.6:
+    /// a play that stopped early or could not start).
+    pub banner: Option<BannerView<'a>>,
     /// The Roll's data for the song (Story 5.8).
     pub roll: Option<&'a RollSong>,
     /// The Roll's view (pan, zoom, scroll).
@@ -46,8 +47,12 @@ pub struct NoteViewOutput {
     pub open: bool,
     /// An example chip was activated (its index in [`EXAMPLES`]).
     pub example: Option<usize>,
-    /// The banner's Dismiss was activated.
-    pub dismiss: bool,
+    /// The banner's Dismiss was activated (the banner's seq).
+    pub dismiss: Option<u64>,
+    /// The banner's Resume was activated (Story 6.6; the banner's seq).
+    pub resume: Option<u64>,
+    /// The banner's Details was activated (Story 6.6; the banner's seq).
+    pub details: Option<u64>,
     /// The Roll's view and cursor after this frame (`None` with no song).
     pub roll: Option<RollOutput>,
     /// The header ▶, ■ and the audio failure's Retry (Story 5.11).
@@ -56,12 +61,53 @@ pub struct NoteViewOutput {
     pub retry: bool,
 }
 
+/// The banner as drawn (Story 6.6 D7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BannerView<'a> {
+    /// The banner's seq, reported back with its actions (E5-A4).
+    pub seq: u64,
+    /// The name tab.
+    pub tab: &'a str,
+    /// The text.
+    pub text: &'a str,
+    /// Resume (play banners only).
+    pub resume: Option<ResumeView<'a>>,
+    /// The "Details" link (play banners only).
+    pub details: bool,
+}
+
+impl<'a> BannerView<'a> {
+    /// The import failure's banner (Story 5.7): "Couldn’t open", Dismiss
+    /// only.
+    #[must_use]
+    pub fn import(seq: u64, text: &'a str) -> Self {
+        Self {
+            seq,
+            tab: BANNER_TAB,
+            text,
+            resume: None,
+            details: false,
+        }
+    }
+}
+
+/// The banner's Resume: Play from cursor's label time, state and tooltip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResumeView<'a> {
+    /// "Resume from m:ss".
+    pub label: &'a str,
+    /// Enabled exactly when Play from cursor is.
+    pub enabled: bool,
+    /// Play from cursor's tooltip (its disabled reason when off).
+    pub tooltip: &'a str,
+}
+
 /// "Drop a .mid or score here".
 pub const DROP_TITLE: &str = "Drop a .mid or score here";
 /// The examples group label (shown uppercase).
 pub const EXAMPLES_LABEL: &str = "Or try an example";
 /// The banner's name tab.
-pub const BANNER_TAB: &str = "Couldn\u{2019}t open";
+pub const BANNER_TAB: &str = crate::interruption::TAB_IMPORT;
 /// The banner's action.
 pub const DISMISS: &str = "Dismiss";
 
@@ -191,8 +237,8 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
             }
         }
     }
-    if let Some(text) = view.banner {
-        out.dismiss = banner(ui, card, text);
+    if let Some(b) = view.banner {
+        banner(ui, card, &b, &mut out);
     }
     out
 }
@@ -450,22 +496,36 @@ fn empty_state(ui: &mut Ui, card: Rect, hovering: bool, out: &mut NoteViewOutput
     }
 }
 
-/// The banner; returns whether Dismiss was activated.
-fn banner(ui: &mut Ui, card: Rect, text: &str) -> bool {
+/// The id of the banner's Resume.
+#[must_use]
+pub fn resume_id() -> egui::Id {
+    egui::Id::unique("banner-resume")
+}
+
+/// The id of the banner's Details link.
+#[must_use]
+pub fn details_id() -> egui::Id {
+    egui::Id::unique("banner-details")
+}
+
+/// The banner: tab, text, then the action row (Resume when given, then
+/// Dismiss, centred as a group; Details at the row's right end). Its
+/// actions are reported with its seq.
+fn banner(ui: &mut Ui, card: Rect, view: &BannerView<'_>, out: &mut NoteViewOutput) {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let max_w = (card.width() - 2.0 * bd::INSET_X - 2.0 * bd::PADDING_X).max(1.0);
     let galley = paint::layout(
         &ctx,
         &theme::BANNER_TEXT,
-        text,
+        view.text,
         bd::FOREGROUND,
         max_w,
         Align::Center,
     );
     let rect = banner_rect(card, galley.rect.height());
     // The banner takes the clicks over its area: a chip or button under it
-    // never fires (its own Dismiss, added later, sits on top).
+    // never fires (its own actions sit on top).
     let _ = ui.allocate_rect(rect, Sense::CLICK);
     let painter = ui.painter();
     painter.rect_filled(rect, theme::corner(bd::RADIUS), bd::FILL);
@@ -476,7 +536,7 @@ fn banner(ui: &mut Ui, card: Rect, text: &str) -> bool {
         StrokeKind::Inside,
     );
     // The name tab, 13 pt above the top edge.
-    let tab_text = paint::layout_line(&ctx, &theme::PANEL_TAB, BANNER_TAB, bd::TAB_FOREGROUND);
+    let tab_text = paint::layout_line(&ctx, &theme::PANEL_TAB, view.tab, bd::TAB_FOREGROUND);
     let tab = Rect::from_min_size(
         pos2(rect.left() + bd::TAB_LEFT, rect.top() - bd::TAB_RISE),
         vec2(
@@ -506,17 +566,46 @@ fn banner(ui: &mut Ui, card: Rect, text: &str) -> bool {
     );
     let text_bottom = trect.bottom();
     widgets::text_node_colored(ui, trect, galley, Align2::CENTER_TOP, bd::FOREGROUND);
-    // Dismiss, centred.
-    let look = TextButtonLook::banner_ghost();
-    let size = widgets::text_button_size(&ctx, &look, DISMISS);
-    let brect = Rect::from_min_size(
-        pos2(
-            rect.center().x - size.x / 2.0,
-            text_bottom + bd::TEXT_GAP_BOTTOM,
-        ),
-        size,
-    );
-    let dismissed = widgets::text_button(ui, &look, DISMISS, Some(brect)).clicked();
+    // The action row: Resume (if any) and Dismiss centred as a group.
+    let row_top = text_bottom + bd::TEXT_GAP_BOTTOM;
+    let ghost = TextButtonLook::banner_ghost();
+    let primary = TextButtonLook::banner_primary();
+    let dismiss_size = widgets::text_button_size(&ctx, &ghost, DISMISS);
+    let resume_size = view
+        .resume
+        .map(|r| widgets::text_button_size(&ctx, &primary, r.label));
+    let group_w = resume_size.map_or(0.0, |s| s.x + bd::ACTION_GAP) + dismiss_size.x;
+    let mut x = (rect.center().x - group_w / 2.0).round();
+    if let (Some(r), Some(size)) = (view.resume, resume_size) {
+        let rr = Rect::from_min_size(pos2(x, row_top), size);
+        let resp = widgets::text_button_enabled(ui, &primary, r.label, rr, resume_id(), r.enabled);
+        let tip = r.tooltip.to_owned();
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |n| n.set_description(tip));
+        let resp = resp.on_hover_text(r.tooltip);
+        if resp.clicked() && r.enabled {
+            out.resume = Some(view.seq);
+        }
+        x = rr.right() + bd::ACTION_GAP;
+    }
+    let drect = Rect::from_min_size(pos2(x, row_top), dismiss_size);
+    if widgets::text_button(ui, &ghost, DISMISS, Some(drect)).clicked() {
+        out.dismiss = Some(view.seq);
+    }
+    // Details at the row's right end, inside the padding.
+    if view.details {
+        let size = widgets::text_link_size(&ctx, crate::interruption::DETAILS);
+        let lrect = Rect::from_min_size(
+            pos2(
+                rect.right() - bd::PADDING_X - size.x,
+                row_top + (bd::ACTION_HEIGHT - size.y) / 2.0,
+            ),
+            size,
+        );
+        if widgets::text_link(ui, lrect, details_id(), crate::interruption::DETAILS).clicked() {
+            out.details = Some(view.seq);
+        }
+    }
     // The ▾ centred on the bottom edge.
     let c = bd::CHEVRON_SIZE;
     let chev = Rect::from_center_size(pos2(rect.center().x, rect.bottom()), vec2(c, c));
@@ -527,5 +616,4 @@ fn banner(ui: &mut Ui, card: Rect, text: &str) -> bool {
         bd::TAB_BORDER_COLOR,
         ppp,
     );
-    dismissed
 }

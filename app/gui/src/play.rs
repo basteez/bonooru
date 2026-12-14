@@ -58,6 +58,9 @@ pub enum SettledBy {
     Port,
     /// [`SETTLE_LIMIT`] passed.
     Timeout,
+    /// The worker thread ended while the play settled (Story 6.6 review 2
+    /// N4): the end it had already sent is applied.
+    Worker,
 }
 
 impl SettledBy {
@@ -68,6 +71,7 @@ impl SettledBy {
             Self::Ack => "ack",
             Self::Port => "port",
             Self::Timeout => "timeout",
+            Self::Worker => "worker",
         }
     }
 }
@@ -151,6 +155,8 @@ pub enum PlayTrigger {
     Button,
     /// The global shortcut.
     Shortcut,
+    /// The interruption banner's Resume (Story 6.6): a Play from cursor.
+    Resume,
 }
 
 impl PlayTrigger {
@@ -160,6 +166,7 @@ impl PlayTrigger {
         match self {
             Self::Button => "button",
             Self::Shortcut => "shortcut",
+            Self::Resume => "resume",
         }
     }
 }
@@ -291,6 +298,13 @@ pub fn idle_line(end: &PlayEnd) -> String {
         end.reason.as_str(),
         end.reason.detail()
     )
+}
+
+/// The text of the `play idle` line when the worker stopped publishing
+/// (Story 6.6 AC 3).
+#[must_use]
+pub fn stalled_line(id: u64) -> String {
+    format!("idle id={id} reason=worker_stalled detail=-")
 }
 
 /// The text of the `play idle` line when the worker is gone.

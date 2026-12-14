@@ -66,6 +66,31 @@ impl Refusal {
     }
 }
 
+/// Why the worker's play watchdog ended a play (Story 6.6 AC 2): for
+/// `PLAY_WATCHDOG_US` no STATUS came, or every STATUS said `console_ready`
+/// 0, or every STATUS said `link_ok` 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watchdog {
+    /// No STATUS (the controller unplugged or hung, the Switch asleep).
+    NoStatus,
+    /// `console_ready` 0 in every STATUS.
+    NotReady,
+    /// `link_ok` 0 in every STATUS.
+    NoLink,
+}
+
+impl Watchdog {
+    /// The log value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoStatus => "no_status",
+            Self::NotReady => "not_ready",
+            Self::NoLink => "no_link",
+        }
+    }
+}
+
 /// How a play ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayEndReason {
@@ -84,6 +109,8 @@ pub enum PlayEndReason {
     Closed,
     /// Refused before anything was sent.
     Refused(Refusal),
+    /// The worker's play watchdog sent STOP (Story 6.6 AC 2).
+    Watchdog(Watchdog),
 }
 
 impl PlayEndReason {
@@ -97,6 +124,7 @@ impl PlayEndReason {
             Self::PortLost => "port_lost",
             Self::Closed => "closed",
             Self::Refused(_) => "refused",
+            Self::Watchdog(_) => "watchdog",
         }
     }
 
@@ -108,6 +136,7 @@ impl PlayEndReason {
             Self::Abandoned(r) => format!("{r:?}"),
             Self::Failed(e) => format!("local:{e:?}"),
             Self::Refused(r) => r.as_str().to_owned(),
+            Self::Watchdog(w) => w.as_str().to_owned(),
             Self::Done | Self::Stopped | Self::PortLost | Self::Closed => "-".to_owned(),
         }
     }
