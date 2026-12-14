@@ -4,7 +4,7 @@ baseline_commit: 9a6b584
 
 # Story 6.7: End-of-song card and reference piece
 
-Status: ready-for-dev
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -147,6 +147,8 @@ The card's timer, its expiry and every close except the button/Esc clicks run in
 
 No new crate expected (D12). Record the result here at the end of dev.
 
+Result (dev, 2026-12-14): no new crate. `git diff 9a6b584 -- app/Cargo.lock app/Cargo.toml 'app/*/Cargo.toml'` is empty: `Cargo.lock` and every manifest unchanged.
+
 ### Previous story intelligence (6.6)
 
 - `play_idle_with` takes the play id from its caller (G.57 found `playback.id()` already `None`): do the same for the card.
@@ -181,24 +183,227 @@ No library change: egui/eframe/kittest 0.37 (`LayoutJob` for the two-colour titl
 
 ## Tasks / Subtasks
 
-- [ ] Task 1: Core DW-1 fix (AC 4, 7): `Rules.gap_other`, `need`, module doc; C.53 frame tests and proptest
-- [ ] Task 2: Profile schema 3 (AC 5): field, validation, migration 2 → 3, bundled profile, profile tests; Settings still works on a schema-2 user copy
-- [ ] Task 3: Fixtures (AC 6): `dw1-probe.txt`, `reference-1min.txt`, its golden CSV, the pinned tests; the four bundled examples' note counts
-- [ ] Task 4: Worker elapsed time (AC 2): `PlayEnd.elapsed_us`, `end_play`, services tests
-- [ ] Task 5: End-card model (AC 1–3): `endcard.rs`, G.58
-- [ ] Task 6: End-card view and app wiring (AC 1–3): tokens, painter, `NoteViewView`/`Output`, `App` state, lines, `PlayTrigger::Again`, `App::logic` timer; G.59
-- [ ] Task 7: Docs (AC 8) and red proofs (AC 9) with `tools/red-proof.sh`; fmt, clippy, all tests green
+- [x] Task 1: Core DW-1 fix (AC 4, 7): `Rules.gap_other`, `need`, module doc; C.53 frame tests and proptest
+- [x] Task 2: Profile schema 3 (AC 5): field, validation, migration 2 → 3, bundled profile, profile tests; Settings still works on a schema-2 user copy
+- [x] Task 3: Fixtures (AC 6): `dw1-probe.txt`, `reference-1min.txt`, its golden CSV, the pinned tests; the four bundled examples' note counts
+- [x] Task 4: Worker elapsed time (AC 2): `PlayEnd.elapsed_us`, `end_play`, services tests
+- [x] Task 5: End-card model (AC 1–3): `endcard.rs`, G.58
+- [x] Task 6: End-card view and app wiring (AC 1–3): tokens, painter, `NoteViewView`/`Output`, `App` state, lines, `PlayTrigger::Again`, `App::logic` timer; G.59
+- [x] Task 7: Docs (AC 8) and red proofs (AC 9) with `tools/red-proof.sh`; fmt, clippy, all tests green
 
 ## Dev Agent Record
 
 ### Agent Model Used
 
+claude-opus-5-5
+
 ### Debug Log References
+
+- Red proofs (E5-A3) with `tools/red-proof.sh --spec`: run 1 (spec67, 54 proofs: 48 as expected), run 2 (spec67b: T2 and P5 with `--accept-panic`, T6 again, P2 and A6 after the test fixes, G41 again), run 3 (spec67c: T6c, G41). Every row below ends as expected except the declared T6. `.rs` checksums matched on every run.
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| T1 | `c35_timing_rules` | `(false, false) => rules.gap_other` → `0` | RED |
+| T2 | `c35_properties` | same | RED: `prop_assert!` "pressed in the release frame" (the script reports a proptest failure whose message is not `assertion …` as PANIC; accepted with `--accept-panic`, run 2) |
+| T3 | `c53_gap_other_button_frames` | same | RED |
+| T4 | `c53_dw1_probe` | same | RED (at 1 516 667) |
+| T5 | `c53_reference_1min_golden` | same | RED |
+| T6 | `c53_go_zero_is_the_old_timeline` | `(false, false)` → `gap_other.max(1)` (run 1), `gap_other + 3` (run 2) | GREEN both: declared, see below |
+| T6b | `c53_go_zero_is_the_old_timeline` | `(false, true)` → `gap_other + lead` | RED (Go = 1) |
+| T6c | `c53_dw1_probe` | `(false, false)` → `gap_other.max(1)` (the Go = 0 rule) | RED |
+| T7 | `c53_bundled_examples_keep_their_notes` | `(false, false)` → `0` | RED |
+| T8 | `c53_gap_other_button_frames` | `(false, true)` → `rules.lead` | RED |
+| P1 | `c53_schema_3_migration` | the migration inserts 2 | RED |
+| P2 | `c53_schema_3_migration` | the "unknown at schema 2" refusal never taken | run 1 PANIC (`unwrap_err` on `Ok`); test changed to compare `.err()`; run 2 RED |
+| P3 | `c30_schema_and_migration` | the step `from: 1` | RED |
+| P4 | `c30_bundled_values` | bundled `min_gap_other_button_frames = 2` | RED |
+| P5 | `c30_validation_rules` | Go range up to `MAX_FRAMES + 1` | PANIC in the file's `invalid_field` helper (`panic!("expected Invalid, got Ok…")`, the pattern every C.30 rule uses); accepted with `--accept-panic` (run 2) |
+| P6 | `c53_schema_3_migration` | Go range from 1 | RED |
+| S1 | `c53_done_carries_its_elapsed_time` | elapsed halved | RED |
+| S2 | `c53_done_carries_its_elapsed_time` | elapsed for every end | RED (the STOP end) |
+| S3 | `c46_streams_a_long_piece_in_order` | `Done` carries `None` | RED |
+| S4 | `c53_schema_2_user_copy_loads` | `MIGRATIONS` empty | RED |
+| G41 | `g41_copy_not_editable_here` | run 1: `MIGRATIONS` empty → PANIC (the test's `view_of` unwraps the parse); run 3: `with_timing` refuses a text without a `min_gap_other_button_frames =` line (a sixth Settings line) | RED (run 3) |
+| L1 | `g58_verdict_boundaries` | `d <= ON_TIME_US` → `<` | RED |
+| L2 | `g58_detail` | "1 notes" | RED |
+| L3 | `g58_tick_pauses_while_hovered` | hovered time counts | RED |
+| L4 | `g58_acts_on_its_seq` | `seq >=` | RED |
+| L5 | `g58_lines` | `cause=` for `by=` | RED |
+| L6 | `g58_notes_played` | no dedup | RED |
+| L7 | `g58_copy` | "on time (error)" | RED |
+| L8 | `g58_model_is_pure` | `use egui as _;` in `endcard.rs` | RED |
+| A1 | `g59_done_shows_the_card` | actual without the START lead | RED |
+| A2 | `g59_done_shows_the_card` | notes = events | RED |
+| A3 | `g59_close` | Close logs `esc` | RED |
+| A4 | `g59_timeout` | the wake always 6 s | RED |
+| A5 | `g59_timeout` | the timeout logs `close` | RED |
+| A6 | `g59_hover_pauses_the_timer` | hover never reported | run 1 PANIC (`unwrap` on the card gone); test asserts `is_some` first; run 2 RED |
+| A7 | `g59_play_again_plays_the_same_play` | Play again always from start | RED |
+| A8 | `g59_play_again_through_the_confirm` | Play again with `trigger=button` | RED |
+| A9 | `g59_play_again_gated_keeps_the_card` | a refused Play again drops the card | RED |
+| A10 | `g59_esc_closes_and_stops` | Esc logs `close` | RED |
+| A11 | `g59_play_closes_it` | `play_at` leaves the card | RED |
+| A12 | `g59_countdown_start_closes_it` | `begin_play` leaves the card | RED |
+| A13 | `g59_song_and_banner_close_it` | a new song leaves it | RED |
+| A14 | `g59_song_and_banner_close_it` | a banner leaves it | RED |
+| A15 | `g59_other_ends_show_no_card` | any end shows the card | RED |
+| A16 | `g59_endcard_lives_in_logic` | `endcard_drain` not called | RED |
+| A17 | `g59_play_again_plays_the_same_play` | `PlayTrigger::Again` → "button" | RED |
+| U1 | `g59_layout_and_looks` | the button group 4 pt off centre | RED |
+| U2 | `g59_layout_and_looks` | the gap 12 pt | RED |
+| U3 | `g59_layout_and_looks` | the centre at 50 % | RED |
+| U4 | `g59_layout_and_looks` | Close filled | RED |
+| U5 | `g59_title_colours` | the song name in ink | RED |
+| U6 | `g59_actions_and_hover` | Play again reports seq + 1 | RED |
+| U7 | `g59_actions_and_hover` | hover on the card only, not the ring | RED |
+| U8 | `g59_narrow_note_view` | no ring margin in the clamp | RED |
+| D1 | `g3_end_card_tokens` | `SONG_NAME` = ink | RED |
+| CF | `g48_dont_ask_again_and_reset` (changed: closes the card first) | Close leaves the card | RED |
+
+- Declared (E5-A3):
+  - T6 `c53_go_zero_is_the_old_timeline` cannot go red through the Go = 0 rule: `reference.txt` has no transition between different buttons tighter than 3 frames, so any change that only touches tight different-button swaps leaves its timeline as is (that is also why the golden does not change). Alternative: T6c (the probe pins the Go = 0 swaps: `gap_other.max(1)` turns it red) and T6b (the same test goes red at Go = 1).
+  - A stale `PlayEnd` id (E5-A4: `end.id == run.id && id == Some(run.id)` in `play_idle_with`): the fake worker always names the app's own run, so the rig cannot deliver a foreign `Done` to an idle path; the guard mirrors `play_drain`'s existing id check. Alternative: review, and A15 shows the guard's `reason == Done` half.
+  - "No sound" (`g59_done_shows_the_card` asserts `FakeControl::plays()` unchanged): the card has no code path to the audio thread, so no honest mutation adds one. The assertion guards a future regression.
+  - A hidden window (no `ui()` pass) still timing out: kittest always runs `ui()`. Alternative: A16 / the G.59 source check (`endcard_drain` only in `logic`'s first pass; no tick or expiry in `ui()`).
+  - The schema-literal updates (`core/tests/profile.rs` schema 3 asserts, `pipeline_songs.rs`, `services/tests/profiles.rs`, `gui/tests/profile_app.rs`): they went red on their own when `SCHEMA` became 3 and were updated to the new literal; no separate proof.
+- `cargo test -p ocb-services --test …` does not build alone (6.6 note): the services rows run without `-p`.
+- Gates at the end: `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings` clean; `cargo test --locked --workspace` 112 test binaries, 1016 tests, all pass.
+- The proof specs as run (bash, `tools/red-proof.sh --spec`):
+
+```bash
+# spec67 (run 1)
+T=app/core/src/pipeline/timing.rs
+P=app/core/src/profile.rs
+B=app/profiles/oot-switch2-1.1.1.toml
+W=app/services/src/worker.rs
+E=app/gui/src/endcard.rs
+A=app/gui/src/app.rs
+U=app/gui/src/ui/end_card.rs
+H=app/gui/src/ui/theme.rs
+X=app/gui/src/ui/widgets.rs
+Y=app/gui/src/play.rs
+MIGR_OLD=$'pub const MIGRATIONS: &[Migration] = &[Migration {\n    from: 2,\n    apply: migrate_2_to_3,\n}];'
+MIGR_NEW='pub const MIGRATIONS: &[Migration] = &[];'
+proof --id T1 -p ocb-core --test-target pipeline_compile --test c35_timing_rules --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T2 -p ocb-core --test-target pipeline_compile --test c35_properties --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T3 -p ocb-core --test-target pipeline_compile --test c53_gap_other_button_frames --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T4 -p ocb-core --test-target pipeline_compile --test c53_dw1_probe --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T5 -p ocb-core --test-target pipeline_compile --test c53_reference_1min_golden --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T6 -p ocb-core --test-target pipeline_compile --test c53_go_zero_is_the_old_timeline --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => rules.gap_other.max(1),'
+proof --id T7 -p ocb-core --test-target pipeline_compile --test c53_bundled_examples_keep_their_notes --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T8 -p ocb-core --test-target pipeline_compile --test c53_gap_other_button_frames --exact --file $T --old '(false, true) => rules.gap_other.max(rules.lead),' --new '(false, true) => rules.lead,'
+proof --id P1 -p ocb-core --test-target profile --test c53_schema_3_migration --exact --file $P --old 'toml::Value::Integer(1));' --new 'toml::Value::Integer(2));'
+proof --id P2 -p ocb-core --test-target profile --test c53_schema_3_migration --exact --file $P --old '    if let Some(v) = timing.get(KEY) {' --new '    if let Some(v) = timing.get(KEY).filter(|_| false) {'
+proof --id P3 -p ocb-core --test-target profile --test c30_schema_and_migration --exact --file $P --old $'    from: 2,\n    apply: migrate_2_to_3,' --new $'    from: 1,\n    apply: migrate_2_to_3,'
+proof --id P4 -p ocb-core --test-target profile --test c30_bundled_values --exact --file $B --old 'min_gap_other_button_frames = 1' --new 'min_gap_other_button_frames = 2'
+proof --id P5 -p ocb-core --test-target profile --test c30_validation_rules --exact --file $P --old $'            t.min_gap_other_button_frames,\n            0,\n            MAX_FRAMES,' --new $'            t.min_gap_other_button_frames,\n            0,\n            MAX_FRAMES + 1,'
+proof --id P6 -p ocb-core --test-target profile --test c53_schema_3_migration --exact --file $P --old $'            t.min_gap_other_button_frames,\n            0,' --new $'            t.min_gap_other_button_frames,\n            1,'
+proof --id S1 --test-target play --test c53_done_carries_its_elapsed_time --exact --file $W --old 'Some(self.clock.now_us().saturating_sub(t))' --new 'Some(self.clock.now_us().saturating_sub(t) / 2)'
+proof --id S2 --test-target play --test c53_done_carries_its_elapsed_time --exact --file $W --old '(PlayEndReason::Done, Some(t)) =>' --new '(_, Some(t)) =>'
+proof --id S3 --test-target play --test c46_streams_a_long_piece_in_order --exact --file $W --old '(PlayEndReason::Done, Some(t)) => Some(self.clock.now_us().saturating_sub(t)),' --new '(PlayEndReason::Done, Some(_t)) => None,'
+proof --id S4 --test-target profiles --test c53_schema_2_user_copy_loads --exact --file $P --old "$MIGR_OLD" --new "$MIGR_NEW"
+proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_editable_here --exact --file $P --old "$MIGR_OLD" --new "$MIGR_NEW"
+proof --id L1 -p ocb-app --lib --test g58_verdict_boundaries --file $E --old 'if d <= ON_TIME_US {' --new 'if d < ON_TIME_US {'
+proof --id L2 -p ocb-app --lib --test g58_detail --file $E --old '"1 note".to_owned()' --new '"1 notes".to_owned()'
+proof --id L3 -p ocb-app --lib --test g58_tick_pauses_while_hovered --file $E --old $'        if !hovered {\n            self.left_us' --new $'        if true {\n            self.left_us'
+proof --id L4 -p ocb-app --lib --test g58_acts_on_its_seq --file $E --old 'self.seq == seq' --new 'self.seq >= seq'
+proof --id L5 -p ocb-app --lib --test g58_lines --file $E --old '"closed seq={seq} by={}"' --new '"closed seq={seq} cause={}"'
+proof --id L6 -p ocb-app --lib --test g58_notes_played --file $E --old $'    seen.dedup();\n' --new ''
+proof --id L7 -p ocb-app --lib --test g58_copy --file $E --old 'pub const ON_TIME: &str = "on time";' --new 'pub const ON_TIME: &str = "on time (error)";'
+proof --id L8 -p ocb-app --lib --test g58_model_is_pure --file $E --old 'use crate::play::PlayFrom;' --new $'use crate::play::PlayFrom;\nuse egui as _;'
+proof --id A1 -p ocb-app --test-target endcard_app --test g59_done_shows_the_card --exact --file $A --old 'let actual = elapsed_us.map(|e| e.saturating_sub(u64::from(run.lead_us)));' --new 'let actual = elapsed_us;'
+proof --id A2 -p ocb-app --test-target endcard_app --test g59_done_shows_the_card --exact --file $A --old 'let notes = endcard::notes_played(&run.events);' --new 'let notes = run.events.len();'
+proof --id A3 -p ocb-app --test-target endcard_app --test g59_close --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Close);' --new 'self.close_end_card(endcard::CloseBy::Esc);'
+proof --id A4 -p ocb-app --test-target endcard_app --test g59_timeout --exact --file $A --old 'self.endcard_wake = Some(left);' --new 'self.endcard_wake = Some(Duration::from_secs(6));'
+proof --id A5 -p ocb-app --test-target endcard_app --test g59_timeout --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Timeout);' --new 'self.close_end_card(endcard::CloseBy::Close);'
+proof --id A6 -p ocb-app --test-target endcard_app --test g59_hover_pauses_the_timer --exact --file $A --old 'self.endcard_hovered = out.note_view.endcard_hovered;' --new 'self.endcard_hovered = false;'
+proof --id A7 -p ocb-app --test-target endcard_app --test g59_play_again_plays_the_same_play --exact --file $A --old 'let from = card.again;' --new 'let from = PlayFrom::Start;'
+proof --id A8 -p ocb-app --test-target endcard_app --test g59_play_again_through_the_confirm --exact --file $A --old 'if self.request_play(from, PlayTrigger::Again) {' --new 'if self.request_play(from, PlayTrigger::Button) {'
+proof --id A9 -p ocb-app --test-target endcard_app --test g59_play_again_gated_keeps_the_card --exact --file $A --old $'        } else {\n            self.end_card = Some(card);\n        }' --new '        }'
+proof --id A10 -p ocb-app --test-target endcard_app --test g59_esc_closes_and_stops --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Esc);' --new 'self.close_end_card(endcard::CloseBy::Close);'
+proof --id A11 -p ocb-app --test-target endcard_app --test g59_play_closes_it --exact --file $A --old $'            self.close_banner(CloseBy::Play);\n            self.close_end_card(endcard::CloseBy::Play);' --new '            self.close_banner(CloseBy::Play);'
+proof --id A12 -p ocb-app --test-target endcard_app --test g59_countdown_start_closes_it --exact --file $A --old $'        // the end card (Story 6.7).\n        self.close_banner(CloseBy::Play);\n        self.close_end_card(endcard::CloseBy::Play);' --new $'        // the end card (Story 6.7).\n        self.close_banner(CloseBy::Play);'
+proof --id A13 -p ocb-app --test-target endcard_app --test g59_song_and_banner_close_it --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Song);' --new ''
+proof --id A14 -p ocb-app --test-target endcard_app --test g59_song_and_banner_close_it --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Banner);' --new ''
+proof --id A15 -p ocb-app --test-target endcard_app --test g59_other_ends_show_no_card --exact --file $A --old $'            && end.reason == ocb_services::stream::PlayEndReason::Done\n' --new ''
+proof --id A16 -p ocb-app --test-target endcard_app --test g59_endcard_lives_in_logic --exact --file $A --old '            self.endcard_drain(ctx);' --new ''
+proof --id A17 -p ocb-app --test-target endcard_app --test g59_play_again_plays_the_same_play --exact --file $Y --old 'Self::Again => "again",' --new 'Self::Again => "button",'
+proof --id U1 -p ocb-app --test-target endcard_ui --test g59_layout_and_looks --exact --file $U --old 'let mut x = (rect.center().x - (again.x + ec::BUTTON_GAP + close.x) / 2.0).round();' --new 'let mut x = (rect.center().x - (again.x + ec::BUTTON_GAP + close.x) / 2.0 + 4.0).round();'
+proof --id U2 -p ocb-app --test-target endcard_ui --test g59_layout_and_looks --exact --file $U --old 'x = arect.right() + ec::BUTTON_GAP;' --new 'x = arect.right() + ec::BUTTON_GAP + 2.0;'
+proof --id U3 -p ocb-app --test-target endcard_ui --test g59_layout_and_looks --exact --file $U --old 'let cy = note_card.top() + note_card.height() * ec::TOP_FRACTION;' --new 'let cy = note_card.top() + note_card.height() * 0.5;'
+proof --id U4 -p ocb-app --test-target endcard_ui --test g59_layout_and_looks --exact --file $X --old $'            fill: None,\n            foreground: pb::FILL,' --new $'            fill: Some(pb::FILL),\n            foreground: pb::FILL,'
+proof --id U5 -p ocb-app --test-target endcard_ui --test g59_title_colours --exact --file $U --old '(song, ec::SONG_NAME),' --new '(song, ec::FOREGROUND),'
+proof --id U6 -p ocb-app --test-target endcard_ui --test g59_actions_and_hover --exact --file $U --old 'out.again = Some(view.seq);' --new 'out.again = Some(view.seq + 1);'
+proof --id U7 -p ocb-app --test-target endcard_ui --test g59_actions_and_hover --exact --file $U --old 'out.hovered = ui.rect_contains_pointer(ring);' --new 'out.hovered = ui.rect_contains_pointer(rect);'
+proof --id U8 -p ocb-app --test-target endcard_ui --test g59_narrow_note_view --exact --file $U --old 'ec::WIDTH.min(note_card.width() - 2.0 * ec::RING).max(1.0)' --new 'ec::WIDTH.min(note_card.width()).max(1.0)'
+proof --id D1 -p ocb-app --test-target design_tokens --test g3_end_card_tokens --exact --file $H --old 'pub const SONG_NAME: egui::Color32 = super::super::AMBER_INK;' --new 'pub const SONG_NAME: egui::Color32 = super::super::INK;'
+proof --id CF -p ocb-app --test-target confirm_app --test g48_dont_ask_again_and_reset --exact --file $A --old 'self.close_end_card(endcard::CloseBy::Close);' --new ''
+# spec67b (run 2)
+T=app/core/src/pipeline/timing.rs
+P=app/core/src/profile.rs
+A=app/gui/src/app.rs
+proof --id T2 --accept-panic -p ocb-core --test-target pipeline_compile --test c35_properties --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => 0,'
+proof --id T6 -p ocb-core --test-target pipeline_compile --test c53_go_zero_is_the_old_timeline --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => rules.gap_other + 3,'
+proof --id T6b -p ocb-core --test-target pipeline_compile --test c53_go_zero_is_the_old_timeline --exact --file $T --old '(false, true) => rules.gap_other.max(rules.lead),' --new '(false, true) => rules.gap_other + rules.lead,'
+proof --id P2 -p ocb-core --test-target profile --test c53_schema_3_migration --exact --file $P --old '    if let Some(v) = timing.get(KEY) {' --new '    if let Some(v) = timing.get(KEY).filter(|_| false) {'
+proof --id P5 --accept-panic -p ocb-core --test-target profile --test c30_validation_rules --exact --file $P --old $'            t.min_gap_other_button_frames,\n            0,\n            MAX_FRAMES,' --new $'            t.min_gap_other_button_frames,\n            0,\n            MAX_FRAMES + 1,'
+proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_editable_here --exact --file $P --old $'    check_timing(&new, &[(field, value)])?;\n    Ok(new)' --new $'    check_timing(&new, &[(field, value)])?;\n    if !new.contains("min_gap_other_button_frames") {\n        return Err(ProfileError::invalid("timing", "", "six lines"));\n    }\n    Ok(new)'
+proof --id A6 -p ocb-app --test-target endcard_app --test g59_hover_pauses_the_timer --exact --file $A --old 'self.endcard_hovered = out.note_view.endcard_hovered;' --new 'self.endcard_hovered = false;'
+# spec67c (run 3)
+T=app/core/src/pipeline/timing.rs
+P=app/core/src/profile.rs
+proof --id T6c -p ocb-core --test-target pipeline_compile --test c53_dw1_probe --exact --file $T --old '(false, false) => rules.gap_other,' --new '(false, false) => rules.gap_other.max(1),'
+proof --id G41 -p ocb-app --test-target settings_modal_ui --test g41_copy_not_editable_here --exact --file $P --old $'    check_timing(&new, &[(field, value)])?;\n    Ok(new)' --new $'    check_timing(&new, &[(field, value)])?;\n    if !new.contains("min_gap_other_button_frames =") {\n        return Err(ProfileError::invalid("timing", "", "six lines"));\n    }\n    Ok(new)'
+```
 
 ### Completion Notes List
 
+- Core (AC 4, 7): `Rules.gap_other` from `timing.min_gap_other_button_frames`; `need` = G (same), max(G, L) (same + modifier), max(Go, L) (other + modifier), Go (other). The timing-aware fingering uses the same `need`. With Go = 0 `reference.timeline.csv` is unchanged byte for byte, and with Go = 1 too (no direct swap in it).
+- Profile (AC 5): `SCHEMA = 3`, the first migration step 2 → 3 (inserts 1, refuses a schema-2 `[timing]` that already has the key, refuses a schema-2 file without `[timing]`), range 0..=600, no AD-15 floor, not a Settings field; `Profile::min_gap_other_button_us()`. The bundled profile `schema = 3`, the key after `min_gap_same_button_frames` with a MARGIN comment. A schema-2 user copy loads (`profile loaded … schema=3 source=user`), stays editable and resettable in Settings; Reset leaves Go as it is. The owner's file under `~/Library/Application Support/Bonooru/profiles/` was not touched.
+- Fixtures (AC 6): `dw1-probe.txt` and `reference-1min.txt` with the exact D9/D10 texts; `reference-1min.timeline.csv` generated with `OCB_WRITE_FIXTURES=1`. Probe: 17 notes, shift 0, no song, nothing too short. 1-minute piece: 99 notes, all 19 pitches, shift 0, no song, nothing too short at Go 0 and 1, the last three bars unchanged. The four bundled examples keep 37/30/32/42 notes and their onsets.
+- Worker (AC 2): `PlayEnd.elapsed_us`, `Some(now − play_started_us)` only for `Done` (read before the start time is cleared), `None` elsewhere.
+- End card (AC 1–3): `endcard.rs` (pure model, G.58), `ui/end_card.rs` (view), `components::end_card` tokens, `TextButtonLook::parchment_outline`, `NoteViewView.end_card` / `NoteViewOutput.endcard_*`, the `App` state and lines, `PlayTrigger::Again`, `PlayRun.lead_us`, the timer in `App::logic` (`endcard_drain`, first pass, after `countdown_drain`). G.59 in `endcard_app.rs` (13 app cases) and `endcard_ui.rs` (4 view cases), `g3_end_card_tokens`.
+- Docs (AC 8): `docs/score-format-and-mapping.md`, `docs/ocarina-input-mechanics.md` (U3, UNVERIFIED until H.50), `docs/test-plan.md` (C.30, C.35 updated; C.53, G.58, G.59, H.50 new; A.1 points to H.50), `EXPERIENCE.md`, `app/README.md`. `DESIGN.md` unchanged (no new token: `components.end-card` already lists every value used).
+- Not done here (by instruction): H.50 / A.1, the manual run on the Switch. Their result cells are empty.
+
+#### Decisions taken during dev
+
+- C.53 pins the probe's Go = 0 swaps including one D9 does not name: part 3's control G5 → A5 compiles to A + stick↓ → Y + stick↓ (the stick stays, so no modifier change) at 14 016 667 µs, also a direct swap. All nine are pinned, and at Go = 1 each has one released frame.
+- The C.35 proptest draws Go in 0..=7 (not only the bundled 1); the "never pressed in the release frame" property is checked when Go ≥ 1 (Go = 0 allows it by definition).
+- "1 note" in the singular (the mock only shows the plural).
+- The verdict's tenths: `round_half_up(|Δ| / 100 ms)`; above 150 ms that is already at least 2, so the explicit `max(2)` was dropped (same result, G.58 pins 150 001 µs → 0.2).
+- The end-card buttons reuse the parchment button pair of the empty state (`parchment_ink`, and a new `parchment_outline` with the same metrics): 16 pt horizontal padding, not the mock's 18 (one button family in the app).
+- The card's AccessKit node is a `Role::Group` labelled with the title, covering the card and its ring; it takes clicks on the card (so a click on the card does not reach the roll under it) and steals no focus; Tab reaches Play again and Close.
+- The card is drawn inside `note_view::show` after the banner (so over it), not as a separate layer.
+- Hover is a flag `ui()` writes and `logic` takes (`mem::take`) each pass: a pass with no `ui()` (hidden window) counts as not hovered.
+- The repaint for the expiry is asked in `logic` (`request_repaint_after(left)`) and asked again in `ui()` from the stored wake, as the countdown does (egui keeps the earliest request of a pass).
+- Esc closes the card only when no dialog is open (an Esc that belongs to a dialog closes the dialog; the card stays under it, D6). Its STOP is sent as before in both cases.
+- A Play again that the confirm then cancels: the card stays closed (`by=again` was logged when `request_play` accepted and opened the confirm).
+- The countdown's start closes the card `by=play` (D6 "the countdown never shows with a card"); `play_at` (no countdown) also closes it `by=play`.
+- The elapsed time uses the worker clock's `now_us()` when `end_play` runs for the `PLAYBACK_DONE`, not the STATUS `now_us`.
+- `confirm_app.rs` `g48_dont_ask_again_and_reset` (Story 6.3) now closes the card the finished play leaves before it opens Settings: the card stays under a dialog (D6), and its Close shares the Settings modal's "Close" label, so the test's by-label query found two nodes.
+
+#### AC changed / reinterpreted
+
+- AC 1 / D4: the buttons use the app's parchment button metrics (16 pt padding) instead of the mock's 18 pt.
+- AC 3 / D6: Esc closes the card only when no dialog is open; with a dialog open, Esc belongs to the dialog and the card stays (its STOP is still sent).
+- AC 3: "any Play start" includes the countdown's start (`begin_play`): the card closes `by=play` before `countdown start`.
+- AC 6: the probe's pinned Go = 0 swaps include the part-3 control transition (nine swaps, not eight).
+- AC 9: T6 declared (see Debug Log); a stale id, "no sound" and the hidden window are declared with their alternatives.
+
 ### File List
+
+- `app/core/src/pipeline/timing.rs`, `app/core/src/profile.rs`, `app/profiles/oot-switch2-1.1.1.toml`
+- `app/core/tests/fixtures/scores/dw1-probe.txt` (new), `app/core/tests/fixtures/scores/reference-1min.txt` (new), `app/core/tests/fixtures/scores/reference-1min.timeline.csv` (new)
+- `app/core/tests/pipeline_compile.rs`, `app/core/tests/profile.rs`, `app/core/tests/pipeline_songs.rs`
+- `app/services/src/stream.rs`, `app/services/src/worker.rs`, `app/services/tests/play.rs`, `app/services/tests/profiles.rs`
+- `app/gui/src/endcard.rs` (new), `app/gui/src/ui/end_card.rs` (new), `app/gui/src/lib.rs`, `app/gui/src/app.rs`, `app/gui/src/play.rs`, `app/gui/src/live.rs`, `app/gui/src/ui/mod.rs`, `app/gui/src/ui/note_view.rs`, `app/gui/src/ui/main_screen.rs`, `app/gui/src/ui/theme.rs`, `app/gui/src/ui/widgets.rs`
+- `app/gui/tests/endcard_app.rs` (new), `app/gui/tests/endcard_ui.rs` (new), `app/gui/tests/design_tokens.rs`, `app/gui/tests/banner_ui.rs`, `app/gui/tests/confirm_app.rs`, `app/gui/tests/settings_modal_ui.rs`, `app/gui/tests/profile_app.rs`
+- `app/README.md`, `docs/score-format-and-mapping.md`, `docs/ocarina-input-mechanics.md`, `docs/test-plan.md`
+- `_bmad-output/planning-artifacts/ux-designs/ux-bonooru-2026-11-20/EXPERIENCE.md`
+- `_bmad-output/implementation-artifacts/6-7-end-of-song-card-and-reference-piece.md`, `_bmad-output/implementation-artifacts/sprint-status.yaml`
 
 ## Change Log
 
 - 2026-12-14: Story 6.7 created (ready-for-dev), DW-1 taken in (AC 4–6).
+- 2026-12-14: Dev: DW-1 release gap (Go), profile schema 3 with the 2 → 3 migration, the probe and 1-minute fixtures, `PlayEnd.elapsed_us`, the end-of-song card (model, view, app wiring), C.53/G.58/G.59, docs, red proofs; status review (H.50/A.1 left to the owner).
