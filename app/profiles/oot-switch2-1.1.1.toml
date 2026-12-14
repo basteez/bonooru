@@ -82,6 +82,8 @@ min_gap_same_button_frames = 5
 # sounded (U3; docs/ocarina-input-mechanics.md). All-released frames between two DIFFERENT note buttons
 # (Story 6.7); with a modifier change the gap is max(this, modifier_lead_frames). 0 reproduces the old timing
 # (the A/B value). Not a Settings field: a game-mechanics value like frame_rate. To be confirmed by H.50.
+# The schema 2 -> 3 migration (core/src/profile.rs, migrate_2_to_3) inserts 1 into a schema-2 copy: change it
+# there too if this value changes.
 min_gap_other_button_frames = 1
 # MARGIN: measured 0 frames, profile 1 frame (16.7 ms), margin +1 frame (test plan row 2.3, U5). Lead 0 gave
 # no wrong pitch longer than about 35 ms (2 frames) for D-up, D-down, stick up, stick down: 20/20 at every

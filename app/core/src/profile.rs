@@ -60,6 +60,11 @@ fn migrate_2_to_3(table: &mut toml::Table) -> Result<(), ProfileError> {
             "unknown at schema 2",
         ));
     }
+    // The bundled profile's value (`app/profiles/oot-switch2-1.1.1.toml`,
+    // which has no access path from here: it is bundled by ocb-services).
+    // If the bundled `min_gap_other_button_frames` changes, change this
+    // value with it (C.53 `c53_schema_3_migration` compares the migrated
+    // bundled text with the bundled profile and fails until both agree).
     timing.insert(KEY.to_owned(), toml::Value::Integer(1));
     Ok(())
 }

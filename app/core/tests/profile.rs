@@ -378,13 +378,13 @@ fn c30_schema_and_migration() {
 /// `min_gap_other_button_frames` line, `schema = 2`), like the owner's user
 /// copy.
 fn schema_2() -> String {
-    let b = bundled();
-    let at = b.find("\nmin_gap_other_button_frames = 1\n").unwrap();
-    let text = format!(
-        "{}{}",
-        &b[..=at],
-        &b[at + "\nmin_gap_other_button_frames = 1\n".len()..]
-    );
+    // The key's line whatever its value, so the migration test below
+    // fails if the bundled value and the migration's ever disagree.
+    let text: String = bundled()
+        .lines()
+        .filter(|l| !l.starts_with("min_gap_other_button_frames ="))
+        .map(|l| format!("{l}\n"))
+        .collect();
     let text = text.replacen("schema = 3", "schema = 2", 1);
     assert!(!text.contains("min_gap_other_button_frames ="));
     text
@@ -401,9 +401,9 @@ fn c53_schema_3_migration() {
     let p = profile::parse(&old).unwrap();
     assert_eq!(p.schema, 3);
     assert_eq!(p.timing.min_gap_other_button_frames, 1);
-    // Every other value as in the bundled file.
-    let mut want = profile::parse(&bundled()).unwrap();
-    want.timing.min_gap_other_button_frames = 1;
+    // Every value as in the bundled file, the inserted one included (the
+    // migration inserts the bundled value; review 1 L4).
+    let want = profile::parse(&bundled()).unwrap();
     assert_eq!(p, want);
     // A schema-2 table with the key: unknown at schema 2.
     let with_key = old.replacen(

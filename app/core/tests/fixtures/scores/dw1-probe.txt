@@ -4,8 +4,8 @@ tempo 120
 # Part 1, from 0:00: Greensleeves bars 3-4 (its 0:03.5-0:06.5) at sounding pitch:
 # D6, B5 (A + stick up), G5 (R + stick up), A5 (A), B5 (Y), C6.
 D6/2 B5/4 G5/4. A5/8 B5/4 C6/2 r/2
-# Part 2, from 0:04: one note button straight to another, no modifier:
+# Part 2, from 0:05: one note button straight to another, no modifier:
 # A5 B5 A5 B5 (A Y A Y), F5 A5 F5 A5 (R A R A).
 A5/4 B5/4 A5/4 B5/4 F5/4 A5/4 F5/4 A5/4 r/1
-# Part 3, from 0:10: G5 alone after silence, then G5 A5.
+# Part 3, from 0:11: G5 alone after silence, then G5 A5.
 G5/2 r/2 G5/2 A5/2

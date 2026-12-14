@@ -207,11 +207,17 @@ impl ProfileView {
         self.ready && self.refused.is_none() && self.not_editable().is_none()
     }
 
-    /// Reset to defaults: a user copy in use whose values differ from the
-    /// bundled ones, and that the line editor can reset.
+    /// Reset to defaults: a user copy in use whose five Settings values
+    /// differ from the bundled ones, and that the line editor can reset.
+    /// Only the five [`TimingField::ALL`] count: Reset writes only those,
+    /// so a copy that differs only in `min_gap_other_button_frames` has
+    /// nothing to reset (Story 6.7 review 1 M2).
     #[must_use]
     pub fn reset_enabled(&self) -> bool {
-        self.editable() && self.user_copy && self.timing != self.bundled && self.resettable
+        let differs = TimingField::ALL
+            .iter()
+            .any(|f| f.get(&self.timing) != f.get(&self.bundled));
+        self.editable() && self.user_copy && differs && self.resettable
     }
 }
 

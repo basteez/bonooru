@@ -14,6 +14,11 @@ pub const AUTO_DISMISS_US: u64 = 6_000_000;
 /// STATUS periods (AD-19, 50 ms) absorb a `PLAYBACK_DONE` seen by a STATUS
 /// rise instead of its EVENT, and the START's delivery (D2).
 pub const ON_TIME_US: u64 = 150_000;
+/// The repaint asked while the pointer is over the card (Story 6.7 review
+/// 1 L10): a hover only counts until the next `logic` pass, so a window
+/// hidden with the pointer last over the card bills at most this much of
+/// the gap as hovered (a hidden window gets no `ui()` pass to clear it).
+pub const HOVER_WAKE_US: u64 = 250_000;
 
 /// The title before the song name (ink).
 pub const TITLE_PREFIX: &str = "You played ";
@@ -186,6 +191,17 @@ impl EndCard {
     }
 
     /// An action drawn with `seq` acts on this card.
+    /// The time to the next `logic` pass this card needs, µs: the time
+    /// left, or [`HOVER_WAKE_US`] at most while hovered.
+    #[must_use]
+    pub fn wake_us(&self) -> u64 {
+        if self.hovered {
+            self.left_us.min(HOVER_WAKE_US)
+        } else {
+            self.left_us
+        }
+    }
+
     #[must_use]
     pub fn acts_on(&self, seq: u64) -> bool {
         self.seq == seq
@@ -196,6 +212,15 @@ impl EndCard {
     pub fn title(&self) -> String {
         format!("{TITLE_PREFIX}{}{TITLE_SUFFIX}", self.song)
     }
+}
+
+/// Whether a play's end shows the card (AC 1, E5-A4): only a `Done` whose
+/// end names the app's run (`end_id == run_id`), settled for that same
+/// run (`idle_id`). A `Done` for a play the app no longer runs (a stale
+/// id) shows none.
+#[must_use]
+pub fn shows_card(done: bool, end_id: u64, run_id: u64, idle_id: Option<u64>) -> bool {
+    done && end_id == run_id && idle_id == Some(run_id)
 }
 
 /// An action drawn with `seq` acts on the card up, if it has that seq.
@@ -332,6 +357,33 @@ mod tests {
         );
         assert_eq!(detail(None, 23_016_667, 37), "0:23 \u{b7} 37 notes");
         assert_eq!(SEPARATOR, " \u{b7} ");
+    }
+
+    /// G.58 (review 1 L3, E5-A4): the card only for a `Done` naming the
+    /// app's run.
+    #[test]
+    fn g58_shows_card_only_for_its_run() {
+        assert!(shows_card(true, 4, 4, Some(4)));
+        assert!(!shows_card(false, 4, 4, Some(4)), "not Done");
+        assert!(!shows_card(true, 3, 4, Some(4)), "a stale end id");
+        assert!(!shows_card(true, 4, 4, Some(3)), "settled for another run");
+        assert!(!shows_card(true, 4, 4, None), "no id");
+    }
+
+    /// G.58 (review 1 L10): while hovered the next `logic` pass is asked
+    /// at most 250 ms ahead; unhovered, when the card would expire.
+    #[test]
+    fn g58_hover_wake_is_short() {
+        let mut c = EndCard::new(1, 7, "Ode".to_owned(), String::new(), PlayFrom::Start, 0);
+        assert_eq!(c.wake_us(), AUTO_DISMISS_US);
+        assert!(!c.tick(1_000_000, true));
+        assert_eq!(c.wake_us(), HOVER_WAKE_US, "hovered: a short wake");
+        assert!(!c.tick(2_000_000, false));
+        assert_eq!(c.wake_us(), 5_000_000, "unhovered: the time left");
+        assert!(!c.tick(6_900_000, false));
+        assert!(!c.tick(6_900_000, true));
+        assert_eq!(c.left_us, 100_000);
+        assert_eq!(c.wake_us(), 100_000, "never past the expiry");
     }
 
     /// G.58 (AC 1): the timer counts only unhovered time; 6 s of it

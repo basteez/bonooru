@@ -277,6 +277,34 @@ impl Rig {
         assert!(self.h.state().end_card_view().is_some(), "no end card");
     }
 
+    /// Clicks the roll's ruler `dx` pt right of the lanes' left edge; the
+    /// cursor after it.
+    fn ruler(&mut self, dx: f32) -> u64 {
+        use egui::PointerButton;
+        use ocb_app::ui::layout::regions;
+        use ocb_app::ui::{note_view, roll};
+        let card = regions(self.h.ctx.content_rect()).note_card;
+        let body = egui::Rect::from_min_max(
+            pos2(card.left(), note_view::header_rect(card).bottom()),
+            card.max,
+        );
+        let lay = roll::layout(body, 19, roll::Zones::default());
+        let p = pos2(lay.lanes.left() + dx, lay.ruler.center().y);
+        self.h.event(Event::PointerMoved(p));
+        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.h.step();
+        }
+        self.h.step();
+        self.h.state().cursor_us()
+    }
+
     /// Moves the UI clock by `us` and draws a frame.
     fn ui_advance(&mut self, us: u64) {
         self.ui.advance_us(us);
@@ -449,12 +477,18 @@ fn g59_hover_pauses_the_timer() {
     let card = card.unwrap();
     assert!(card.hovered, "hovered");
     assert_eq!(card.left_us, 5_000_000, "hovered time does not count");
+    // Review 1 L10: while hovered, the next pass is asked 250 ms ahead.
+    assert_eq!(
+        r.h.state().end_card_wake(),
+        Some(Duration::from_micros(endcard::HOVER_WAKE_US))
+    );
     r.h.event(Event::PointerMoved(pos2(5.0, 5.0)));
     r.h.step();
     r.h.step();
     r.ui_advance(4_999_999);
     assert!(r.h.state().end_card_view().is_some());
     assert!(!r.h.state().end_card_view().unwrap().hovered);
+    assert_eq!(r.h.state().end_card_wake(), Some(Duration::from_micros(1)));
     r.ui_advance(1);
     assert!(r.has("endcard", "closed seq=1 by=timeout"));
 }
@@ -532,6 +566,54 @@ fn g59_play_again_gated_keeps_the_card() {
     assert!(r.has("play", "refused reason=blocked from=start trigger=again"));
     assert_eq!(r.h.state().end_card_view().map(|c| c.seq), Some(1));
     assert!(!r.endcard_lines().iter().any(|l| l.starts_with("closed")));
+    assert_eq!(r.h.state().playback(), Playback::Idle);
+}
+
+/// AC 3 (review 1 M1): with the confirm skipped, a Play again that
+/// `begin_play` refuses (the slice from the cursor would drop a note) starts
+/// nothing and leaves the card up: no `closed … by=again`.
+#[test]
+fn g59_play_again_refused_too_short_keeps_the_card() {
+    // A score whose slice from some cursors drops a note (frame rounding),
+    // while the whole song plays every note (G.57's).
+    const CUT: &str = "tempo 120\nA#5/16 G#5/16 D5/16 C5/16 D#5/16 C#6/4\n";
+    let mut r = rig(QUICK);
+    r.until_ready();
+    r.open_text("cut.txt", CUT);
+    assert_eq!(r.h.state().song().unwrap().too_short_count(), 0);
+    r.click(Role::Button, PLAY_CURSOR_LABEL);
+    r.until_idle();
+    assert_eq!(r.h.state().end_card_view().map(|c| c.seq), Some(1));
+    // A cursor whose slice is too short (bounded search along the ruler).
+    let p = ocb_services::profiles::bundled_only().profile;
+    let mut dx = 1.0;
+    loop {
+        assert!(dx < 600.0, "no too-short cursor found");
+        let c = r.ruler(dx);
+        let s = r.h.state().song().unwrap();
+        let from = ocb_app::song::play_start_us(s, c);
+        if from > 0
+            && ocb_app::song::from_cursor(s, from, &p)
+                .is_some_and(|x| !x.report.too_short.is_empty())
+        {
+            break;
+        }
+        dx += 1.0;
+    }
+    assert_eq!(r.h.state().end_card_view().map(|c| c.seq), Some(1));
+    r.click(Role::Button, PLAY_AGAIN);
+    assert!(
+        r.has("play", "refused reason=too_short from=cursor trigger=again"),
+        "{:?}",
+        r.kind("play")
+    );
+    assert_eq!(r.h.state().end_card_view().map(|c| c.seq), Some(1));
+    assert!(
+        !r.endcard_lines().iter().any(|l| l.starts_with("closed")),
+        "{:?}",
+        r.endcard_lines()
+    );
+    assert!(!r.has("confirm", "skipped from=cursor trigger=again"));
     assert_eq!(r.h.state().playback(), Playback::Idle);
 }
 

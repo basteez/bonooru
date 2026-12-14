@@ -725,6 +725,36 @@ fn g41_profile_view_ends() {
     let _ = Pos2::ZERO;
 }
 
+/// Story 6.7 review 1 M2: Reset to defaults counts only the five Settings
+/// values: a user copy that differs from the bundled one only in
+/// `min_gap_other_button_frames` (Reset does not write it) has nothing to
+/// reset; one that also differs in a Settings value does.
+#[test]
+fn c53_reset_ignores_go() {
+    let go_only = BUNDLED.replace("\r\n", "\n").replacen(
+        "min_gap_other_button_frames = 1\n",
+        "min_gap_other_button_frames = 0\n",
+        1,
+    );
+    assert_ne!(go_only, BUNDLED.replace("\r\n", "\n"));
+    let v = view_of(&go_only, true, None);
+    assert!(v.editable());
+    assert!(!v.reset_enabled(), "only Go differs");
+    let both = profile::with_timing(&go_only, TimingField::MinPressFrames, 4).unwrap();
+    let w = view_of(&both, true, None);
+    assert!(w.reset_enabled(), "a Settings value differs too");
+    // Reset leaves Go as it is: after it, nothing is left to reset.
+    let bundled = profiles::bundled_only().profile.timing;
+    let reset = profile::reset_timing(&both, &bundled).unwrap();
+    assert!(!view_of(&reset, true, None).reset_enabled());
+    assert_eq!(
+        profile::parse(&reset)
+            .map(|p| p.timing.min_gap_other_button_frames)
+            .ok(),
+        Some(0)
+    );
+}
+
 /// Review 2026-11-30 (R7): a valid user copy whose `[timing]` keys are
 /// quoted (the line editor does not change those lines): the inline
 /// message, every stepper end disabled (the other fields too: the copy is

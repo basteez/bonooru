@@ -1168,21 +1168,33 @@ impl App {
             self.close_end_card(endcard::CloseBy::Timeout);
             return;
         }
-        let left = Duration::from_micros(card.left_us);
+        // While hovered, a short wake (review 1 L10): the hover is only
+        // known from `ui()`, so a window hidden with the pointer over the
+        // card bills at most `HOVER_WAKE_US` of the gap as hovered.
+        let left = Duration::from_micros(card.wake_us());
         self.endcard_wake = Some(left);
         ctx.request_repaint_after(left);
     }
 
     /// Play again (Story 6.7 D3, E5-A4): the finished run's Play through
-    /// [`App::request_play`] with `trigger=again`; accepted, the card
-    /// closes `by=again`; refused, it stays.
+    /// [`App::request_play`] with `trigger=again`; accepted and started (a
+    /// confirm, a countdown or a play under way), the card closes
+    /// `by=again`; refused, it stays.
     fn endcard_again(&mut self, seq: u64) {
         let Some(card) = self.end_card.take() else {
             return;
         };
+        // Only the card drawn (E5-A4; the caller already filtered on it).
+        if !card.acts_on(seq) {
+            self.end_card = Some(card);
+            return;
+        }
         let from = card.again;
-        self.log.log("endcard", endcard::again_line(seq, from));
-        if self.request_play(from, PlayTrigger::Again) {
+        // Accepted means started (Story 6.7 review 1 M1): `request_play`
+        // returns true when it handed the Play to `begin_play`, which can
+        // still refuse (or the worker can refuse the send) with nothing
+        // started; the card then stays.
+        if self.request_play(from, PlayTrigger::Again) && self.play_started() {
             self.log.log(
                 "endcard",
                 endcard::closed_line(card.seq, endcard::CloseBy::Again),
@@ -1191,6 +1203,12 @@ impl App {
         } else {
             self.end_card = Some(card);
         }
+    }
+
+    /// Whether a Play sequence is under way: the readiness confirm open, a
+    /// countdown running or a play not idle.
+    fn play_started(&self) -> bool {
+        self.confirm.is_some() || self.countdown.is_some() || self.playback != Playback::Idle
     }
 
     /// Shows a new banner (Story 6.6 D8): the one up, if any, closes
@@ -1557,15 +1575,22 @@ impl App {
             self.log.log("play", play::refused_line(r, from, trigger));
             return false;
         }
-        if trigger == PlayTrigger::Resume {
-            // `begin_play`'s own check, before the banner closes (review 1
-            // M1): a Resume refused for a slice that would drop a note
-            // leaves the banner up with its cause, fix and Resume.
-            if self.slice_too_short(self.play_cursor_start_us()) {
+        if matches!(trigger, PlayTrigger::Resume | PlayTrigger::Again) {
+            // `begin_play`'s own check, before the banner or the end card
+            // closes (Story 6.6 review 1 M1, Story 6.7 review 1 M1): a
+            // Resume or a Play again refused for a slice that would drop a
+            // note leaves the banner or the card up.
+            let from_us = match from {
+                PlayFrom::Cursor => self.play_cursor_start_us(),
+                PlayFrom::Start => 0,
+            };
+            if self.slice_too_short(from_us) {
                 self.log
                     .log("play", play::refused_line(Refused::TooShort, from, trigger));
                 return false;
             }
+        }
+        if trigger == PlayTrigger::Resume {
             self.close_banner(CloseBy::Resume);
         }
         if self.settings_file.values.skip_ready_confirm {
@@ -2023,9 +2048,12 @@ impl App {
         // Story 6.7: a `Done` naming the app's run shows the end card,
         // after `play idle` (E5-A4: a stale id shows none).
         if let (Some(end), Some(run)) = (end, run.as_ref())
-            && end.reason == ocb_services::stream::PlayEndReason::Done
-            && end.id == run.id
-            && id == Some(run.id)
+            && endcard::shows_card(
+                end.reason == ocb_services::stream::PlayEndReason::Done,
+                end.id,
+                run.id,
+                id,
+            )
         {
             self.show_end_card(run, end.elapsed_us);
         }
@@ -3339,9 +3367,13 @@ impl eframe::App for App {
                 // 16); the gamepad reads input in the first pass only.
                 if first_pass {
                     // Esc closes the end card (Story 6.7) and still sends
-                    // its STOP; an Esc that belongs to an open dialog does
-                    // not close it.
-                    if stop == Some(StopSource::Esc) && !self.any_dialog_open() {
+                    // its STOP; an Esc that belongs to an open dialog (the
+                    // app's or the native file picker: the Play dispatch's
+                    // condition, review 1 L7) does not close it.
+                    if stop == Some(StopSource::Esc)
+                        && !self.any_dialog_open()
+                        && !self.dialog.is_open()
+                    {
                         self.close_end_card(endcard::CloseBy::Esc);
                     }
                     let result = stop.take().map(|source| self.request_stop(source));
@@ -3385,6 +3417,11 @@ impl eframe::App for App {
                         .or(click.map(|f| (f, PlayTrigger::Button)))
                         .or(shortcut.map(|f| (f, PlayTrigger::Shortcut)));
                     if let Some((from, trigger)) = request {
+                        // The `endcard again` line before any refusal or
+                        // play line (Story 6.7 review 1 L6), like Resume's.
+                        if let (PlayTrigger::Again, Some((seq, f))) = (trigger, again) {
+                            self.log.log("endcard", endcard::again_line(seq, f));
+                        }
                         // (`out.stop_clicked` made `stop` Some, so
                         // `stop_done` covers it; kept as a guard.)
                         if stop_done || out.stop_clicked {
