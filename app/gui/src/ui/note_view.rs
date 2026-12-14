@@ -38,6 +38,8 @@ pub struct NoteViewView<'a> {
     pub cursor_us: u64,
     /// The PC preview (Story 5.11).
     pub preview: super::main_screen::PreviewView<'a>,
+    /// The end-of-song card, if one is up (Story 6.7): drawn last.
+    pub end_card: Option<super::end_card::EndCardView<'a>>,
 }
 
 /// What the card reports for the frame.
@@ -59,6 +61,12 @@ pub struct NoteViewOutput {
     pub play: bool,
     pub stop: bool,
     pub retry: bool,
+    /// The end card's Play again was activated (Story 6.7; its seq).
+    pub endcard_again: Option<u64>,
+    /// The end card's Close was activated (Story 6.7; its seq).
+    pub endcard_close: Option<u64>,
+    /// The pointer is over the end card (its timer pauses).
+    pub endcard_hovered: bool,
 }
 
 /// The banner as drawn (Story 6.6 D7).
@@ -239,6 +247,13 @@ pub fn show(ui: &mut Ui, card: Rect, view: &NoteViewView<'_>) -> NoteViewOutput 
     }
     if let Some(b) = view.banner {
         banner(ui, card, &b, &mut out);
+    }
+    // Story 6.7: the end card last (over a banner left from a failed drop).
+    if let Some(c) = view.end_card {
+        let e = super::end_card::show(ui, card, &c);
+        out.endcard_again = e.again;
+        out.endcard_close = e.close;
+        out.endcard_hovered = e.hovered;
     }
     out
 }

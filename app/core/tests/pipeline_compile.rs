@@ -611,7 +611,9 @@ proptest! {
         // A too-short note was crowded: another candidate's onset lies
         // closer than P + max(G, L, Go) frames (it is never dropped for
         // nothing).
-        let window = 3 + 5i64.max(1).max(go);
+        // P = 3, G = 5, L = 1.
+        let (press, gap, lead) = (3i64, 5i64, 1i64);
+        let window = press + gap.max(lead).max(go);
         let onset = |i: usize| ((u128::from(fit.notes[i].start_us) * 60 + 500_000) / 1_000_000) as i64;
         for &t in &c.report.too_short {
             let crowded = fit.notes.iter().any(|o| o.index != t && (onset(o.index) - onset(t)).abs() < window);

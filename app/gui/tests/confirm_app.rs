@@ -453,6 +453,10 @@ fn g48_dont_ask_again_and_reset() {
     assert!(!r.confirm_open(), "still skipped after a relaunch");
     assert!(r.has("confirm", "skipped from=start trigger=button"));
     r.until_idle();
+    // Story 6.7: the finished play's end card closes first (it stays under
+    // Settings, and its Close would share the modal's Close label).
+    r.click(Role::Button, ocb_app::endcard::CLOSE);
+    assert!(r.h.state().end_card_view().is_none());
     // The Settings reset.
     r.click(Role::Button, status_strip::SETTINGS);
     assert!(r.h.state().settings_open());

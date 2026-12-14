@@ -1111,6 +1111,41 @@ pub mod components {
         pub const SUB: egui::Color32 = super::super::TEXT;
     }
 
+    /// `components.end-card` (Story 6.7, UX-DR46; DESIGN.md:485–491, :748;
+    /// mock `.endcard`, `.pb.ink`, `.pb.out`): a parchment card about 440
+    /// pt wide, `rounded.lg`, a `card-inset` Frame ring, the four corner
+    /// brackets; centred on the note view horizontally, its centre at 52 %
+    /// of the card's height.
+    pub mod end_card {
+        pub const WIDTH: f32 = 440.0;
+        pub const FILL: egui::Color32 = super::super::PARCHMENT;
+        pub const FOREGROUND: egui::Color32 = super::super::INK;
+        pub const SONG_NAME: egui::Color32 = super::super::AMBER_INK;
+        pub const DETAIL: egui::Color32 = super::super::INK_SOFT;
+        pub const RADIUS: f32 = super::super::rounded::LG;
+        /// The Frame ring around it (`box-shadow: 0 0 0 6px var(--frame)`).
+        pub const RING: f32 = super::super::spacing::CARD_INSET;
+        pub const RING_COLOR: egui::Color32 = super::super::FRAME;
+        /// The centre's height in the note-view card (`top: 52%`).
+        pub const TOP_FRACTION: f32 = 0.52;
+        /// `padding: 24px 30px 20px`.
+        pub const PADDING_TOP: f32 = 24.0;
+        pub const PADDING_X: f32 = 30.0;
+        pub const PADDING_BOTTOM: f32 = 20.0;
+        /// The title's line (`card-title` 24 pt × 1.2, whole points, G.28).
+        pub const TITLE_HEIGHT: f32 = 29.0;
+        /// `h4 { margin-bottom: 4px }`.
+        pub const TITLE_GAP: f32 = 4.0;
+        /// The detail line (`small`, 12.5 pt; whole points, G.28).
+        pub const DETAIL_HEIGHT: f32 = 18.0;
+        /// `.d { margin-bottom: 16px }`.
+        pub const DETAIL_GAP: f32 = 16.0;
+        /// Between Play again and Close (`.pb { margin: 0 5px }`); the
+        /// buttons are the parchment pair (`parchment_button`: ink fill,
+        /// ink outline), as on the empty state.
+        pub const BUTTON_GAP: f32 = 10.0;
+    }
+
     /// `components.button-play-primary` (Story 6.2, UX-DR39): Play from
     /// cursor, the primary big button (`.big.primary` in the mocks).
     pub mod button_play_primary {
