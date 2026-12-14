@@ -283,6 +283,37 @@ impl Rig {
         self.h.step();
     }
 
+    /// Moves the worker clock and the UI clock together in 25 ms steps,
+    /// each step waiting (bounded) for a STATUS no older than 100 ms so the
+    /// link stays fresh on the UI's side.
+    fn both(&mut self, us: u64) {
+        let mut left = us;
+        while left > 0 {
+            let d = left.min(TICK_US);
+            self.clock.advance(d);
+            self.catch_up();
+            let start = Instant::now();
+            loop {
+                self.h.step();
+                let now = self.clock.now_us();
+                let fresh = self
+                    .h
+                    .state()
+                    .link_snapshot()
+                    .and_then(|s| s.status)
+                    .is_some_and(|(_, rx)| rx + 100_000 >= now);
+                if fresh {
+                    break;
+                }
+                assert!(start.elapsed() < LIMIT, "no fresh STATUS at {now}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.ui.advance_us(d);
+            self.h.step();
+            left -= d;
+        }
+    }
+
     /// The centre of the end card (the note view's centre column, 52 %
     /// down the note-view card).
     fn card_centre(&self) -> egui::Pos2 {
@@ -535,6 +566,39 @@ fn g59_play_closes_it() {
             .iter()
             .any(|l| l.starts_with("requested id=2 from=start from_us=0 trigger=button ")),
     );
+}
+
+/// AC 3, D6: a countdown's start closes it `by=play` (the countdown
+/// never shows with a card).
+#[test]
+fn g59_countdown_start_closes_it() {
+    let mut r = rig("countdown_s = 3\nskip_ready_confirm = true\n");
+    r.until_ready();
+    r.open_tiny();
+    r.click(Role::Button, PLAY_START_LABEL);
+    // The countdown runs on the UI clock: both clocks move together.
+    r.both(3_500_000);
+    r.until_idle();
+    assert_eq!(
+        r.h.state().end_card_view().map(|c| c.seq),
+        Some(1),
+        "{}",
+        r.all_now().join("\n")
+    );
+    r.click(Role::Button, PLAY_START_LABEL);
+    assert!(r.has("endcard", "closed seq=1 by=play"));
+    assert!(r.h.state().countdown().is_some(), "the countdown runs");
+    assert!(r.h.state().end_card_view().is_none());
+    let all = r.all_now();
+    let closed = all
+        .iter()
+        .position(|l| l == "endcard closed seq=1 by=play")
+        .unwrap();
+    let start = all
+        .iter()
+        .rposition(|l| l.starts_with("countdown start "))
+        .unwrap();
+    assert!(closed < start, "{all:?}");
 }
 
 /// AC 3: a new song closes it `by=song`; a banner shown while it is up

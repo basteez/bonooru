@@ -64,7 +64,8 @@ pub fn verdict(actual_us: u64, expected_us: u64) -> Verdict {
     if d <= ON_TIME_US {
         return Verdict::OnTime;
     }
-    let tenths = (d.saturating_add(50_000) / 100_000).max(2);
+    // Above 150 ms the rounding gives at least 2 tenths.
+    let tenths = d.saturating_add(50_000) / 100_000;
     if actual_us > expected_us {
         Verdict::Late(tenths)
     } else {
