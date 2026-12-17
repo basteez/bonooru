@@ -55,7 +55,7 @@ fn g27_profile_builder_logs_and_keeps_running() {
     let sink = MemorySink::new();
     let logger = Logger::spawn(Box::new(sink.clone()), false, None);
     let log = logger.handle();
-    let bad = BUNDLED.replacen("schema = 3", "schema = 7", 1);
+    let bad = BUNDLED.replacen("schema = 2", "schema = 7", 1);
     let resolved = profile::resolve(
         BUNDLED,
         &[UserFile {
@@ -81,9 +81,9 @@ fn g27_profile_builder_logs_and_keeps_running() {
     assert_eq!(
         profile_lines(&sink),
         vec![
-            "refused file=\"mine.toml\" reason=schema detail=\"schema 7, this version reads 3\""
+            "refused file=\"mine.toml\" reason=schema detail=\"schema 7, this version reads 2\""
                 .to_owned(),
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=bundled file=-"
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=bundled file=-"
                 .to_owned(),
         ]
     );
@@ -159,7 +159,7 @@ fn g27_new_loads_through_the_adapter() {
     assert_eq!(
         profiles::log_lines(&profiles::bundled_only()),
         vec![
-            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=3 source=bundled file=-"
+            "loaded name=\"OoT Switch 2\" game_version=\"1.1.1\" schema=2 source=bundled file=-"
                 .to_owned()
         ]
     );
