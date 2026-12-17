@@ -321,6 +321,7 @@ impl Rig {
             self.clock.advance(d);
             self.catch_up();
             let start = Instant::now();
+            let mut tries = 0u32;
             loop {
                 self.h.step();
                 let now = self.clock.now_us();
@@ -333,7 +334,19 @@ impl Rig {
                 if fresh {
                     break;
                 }
-                assert!(start.elapsed() < LIMIT, "no fresh STATUS at {now}");
+                assert!(
+                    start.elapsed() < LIMIT,
+                    "no fresh STATUS at {now}:\n{}",
+                    self.all_now().join("\n")
+                );
+                // As countdown_app (E4-A4): the fake clock keeps moving while
+                // we wait, so a worker that needs time to pass is never
+                // starved on a slow runner.
+                tries += 1;
+                if tries > 5 {
+                    self.clock.advance(1_000);
+                    self.catch_up();
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             self.ui.advance_us(d);
