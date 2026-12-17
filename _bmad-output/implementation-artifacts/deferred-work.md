@@ -5,8 +5,8 @@
 origin: H.49 bench of 6-6-interruption-banner-and-resume.md (finding F1), 2026-12-14
 location: app/core/src/pipeline/timing.rs (compiled events at 5.0167 s, 5.7667 s and 6.0167 s of app/examples/greensleeves.txt)
 severity: high
-reason: Not a 6.6 change. Story 6.7 must play the reference piece with 0 wrong notes. Hypotheses: a direct button swap (A->R, A->Y) with no release gap, R+stick-up as a note, or a 1-frame modifier lead; details in the 6.6 story's "Deferred out of this story". Target: Story 6.7.
-status: in-progress (Story 6.7: a release gap between different note buttons, `timing.min_gap_other_button_frames` = 1, profile schema 3; closed when H.50 confirms it on the Switch)
+reason: Not a 6.6 change. Story 6.7 must play the reference piece with 0 wrong notes. Hypotheses (after H.50): a phase effect between the play start and the game's frames or the HID poll, the 1-frame states under the U7 2-frame minimum, or R+stick-up reached by a swap; the direct-swap hypothesis is not confirmed. Details in #80. Target: not Epic 6.
+status: open, out of Epic 6: GitHub issue #80 (https://github.com/basteez/bonooru/issues/80). Story 6.7 tried a release gap between different note buttons; H.50 (2026-12-17) showed it does not fix DW-1 (the pre-fix build plays the swap probe fine; which note drops depends on the start position), so it was removed from PR #79. A.1 stays not run, blocked by #80.
 
 ### DW-2: A controller reboot after a no_status watchdog is seen only at the next Play
 
