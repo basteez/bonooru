@@ -103,7 +103,7 @@ development_status:
   epic-6-retrospective: done
 
   epic-7: in-progress
-  7-0-bench-spike-reproduce-the-dropped-notes-issue-80: ready-for-dev
+  7-0-bench-spike-reproduce-the-dropped-notes-issue-80: in-progress  # Part A done (PR draft); Part B (owner bench) pending
   7-1-timeline-export-and-measurement-tooling: backlog
   7-2-timing-tests-on-the-main-os: backlog
   7-3-cross-os-timing-and-playback-soak: backlog

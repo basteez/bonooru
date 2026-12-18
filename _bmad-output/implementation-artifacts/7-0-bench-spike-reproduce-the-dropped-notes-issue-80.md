@@ -1,6 +1,10 @@
+---
+baseline_commit: a6d2ede0ba59817468851d6b740387738c0eda10
+---
+
 # Story 7.0: Bench spike - reproduce the dropped notes (issue #80)
 
-Status: ready-for-dev
+Status: in-progress
 
 <!-- Created 2026-12-18 by gds-create-story (non-interactive run): every choice the owner was not asked about is listed under "Decisions" with its reason. -->
 
@@ -27,31 +31,31 @@ so that the fix is built on a cause, not a guess (Epic 6 retrospective, E6-A1).
 
 Part A (agent, before the bench)
 
-- [ ] 1. Timeline generator, bench-only (AC 1, 2; D1, D2, D3)
-  - [ ] 1.1 Create the standalone crate `spikes/dw1/gen/` (package `dw1-gen`, an empty `[workspace]` table so it is not part of any workspace, `rust-toolchain.toml` with the same pin as `app/rust-toolchain.toml`). Dependencies by path only: `ocb-core = { path = "../../../app/core" }`; `ocb-dev = { path = "../../../app/tools/ocb-dev" }` as a dev-dependency for the parse check. No new crates.io dependency (E5-A2: record "no new crate" and that `app/Cargo.lock` is unchanged). Commit the crate's own `Cargo.lock`. Add `spikes/dw1/gen/target/` to the root `.gitignore`.
-  - [ ] 1.2 The binary reads `app/examples/greensleeves.txt` and `app/profiles/oot-switch2-1.1.1.toml` and compiles exactly like the app: `score::text::parse` → the score (tempo 100 %, no manual transpose) → `pipeline::mono` → `pipeline::fit(&line, &FitInput { score_transpose: score.transpose, manual: None }, &profile)` → `pipeline::compile`. Mirror `app/gui/src/song.rs` `build_with` (and `from_cursor` for D4) in a few lines; do not import or change `ocb-app`.
-  - [ ] 1.3 The `modifier_lead_frames = 2` variant: `ocb_core::profile::with_timing(text, TimingField::ModifierLeadFrames, 2)` on the bundled profile text, then `profile::parse`. Nothing else changes.
-  - [ ] 1.4 Offsets (D2): for each variant write one CSV per offset δ ∈ {0, 4000, 8000, 12000} µs; the rows are byte-identical to `Timeline::to_csv()`, only the `# start_lead_us:` line becomes `lead_us + δ`. Add a first comment line naming the variant, offset, source commit and generator command.
-  - [ ] 1.5 Also write the cursor slice of D4 (`from_us = 2_990_000`, `modifier_lead_frames = 1`, δ = 0).
-  - [ ] 1.6 Write a listening sheet per variant (`notes-mlf1.md`, `notes-mlf2.md`): note index, START-relative time (`t_us + lead_us`, in s with 3 decimals), bar, sounding pitch name, fingering (button/dpad/stick), and a marker on the two phrases of issue #80 (around 0:05-0:07 and 0:17-0:19 of START-relative time; confirm the exact indexes from the CSV).
-  - [ ] 1.7 Output folder `spikes/dw1/timelines/` (committed; regenerate, do not edit by hand, as the other `spikes/samples/` folders). File names: `greensleeves-mlf1-plus00ms.csv`, `…-plus04ms.csv`, `…-plus08ms.csv`, `…-plus12ms.csv`, the same for `mlf2`, and `greensleeves-mlf1-cursor2990.csv`.
-- [ ] 2. Generator tests (`cargo test` in `spikes/dw1/gen/`, no hardware) (AC 1, 2)
-  - [ ] 2.1 Every committed CSV equals the generator's fresh output (drift check).
-  - [ ] 2.2 Every committed CSV parses with `ocb_dev::timeline::parse` (allow-list, END last, < 2^31), and its `lead_us` is 500 000 + δ.
-  - [ ] 2.3 The `mlf1` timeline contains the issue #80 excerpt: the eight rows at 4.5000, 4.5167, 5.0167, 5.7500, 5.7667, 6.0167, 6.5000, 6.5167 s with the states the issue describes (decode the bytes, do not compare against prose only). If the times in the issue are START-relative (`t_us + lead`) and not `t_us`, say which in the test and in the README. If the excerpt does NOT match, stop and report it: the spike would not be streaming what the app streams.
-  - [ ] 2.4 The `mlf1` timeline has 72 events (the pre-fix count from H.50). A different count is reported, not "fixed".
-  - [ ] 2.5 The `mlf2` timeline differs from `mlf1` only in the modifier-lead rows (assert which ones move, by one frame); the note-button press times are the same.
-  - [ ] 2.6 Red proofs (E3-A2, E4-A3, E5-A3): one per test (mutate the generator or a committed CSV, see an assertion failure, restore). Use `tools/red-proof.sh` if it can run a crate outside `app/`; otherwise do the same steps by hand and list each in the Debug Log with the mutation and the failing assertion.
-- [ ] 3. Bench documentation (AC 1-3)
-  - [ ] 3.1 `spikes/dw1/README.md`: purpose (issue #80, E6-A1, no fix here), how to regenerate, how to run each row, the empty results table (below, "Run table"), and the analysis rules (below, "Reading the table").
-  - [ ] 3.2 Add `spikes/dw1/` (generator, timelines, README) to the index in `spikes/README.md`.
-  - [ ] 3.3 Add row **H.51** to `docs/test-plan.md` › "Hardware-in-the-loop checks" (after H.50): the spike's bench, rig, steps in short, result `NOT RUN` until the bench.
-- [ ] 4. Gates before the checklist (foreground only)
-  - [ ] 4.1 `cargo build --release -p ocb-dev` in `app/` (the bench binary `app/target/release/ocb-dev`); `cargo build --release` of the app too, for the C0 control (`app/target/release/bonooru`).
-  - [ ] 4.2 `cargo test` and `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` in `spikes/dw1/gen/`.
-  - [ ] 4.3 `git diff --stat main -- app/ firmware/` is empty (AC 1 "no app code"); `app/Cargo.lock` unchanged.
-  - [ ] 4.4 No recordings, screenshots or WAVs staged (`spikes/recordings/` stays git-ignored).
-- [ ] 5. Commit (GPG-signed), push, open the PR (plain-prose title and body that say the bench part is pending); return the owner's bench checklist (Italian, numbered, short) built from "Bench checklist" below.
+- [x] 1. Timeline generator, bench-only (AC 1, 2; D1, D2, D3)
+  - [x] 1.1 Create the standalone crate `spikes/dw1/gen/` (package `dw1-gen`, an empty `[workspace]` table so it is not part of any workspace, `rust-toolchain.toml` with the same pin as `app/rust-toolchain.toml`). Dependencies by path only: `ocb-core = { path = "../../../app/core" }`; `ocb-dev = { path = "../../../app/tools/ocb-dev" }` as a dev-dependency for the parse check. No new crates.io dependency (E5-A2: record "no new crate" and that `app/Cargo.lock` is unchanged). Commit the crate's own `Cargo.lock`. Add `spikes/dw1/gen/target/` to the root `.gitignore`.
+  - [x] 1.2 The binary reads `app/examples/greensleeves.txt` and `app/profiles/oot-switch2-1.1.1.toml` and compiles exactly like the app: `score::text::parse` → the score (tempo 100 %, no manual transpose) → `pipeline::mono` → `pipeline::fit(&line, &FitInput { score_transpose: score.transpose, manual: None }, &profile)` → `pipeline::compile`. Mirror `app/gui/src/song.rs` `build_with` (and `from_cursor` for D4) in a few lines; do not import or change `ocb-app`.
+  - [x] 1.3 The `modifier_lead_frames = 2` variant: `ocb_core::profile::with_timing(text, TimingField::ModifierLeadFrames, 2)` on the bundled profile text, then `profile::parse`. Nothing else changes.
+  - [x] 1.4 Offsets (D2): for each variant write one CSV per offset δ ∈ {0, 4000, 8000, 12000} µs; the rows are byte-identical to `Timeline::to_csv()`, only the `# start_lead_us:` line becomes `lead_us + δ`. Add a first comment line naming the variant, offset, source commit and generator command.
+  - [x] 1.5 Also write the cursor slice of D4 (`from_us = 2_990_000`, `modifier_lead_frames = 1`, δ = 0).
+  - [x] 1.6 Write a listening sheet per variant (`notes-mlf1.md`, `notes-mlf2.md`): note index, START-relative time (`t_us + lead_us`, in s with 3 decimals), bar, sounding pitch name, fingering (button/dpad/stick), and a marker on the two phrases of issue #80 (around 0:05-0:07 and 0:17-0:19 of START-relative time; confirm the exact indexes from the CSV).
+  - [x] 1.7 Output folder `spikes/dw1/timelines/` (committed; regenerate, do not edit by hand, as the other `spikes/samples/` folders). File names: `greensleeves-mlf1-plus00ms.csv`, `…-plus04ms.csv`, `…-plus08ms.csv`, `…-plus12ms.csv`, the same for `mlf2`, and `greensleeves-mlf1-cursor2990.csv`.
+- [x] 2. Generator tests (`cargo test` in `spikes/dw1/gen/`, no hardware) (AC 1, 2)
+  - [x] 2.1 Every committed CSV equals the generator's fresh output (drift check).
+  - [x] 2.2 Every committed CSV parses with `ocb_dev::timeline::parse` (allow-list, END last, < 2^31), and its `lead_us` is 500 000 + δ.
+  - [x] 2.3 The `mlf1` timeline contains the issue #80 excerpt: the eight rows at 4.5000, 4.5167, 5.0167, 5.7500, 5.7667, 6.0167, 6.5000, 6.5167 s with the states the issue describes (decode the bytes, do not compare against prose only). If the times in the issue are START-relative (`t_us + lead`) and not `t_us`, say which in the test and in the README. If the excerpt does NOT match, stop and report it: the spike would not be streaming what the app streams.
+  - [x] 2.4 The `mlf1` timeline has 72 events (the pre-fix count from H.50). A different count is reported, not "fixed".
+  - [x] 2.5 The `mlf2` timeline differs from `mlf1` only in the modifier-lead rows (assert which ones move, by one frame); the note-button press times are the same.
+  - [x] 2.6 Red proofs (E3-A2, E4-A3, E5-A3): one per test (mutate the generator or a committed CSV, see an assertion failure, restore). Use `tools/red-proof.sh` if it can run a crate outside `app/`; otherwise do the same steps by hand and list each in the Debug Log with the mutation and the failing assertion.
+- [x] 3. Bench documentation (AC 1-3)
+  - [x] 3.1 `spikes/dw1/README.md`: purpose (issue #80, E6-A1, no fix here), how to regenerate, how to run each row, the empty results table (below, "Run table"), and the analysis rules (below, "Reading the table").
+  - [x] 3.2 Add `spikes/dw1/` (generator, timelines, README) to the index in `spikes/README.md`.
+  - [x] 3.3 Add row **H.51** to `docs/test-plan.md` › "Hardware-in-the-loop checks" (after H.50): the spike's bench, rig, steps in short, result `NOT RUN` until the bench.
+- [x] 4. Gates before the checklist (foreground only)
+  - [x] 4.1 `cargo build --release -p ocb-dev` in `app/` (the bench binary `app/target/release/ocb-dev`); `cargo build --release` of the app too, for the C0 control (`app/target/release/bonooru`).
+  - [x] 4.2 `cargo test` and `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` in `spikes/dw1/gen/`.
+  - [x] 4.3 `git diff --stat main -- app/ firmware/` is empty (AC 1 "no app code"); `app/Cargo.lock` unchanged.
+  - [x] 4.4 No recordings, screenshots or WAVs staged (`spikes/recordings/` stays git-ignored).
+- [x] 5. Commit (GPG-signed), push, open the PR (plain-prose title and body that say the bench part is pending); return the owner's bench checklist (Italian, numbered, short) built from "Bench checklist" below.
 
 Part B (owner, at the bench)
 
@@ -181,10 +185,47 @@ Part C (agent, after the bench)
 
 ### Agent Model Used
 
+Claude Opus 5.5 (gds-dev-story, non-interactive, Part A only)
+
 ### Debug Log References
+
+- The generator could not resolve `serde = "=1.0.229"` from crates.io (that version is yanked); the crate's `Cargo.lock` was seeded from `app/Cargo.lock` and pruned by cargo, so it pins exactly the versions the app uses. Every package in `spikes/dw1/gen/Cargo.lock` is also in `app/Cargo.lock` except `dw1-gen` itself (E5-A2: no new crate). `app/Cargo.lock` unchanged.
+- Red proofs (E3-A2, E4-A3, E5-A3), `tools/red-proof.sh --cargo-dir spikes/dw1/gen --spec <spec>`: 5 of 5 as expected, .rs checksums matched.
+
+| Proof | Test | Mutation | Result |
+|---|---|---|---|
+| R1-drift | `dw1_committed_files_match_the_generator` | `timelines/greensleeves-mlf1-plus04ms.csv`: `# start_lead_us: 504000` → `504001` | RED: `assertion left == right failed: greensleeves-mlf1-plus04ms.csv differs from the generator` (tests/timelines.rs:40) |
+| R2-parse-lead | `dw1_committed_csvs_parse_with_ocb_dev` | `timelines/greensleeves-mlf2-plus08ms.csv`: `# start_lead_us: 508000` → `508001` | RED: `assertion left == right failed: greensleeves-mlf2-plus08ms.csv: lead` (tests/timelines.rs:81) |
+| R3-excerpt | `dw1_mlf1_contains_the_issue_80_excerpt` | `timelines/greensleeves-mlf1-plus00ms.csv`: `5016667,2000088000808000` → `5016667,2400088000808000` (A held with R) | RED: `assertion left == right failed: event at t_us 5016667` (tests/timelines.rs:138) |
+| R4-count | `dw1_mlf1_has_72_events` | `timelines/greensleeves-mlf1-plus00ms.csv`: row `5750000,0000088080808000` deleted | RED: `assertion left == right failed` (tests/timelines.rs:177) |
+| R5-mlf2 | `dw1_mlf2_moves_only_the_modifier_lead_rows` | `gen/src/lib.rs`: `if mlf == 1 {` → `if mlf <= 2 {` (mlf2 compiled with the bundled lead) | RED: `assertion left == right failed` (tests/timelines.rs:191) |
+
+- `cargo build --release` in `app/` prints a local `rust-objcopy` warning (stripping debug info fails: `libLLVM.dylib` missing in the 1.100.0 toolchain install); the binaries are built. Not related to this story.
 
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created (2026-12-18).
+- Part A done (2026-12-18). `spikes/dw1/gen/` (`dw1-gen`) compiles the bundled Greensleeves like the app (`example` → `build_with`, `from_cursor`) and writes 9 CSVs and 2 listening sheets into `spikes/dw1/timelines/`. Tests: drift, `ocb-dev` parse + lead `500000 + δ` + rows byte-identical to `to_csv()`, the issue #80 excerpt decoded from the bytes, 72 events, `mlf2` vs `mlf1`.
+- The issue #80 excerpt matches: its times are timeline `t_us` (START-relative +0.5 s, i.e. 5.0 to 7.0 s). `mlf1` has 72 events.
+- Finding F1 (issue prose, not the excerpt): the second phrase (16.5 to 18.5 s) repeats only the first six excerpt rows (B5 G5 A5 B5 with both swaps); its C6 is Y + D-pad up, not X + stick down. Pinned in the test and stated in `spikes/dw1/README.md`.
+- Finding F2: `mlf2` is not "only the modifier-lead rows move" in raw `t_us`: the song offset grows by one frame, so every press and release is 16.7 ms later relative to START; in song time the presses are unchanged and only the modifier-change rows move one frame earlier. The test asserts it in song time; the README tells the bench reader that an `mlf2` row is also "+16.7 ms".
+- Part B (owner bench) and Part C (results, issue #80 comment, DW-1 status, fix story proposal) pending.
 
 ### File List
+
+- `.gitignore` (modified: `spikes/dw1/gen/target/`)
+- `docs/test-plan.md` (modified: row H.51, NOT RUN)
+- `spikes/README.md` (modified: `dw1/` in the index)
+- `spikes/dw1/README.md` (new)
+- `spikes/dw1/gen/Cargo.toml`, `spikes/dw1/gen/Cargo.lock`, `spikes/dw1/gen/rust-toolchain.toml` (new)
+- `spikes/dw1/gen/src/lib.rs`, `spikes/dw1/gen/src/main.rs`, `spikes/dw1/gen/tests/timelines.rs` (new)
+- `spikes/dw1/timelines/greensleeves-mlf1-plus00ms.csv`, `-plus04ms.csv`, `-plus08ms.csv`, `-plus12ms.csv` (new, generated)
+- `spikes/dw1/timelines/greensleeves-mlf2-plus00ms.csv`, `-plus04ms.csv`, `-plus08ms.csv`, `-plus12ms.csv` (new, generated)
+- `spikes/dw1/timelines/greensleeves-mlf1-cursor2990.csv` (new, generated)
+- `spikes/dw1/timelines/notes-mlf1.md`, `spikes/dw1/timelines/notes-mlf2.md` (new, generated)
+- `_bmad-output/implementation-artifacts/7-0-bench-spike-reproduce-the-dropped-notes-issue-80.md` (this file)
+- `_bmad-output/implementation-artifacts/sprint-status.yaml` (7-0 in-progress)
+
+### Change Log
+
+- 2026-12-18: Part A: generator, timelines, listening sheets, README with the empty run table, H.51 row (NOT RUN). Status in-progress (Part B pending).

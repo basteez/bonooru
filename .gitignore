@@ -47,3 +47,6 @@ firmware/.tools/
 
 # App (Cargo)
 app/target/
+
+# Story 7.0 DW-1 generator (standalone crate outside app/)
+spikes/dw1/gen/target/

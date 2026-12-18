@@ -1,0 +1,299 @@
+//! DW-1 bench spike generator (Story 7.0, issue #80, E6-A1).
+//!
+//! Compiles the bundled Greensleeves exactly like the app does when the
+//! owner opens the example and presses Play (`app/gui/src/song.rs`:
+//! `example` → `build_with` at tempo 100 %, no manual transpose; and
+//! `from_cursor` for the cursor slice), then writes:
+//!
+//! - one `ocb-dev` timeline per variant and start offset: the rows are
+//!   byte-identical to `Timeline::to_csv()`, only the `# start_lead_us:`
+//!   line becomes `lead_us + δ` (D2);
+//! - the cursor slice at 2.99 s (D4);
+//! - one listening sheet per variant (note index, START-relative time, bar,
+//!   pitch, fingering, issue #80 phrase markers).
+//!
+//! No app code is changed or imported beyond `ocb-core`.
+
+use std::path::Path;
+use std::process::Command;
+
+use ocb_core::pipeline::{self, Compiled, Fit, FitInput, FitStatus};
+use ocb_core::profile::{self, Profile, TimingField};
+use ocb_core::score::text;
+
+/// The bundled example, as the app embeds it.
+pub const GREENSLEEVES: &str = include_str!("../../../../app/examples/greensleeves.txt");
+/// The bundled profile, as the app embeds it.
+pub const PROFILE: &str = include_str!("../../../../app/profiles/oot-switch2-1.1.1.toml");
+
+/// The start offsets δ in µs (D2).
+pub const OFFSETS_US: [u32; 4] = [0, 4_000, 8_000, 12_000];
+/// The cursor of the H.50 case (D4), song µs.
+pub const CURSOR_FROM_US: u64 = 2_990_000;
+/// The command that regenerates everything, from the repo root.
+pub const GEN_COMMAND: &str = "cargo run --manifest-path spikes/dw1/gen/Cargo.toml";
+/// The repo paths the timelines depend on (for the source commit line).
+pub const SOURCE_PATHS: [&str; 3] = [
+    "app/core",
+    "app/examples/greensleeves.txt",
+    "app/profiles/oot-switch2-1.1.1.toml",
+];
+
+/// The two phrases of issue #80, as timeline-time windows (`t_us`, µs):
+/// 4.5000 to 6.5167 s and the same inputs 12 s later (16.5 to 18.5167 s).
+pub const PHRASES_T_US: [(u32, u32, &str); 2] = [
+    (4_500_000, 6_516_700, "P1 (0:05-0:07)"),
+    (16_500_000, 18_516_700, "P2 (0:17-0:19)"),
+];
+
+/// The bundled profile with `modifier_lead_frames = mlf` (1 is the bundled
+/// value; anything else goes through `profile::with_timing`, as the app's
+/// Timing modal does).
+///
+/// # Panics
+///
+/// If the bundled profile does not parse or `mlf` is rejected.
+#[must_use]
+pub fn profile(mlf: u32) -> Profile {
+    let text = if mlf == 1 {
+        PROFILE.to_owned()
+    } else {
+        profile::with_timing(PROFILE, TimingField::ModifierLeadFrames, mlf)
+            .expect("modifier_lead_frames accepted")
+    };
+    profile::parse(&text).expect("bundled profile parses")
+}
+
+/// The fit of the bundled Greensleeves (`build_with`: tempo 100 % is the
+/// score unchanged, then mono and the fit with no manual shift).
+#[must_use]
+pub fn fit(p: &Profile) -> Fit {
+    let score = text::parse(GREENSLEEVES).score;
+    let line = pipeline::mono(&score.notes);
+    pipeline::fit(
+        &line,
+        &FitInput {
+            score_transpose: score.transpose,
+            manual: None,
+        },
+        p,
+    )
+}
+
+/// The whole song, compiled like the app's Play from the start.
+#[must_use]
+pub fn compile_full(mlf: u32) -> Compiled {
+    let p = profile(mlf);
+    pipeline::compile(&fit(&p), &p)
+}
+
+/// The cursor slice, compiled like the app's `from_cursor`.
+#[must_use]
+pub fn compile_cursor(from_us: u64, mlf: u32) -> Option<Compiled> {
+    let p = profile(mlf);
+    let mut f = fit(&p);
+    f.notes.retain(|n| n.start_us >= from_us);
+    if !f
+        .notes
+        .iter()
+        .any(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
+    {
+        return None;
+    }
+    for n in &mut f.notes {
+        n.start_us = n.start_us.saturating_sub(from_us);
+    }
+    Some(pipeline::compile(&f, &p))
+}
+
+/// The short commit of the last change to [`SOURCE_PATHS`], or `unknown`.
+#[must_use]
+pub fn source_commit(repo: &Path) -> String {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["log", "-1", "--format=%h", "--"])
+        .args(SOURCE_PATHS)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// The `ocb-dev` file: a first comment line naming the run, then
+/// `to_csv()` with only the start lead line changed to `lead_us + delta`.
+///
+/// # Panics
+///
+/// If `to_csv()` does not start with its start lead line.
+#[must_use]
+pub fn timeline_file(c: &Compiled, label: &str, delta_us: u32, source: &str) -> String {
+    let csv = c.timeline.to_csv();
+    let lead_line = format!("# start_lead_us: {}\n", c.timeline.lead_us);
+    let rest = csv
+        .strip_prefix(&lead_line)
+        .expect("to_csv starts with the start lead line");
+    format!(
+        "# dw1 {label}, offset +{} ms (start_lead_us = lead {} + {delta_us}), source {source}, generated by `{GEN_COMMAND}`\n# start_lead_us: {}\n{rest}",
+        delta_us / 1000,
+        c.timeline.lead_us,
+        c.timeline.lead_us + delta_us,
+    )
+}
+
+/// MIDI number to a name with octave (60 = C4).
+#[must_use]
+pub fn pitch_name(p: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let name = NAMES.get(usize::from(p % 12)).copied().unwrap_or("?");
+    format!("{name}{}", i32::from(p / 12) - 1)
+}
+
+/// The bar of each note of the score text, in order (`|` ends a bar; the
+/// first bar of Greensleeves is the one-beat pickup, bar 0).
+#[must_use]
+pub fn bars(score_text: &str) -> Vec<u32> {
+    let mut bar = 0;
+    let mut out = Vec::new();
+    for line in score_text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("tempo") {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            if tok == "|" {
+                bar += 1;
+            } else if tok.starts_with(|c: char| ('A'..='G').contains(&c)) {
+                out.push(bar);
+            }
+        }
+    }
+    out
+}
+
+fn secs(us: u64) -> String {
+    format!("{}.{:03}", us / 1_000_000, (us % 1_000_000 + 500) / 1000)
+}
+
+/// The listening sheet of a variant: one row per press, `START`-relative
+/// time at δ = 0 (`t_us + lead_us`), and for `cursor` the time of the same
+/// note in the cursor slice.
+#[must_use]
+pub fn listening_sheet(
+    c: &Compiled,
+    label: &str,
+    cursor: Option<&Compiled>,
+    source: &str,
+) -> String {
+    let bars = bars(GREENSLEEVES);
+    let lead = u64::from(c.timeline.lead_us);
+    let mut out = format!(
+        "# Listening sheet: Greensleeves, {label}\n\n\
+         Generated by `{GEN_COMMAND}` (source {source}); do not edit by hand.\n\n\
+         One row per press, in play order. `#` is the note index of the `# note` comments in the CSV files (0-based).\n\
+         START-relative time = `t_us + start_lead_us` at offset +0 ms, in seconds; at +4/+8/+12 ms add the offset.\n\
+         Phrase: P1 and P2 are the two phrases of issue #80 (the same inputs, 12 s apart).\n"
+    );
+    if cursor.is_some() {
+        out.push_str(
+            "Cursor 2.99: START-relative time of the same note in `greensleeves-mlf1-cursor2990.csv` (empty: before the cursor, not played).\n",
+        );
+    }
+    out.push_str("\n| # | START-relative (s) | Bar | Pitch | Fingering | Phrase |");
+    if cursor.is_some() {
+        out.push_str(" Cursor 2.99 (s) |");
+    }
+    out.push_str("\n|---|---|---|---|---|---|");
+    if cursor.is_some() {
+        out.push_str("---|");
+    }
+    out.push('\n');
+    for e in &c.timeline.events {
+        let Some(r) = e.note else { continue };
+        let phrase = PHRASES_T_US
+            .iter()
+            .find(|(a, b, _)| (*a..=*b).contains(&e.t_us))
+            .map_or("", |(_, _, n)| n);
+        let bar = bars
+            .get(r.index)
+            .map_or_else(|| "?".to_owned(), u32::to_string);
+        let f = r.fingering;
+        out.push_str(&format!(
+            "| {} | {} | {bar} | {} ({}) | {:?} / dpad {:?} / stick {:?} | {phrase} |",
+            r.index,
+            secs(u64::from(e.t_us) + lead),
+            pitch_name(r.pitch),
+            r.pitch,
+            f.button,
+            f.dpad,
+            f.stick,
+        ));
+        if let Some(cc) = cursor {
+            let t = cc
+                .timeline
+                .events
+                .iter()
+                .filter(|x| x.note.is_some_and(|n| n.index == r.index))
+                .map(|x| secs(u64::from(x.t_us) + u64::from(cc.timeline.lead_us)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(" {t} |"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Every generated file: `(file name, contents)`.
+///
+/// # Panics
+///
+/// If the cursor slice has no note.
+#[must_use]
+pub fn outputs(source: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let full1 = compile_full(1);
+    let full2 = compile_full(2);
+    let cursor = compile_cursor(CURSOR_FROM_US, 1).expect("notes after the cursor");
+    for (mlf, c) in [(1, &full1), (2, &full2)] {
+        for d in OFFSETS_US {
+            files.push((
+                format!("greensleeves-mlf{mlf}-plus{:02}ms.csv", d / 1000),
+                timeline_file(
+                    c,
+                    &format!("greensleeves modifier_lead_frames={mlf}"),
+                    d,
+                    source,
+                ),
+            ));
+        }
+    }
+    files.push((
+        "greensleeves-mlf1-cursor2990.csv".to_owned(),
+        timeline_file(
+            &cursor,
+            "greensleeves modifier_lead_frames=1 cursor from_us=2990000",
+            0,
+            source,
+        ),
+    ));
+    files.push((
+        "notes-mlf1.md".to_owned(),
+        listening_sheet(
+            &full1,
+            "modifier_lead_frames = 1 (bundled profile)",
+            Some(&cursor),
+            source,
+        ),
+    ));
+    files.push((
+        "notes-mlf2.md".to_owned(),
+        listening_sheet(&full2, "modifier_lead_frames = 2", None, source),
+    ));
+    files
+}
