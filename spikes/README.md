@@ -27,6 +27,7 @@ Throwaway experiments, mainly for milestone M2 (ocarina mechanics and timing on 
 | `count_frames.py` | Counts distinct images per second in a screen video (Story 1.4, U10) |
 | `test_count_frames.py` | Tests for `count_frames.py` with synthetic frames (one optional ffmpeg test) |
 | `test_default_profile.py` | Consistency checks on the bundled profile `app/profiles/oot-switch2-1.1.1.toml` (Story 1.5; not a profile loader, replaced by Story 5.1). Python 3.11+: `uv run --python 3.12 --with pytest pytest spikes/test_default_profile.py` |
+| `dw1/` | Story 7.0 bench spike for the dropped notes (issue #80, DW-1): `dw1/gen/` is a standalone Rust generator (outside the `app/` workspace) that compiles the bundled Greensleeves like the app and writes `ocb-dev` timelines at start offsets +0/4/8/12 ms with `modifier_lead_frames` 1 and 2, plus the H.50 cursor slice and listening sheets, into `dw1/timelines/` (committed; regenerate, do not edit by hand). `dw1/README.md` holds the bench steps, the run table and the conclusion. Tests: `cargo test` in `dw1/gen/`, no hardware |
 | `recordings/` | Git-ignored output of `listen_trial.py` and the U10 videos (WAV, CSV, Markdown, video); never committed |
 
 ## `send_2wicc.py`: 2wiCC queue sender
