@@ -1309,6 +1309,8 @@ So that I can tune the app without editing files by hand.
 
 The user plays a loaded song on the console from the cursor or the start, through Play gating, the readiness confirm and the countdown; interruptions show a banner with Resume, and the end card celebrates a finished song. The reference piece plays with 0 wrong notes (A.1).
 
+Closed 2026-12-18 with A.1 deferred: it runs on the bench that closes issue #80 (Epic 6 retrospective; Story 7.0).
+
 ### Story 6.1: Play from start streams the song to the Switch
 
 As the owner,
@@ -1465,6 +1467,27 @@ So that the moment the song plays on the Switch feels complete (A.1).
 
 NFR-04 is confirmed on all three OS with recorded measurements, or restated with the measured numbers; the profile timing margins and `app_timeout_ms` are set from data. Recording uses a capture card or a phone/mic on the console speaker (R10); relative timing is enough because IOI error cancels the fixed capture latency.
 
+### Story 7.0: Bench spike - reproduce the dropped notes (issue #80)
+
+As the owner,
+I want a reliable reproduction of the notes that never sound on the Switch,
+So that the fix is built on a cause, not a guess (Epic 6 retrospective, E6-A1).
+
+**Acceptance Criteria:**
+
+**Given** the Greensleeves passage near 0:06 (issue #80) as an exact `t_us,state` CSV from `Timeline::to_csv`
+**When** `ocb-dev` streams it from start offsets a fraction of a frame apart (for example +0, +4, +8, +12 ms), several runs each
+**Then** a table "offset → dropped notes" is recorded in `spikes/` and in issue #80
+**And** no app code changes in this spike
+
+**Given** the same runs with `modifier_lead_frames = 2`
+**When** they are played
+**Then** their dropped notes are recorded in the same table
+
+**Given** the table
+**When** the spike ends
+**Then** issue #80 names the cause (or the hypotheses left) and the reproduction that a fix story must turn from failing to passing at the bench; A.1 runs on the bench that closes #80
+
 ### Story 7.1: Timeline export and measurement tooling
 
 As the owner,
@@ -1544,6 +1567,39 @@ So that the safety and timing values are tuned, not guessed.
 **When** the owner reviews them
 **Then** the bundled profile's `[timing]` margins are updated
 **And** NFR-04 is marked confirmed in `requirements.md`, or restated with the measured numbers, and roadmap M7 is marked DONE
+
+### Story 7.5: HELLO again after a controller reboot
+
+As the owner,
+I want the app to notice a re-plugged controller at once,
+So that Resume works at the first try after a cable comes loose (DW-2).
+
+**Acceptance Criteria:**
+
+**Given** a play cut by the `no_status` watchdog
+**When** STATUS returns
+**Then** the session sends HELLO again (a sync point, harmless if the controller did not reboot) and a rebooted controller is reported as `ControllerRebooted` before the next Play; no firmware or protocol change
+**And** the simulator tests cover a reboot and a non-reboot return, with red proofs
+
+**Given** the bench (H.49 step 1 setup)
+**When** the controller is unplugged mid-song and plugged back
+**Then** the first Resume plays from the stop point (no `nak PieceAbandoned reason=ControllerRebooted`)
+
+### Story 7.6: Automatic pass of the controller assignment screen
+
+As the owner,
+I want the app to clear the Switch's "press L+R ... press A" screen by itself,
+So that the first note of the first Play after plugging is not lost (DW-3).
+
+**Acceptance Criteria:**
+
+**Given** the bench, before any app code
+**When** the owner tries input sequences right after the boards or the controller are plugged
+**Then** the minimal sequence that reliably clears the screen (the first-input-after-connect quirk), its timing, and what it does when the screen is not there (ocarina out) are recorded in `docs/test-plan.md`
+
+**Given** a fresh controller (first session, or a reboot seen by Story 7.5)
+**When** the first Play after it starts
+**Then** the app sends the recorded sequence once, before the countdown, and logs it; later Plays send nothing extra
 
 ## Epic 8: Set everything up from scratch inside the app (M8)
 
