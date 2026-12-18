@@ -2004,3 +2004,67 @@ fn g3_live_view_tokens() {
     let glow = field("gamepad-control-lit", "glow");
     assert_eq!(colour(glow.split_whitespace().last().unwrap()), lit::GLOW);
 }
+
+/// Story 6.7: `components.end-card` against the theme (DESIGN.md:485–491;
+/// the width, the 52 % centre, the paddings and the gaps are from the mock
+/// `.endcard`).
+#[test]
+fn g3_end_card_tokens() {
+    use theme::components::end_card as ec;
+    let doc = design_md();
+    let lines = frontmatter(&doc);
+    let groups = grouped_section(&lines, "components").unwrap_or_else(|e| panic!("{e}"));
+    let field = |key: &str| -> String {
+        groups
+            .get("end-card")
+            .and_then(|g| g.get(key))
+            .unwrap_or_else(|| panic!("components.end-card.{key} missing in DESIGN.md"))
+            .trim_matches('\'')
+            .to_owned()
+    };
+    let colour = |v: &str| -> egui::Color32 {
+        let name = v
+            .trim()
+            .strip_prefix("{colors.")
+            .and_then(|r| r.strip_suffix('}'))
+            .unwrap_or_else(|| panic!("`{v}` is not a colour reference"));
+        theme::color_tokens()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no colour `{name}`"))
+            .color
+    };
+    assert_eq!(colour(&field("background")), ec::FILL);
+    assert_eq!(colour(&field("foreground")), ec::FOREGROUND);
+    assert_eq!(colour(&field("song-name")), ec::SONG_NAME);
+    assert_eq!(field("title"), "{typography.card-title}");
+    assert_eq!(field("radius"), "{rounded.lg}");
+    assert!((ec::RADIUS - theme::rounded::LG).abs() < f32::EPSILON);
+    let ring = field("ring");
+    let (w, c) = ring.split_once(' ').unwrap();
+    assert_eq!(w, "{spacing.card-inset}");
+    assert_eq!(colour(c), ec::RING_COLOR);
+    assert!((ec::RING - theme::spacing::CARD_INSET).abs() < f32::EPSILON);
+    assert_eq!(ec::DETAIL, theme::INK_SOFT, "`small` in ink-soft");
+    assert_eq!(
+        (ec::WIDTH, ec::TOP_FRACTION),
+        (440.0, 0.52),
+        "`.endcard{{width:440px;top:52%}}`"
+    );
+    assert_eq!(
+        (ec::PADDING_TOP, ec::PADDING_X, ec::PADDING_BOTTOM),
+        (24.0, 30.0, 20.0),
+        "`padding:24px 30px 20px`"
+    );
+    assert_eq!(
+        (ec::TITLE_GAP, ec::DETAIL_GAP, ec::BUTTON_GAP),
+        (4.0, 16.0, 10.0),
+        "h4 margin 4, .d margin 16, .pb margin 0 5"
+    );
+    assert_eq!(
+        (theme::CARD_TITLE.size, theme::CARD_TITLE.weight),
+        (24.0, 700.0)
+    );
+    assert_eq!(ec::TITLE_HEIGHT, 29.0, "24 pt × 1.2, whole points");
+    assert!((theme::SMALL.size - 12.5).abs() < f32::EPSILON);
+}

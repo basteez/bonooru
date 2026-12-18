@@ -409,6 +409,20 @@ impl TextButtonLook {
         }
     }
 
+    /// The parchment pair's outline button (`.pb.out`, Story 6.7: the end
+    /// card's Close): `ink` text in a 1 pt `ink` border, no fill; the
+    /// geometry of [`Self::parchment_ink`].
+    #[must_use]
+    pub fn parchment_outline() -> Self {
+        use theme::components::parchment_button as pb;
+        Self {
+            border: Some((pb::BORDER, pb::FILL)),
+            fill: None,
+            foreground: pb::FILL,
+            ..Self::parchment_ink()
+        }
+    }
+
     /// An example chip (`.chips span`): `ink` text in a 1 pt `note` pill.
     #[must_use]
     pub fn example_chip() -> Self {

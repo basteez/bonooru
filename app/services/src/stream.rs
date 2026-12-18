@@ -173,6 +173,10 @@ pub struct PlayEnd {
     pub id: u64,
     /// How it ended.
     pub reason: PlayEndReason,
+    /// The worker-clock time from START sent to the end (Story 6.7 D2):
+    /// `Some` only for [`PlayEndReason::Done`] (the app subtracts the START
+    /// lead to get the played duration for the end card).
+    pub elapsed_us: Option<u64>,
 }
 
 /// What the snapshot says about playback. The app compares ids: a play

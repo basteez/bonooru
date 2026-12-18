@@ -640,3 +640,48 @@ fn c51_song_offset_us() {
     q.timing.modifier_lead_frames = 1;
     assert_eq!(ocb_core::pipeline::song_offset_us(&q), 16_667);
 }
+
+/// C.53 (Story 6.7, A.1): the 1-minute reference piece
+/// (`reference-1min.txt`): 99 notes, all 19 pitches, auto shift 0, no
+/// official song, nothing too short, against its committed timeline.
+#[test]
+fn c53_reference_1min_golden() {
+    let src = std::fs::read_to_string(fixtures().join("reference-1min.txt")).unwrap();
+    let parsed = text::parse(&src);
+    assert_eq!(parsed.errors, vec![]);
+    let p = oot();
+    let fit = pipeline::fit(
+        &pipeline::mono(&parsed.score.notes),
+        &FitInput {
+            score_transpose: parsed.score.transpose,
+            manual: None,
+        },
+        &p,
+    );
+    assert_eq!(fit.auto_shift, 0);
+    let c = pipeline::compile(&fit, &p);
+    assert_eq!(c.report.played, 99);
+    assert!(c.report.too_short.is_empty(), "{:?}", c.report);
+    assert!(c.report.songs.is_empty(), "{:?}", c.report.songs);
+    let mut seen: Vec<u8> = c
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.note.map(|r| r.pitch))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, (71..=89).collect::<Vec<u8>>(), "all 19 pitches");
+    let csv = c.timeline.to_csv();
+    let path = fixtures().join("reference-1min.timeline.csv");
+    if std::env::var_os("OCB_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, &csv).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        committed, csv,
+        "the 1-minute reference timeline changed: review it, then OCB_WRITE_FIXTURES=1"
+    );
+}

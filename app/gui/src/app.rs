@@ -20,6 +20,7 @@ use ocb_services::worker::{
 use raw_window_handle::HasWindowHandle as _;
 
 use crate::countdown::{self, Countdown, Phase as CountdownPhase};
+use crate::endcard::{self, EndCard};
 use crate::gamepad::{self, KeysOff, KeysOn, Pad, PadKey, Release, Target};
 use crate::gating::{self, FirmwareWatch, Gate, GateTracker};
 use crate::interruption::{self, Banner, BannerKind, Cause, CloseBy};
@@ -35,6 +36,7 @@ use crate::song::{self, Song};
 use crate::song::{Settings, SongEdit};
 use crate::stop::{self, CommandResult, StopSource};
 use crate::ui::bottom_bar::PlayButtonView;
+use crate::ui::end_card::EndCardView;
 use crate::ui::gamepad::{LiveView, PadInput, Variant, panel_id, view_of};
 use crate::ui::keyboard::{self, FrameKeys, Shortcut};
 use crate::ui::main_screen::SongView;
@@ -415,6 +417,17 @@ pub struct App {
     /// While [`Playback::Settling`]: the worker's end (logged at idle) and
     /// when the settle began (UI clock).
     settle: Option<(ocb_services::stream::PlayEnd, Duration)>,
+    /// The end-of-song card up, if any (Story 6.7), named by its seq.
+    end_card: Option<EndCard>,
+    /// The last end card seq.
+    endcard_seq: u64,
+    /// The pointer was over the card in the last `ui()` pass (written by
+    /// `ui()`, read and cleared by `App::logic`: with no `ui()` pass, as
+    /// with the window hidden, the card counts as not hovered).
+    endcard_hovered: bool,
+    /// The delay last passed to `request_repaint_after` for the card's
+    /// timeout (test hook, [`App::end_card_wake`]).
+    endcard_wake: Option<Duration>,
 }
 
 impl App {
@@ -589,6 +602,10 @@ impl App {
             countdown_wake: None,
             play_run: None,
             settle: None,
+            end_card: None,
+            endcard_seq: 0,
+            endcard_hovered: false,
+            endcard_wake: None,
         }
     }
 
@@ -1084,9 +1101,121 @@ impl App {
         self.banner.as_ref()
     }
 
+    /// The end card up, if any (Story 6.7; test hook, read only): its seq,
+    /// song, detail, time left and hover state.
+    #[must_use]
+    pub fn end_card_view(&self) -> Option<&EndCard> {
+        self.end_card.as_ref()
+    }
+
+    /// The delay last asked for the end card's timeout (Story 6.7; test
+    /// hook): the time it has left, asked again on every `logic` pass.
+    #[must_use]
+    pub fn end_card_wake(&self) -> Option<Duration> {
+        self.endcard_wake
+    }
+
+    /// Closes the end card up, if any, with its `endcard closed` line.
+    fn close_end_card(&mut self, by: endcard::CloseBy) {
+        if let Some(c) = self.end_card.take() {
+            self.log.log("endcard", endcard::closed_line(c.seq, by));
+        }
+        self.endcard_wake = None;
+    }
+
+    /// Shows the end card for the run that just ended `Done` (Story 6.7
+    /// D2, D3): the played time is the worker's `elapsed_us` minus the
+    /// timeline's START lead, the expected one the run's END `t_us`.
+    fn show_end_card(&mut self, run: &PlayRun, elapsed_us: Option<u64>) {
+        let actual = elapsed_us.map(|e| e.saturating_sub(u64::from(run.lead_us)));
+        let expected = run.events.last().map_or(0, |e| u64::from(e.t_us));
+        let notes = endcard::notes_played(&run.events);
+        let song = self
+            .song
+            .as_ref()
+            .map_or_else(String::new, |s| s.display_name().to_owned());
+        self.endcard_seq += 1;
+        let card = EndCard::new(
+            self.endcard_seq,
+            run.id,
+            song,
+            endcard::detail(actual, expected, notes),
+            run.from,
+            micros(self.clock.now()),
+        );
+        self.log.log(
+            "endcard",
+            endcard::shown_line(&card, actual, expected, notes),
+        );
+        self.end_card = Some(card);
+        self.endcard_hovered = false;
+        self.ctx.request_repaint();
+    }
+
+    /// The card's timer (Story 6.7 D3, E4-A5; first pass of `logic`, so a
+    /// hidden window still closes it): the time since the last pass counts
+    /// unless the last `ui()` pass saw the pointer over it; expired, it
+    /// closes `by=timeout`; else the next repaint is asked for when it
+    /// would expire (no busy repaint).
+    fn endcard_drain(&mut self, ctx: &Context) {
+        let hovered = std::mem::take(&mut self.endcard_hovered);
+        let now = micros(self.clock.now());
+        let Some(card) = self.end_card.as_mut() else {
+            self.endcard_wake = None;
+            return;
+        };
+        if card.tick(now, hovered) {
+            self.close_end_card(endcard::CloseBy::Timeout);
+            return;
+        }
+        // While hovered, a short wake (review 1 L10): the hover is only
+        // known from `ui()`, so a window hidden with the pointer over the
+        // card bills at most `HOVER_WAKE_US` of the gap as hovered.
+        let left = Duration::from_micros(card.wake_us());
+        self.endcard_wake = Some(left);
+        ctx.request_repaint_after(left);
+    }
+
+    /// Play again (Story 6.7 D3, E5-A4): the finished run's Play through
+    /// [`App::request_play`] with `trigger=again`; accepted and started (a
+    /// confirm, a countdown or a play under way), the card closes
+    /// `by=again`; refused, it stays.
+    fn endcard_again(&mut self, seq: u64) {
+        let Some(card) = self.end_card.take() else {
+            return;
+        };
+        // Only the card drawn (E5-A4; the caller already filtered on it).
+        if !card.acts_on(seq) {
+            self.end_card = Some(card);
+            return;
+        }
+        let from = card.again;
+        // Accepted means started (Story 6.7 review 1 M1): `request_play`
+        // returns true when it handed the Play to `begin_play`, which can
+        // still refuse (or the worker can refuse the send) with nothing
+        // started; the card then stays.
+        if self.request_play(from, PlayTrigger::Again) && self.play_started() {
+            self.log.log(
+                "endcard",
+                endcard::closed_line(card.seq, endcard::CloseBy::Again),
+            );
+            self.endcard_wake = None;
+        } else {
+            self.end_card = Some(card);
+        }
+    }
+
+    /// Whether a Play sequence is under way: the readiness confirm open, a
+    /// countdown running or a play not idle.
+    fn play_started(&self) -> bool {
+        self.confirm.is_some() || self.countdown.is_some() || self.playback != Playback::Idle
+    }
+
     /// Shows a new banner (Story 6.6 D8): the one up, if any, closes
-    /// `by=replaced`; one `banner shown` line.
+    /// `by=replaced`; one `banner shown` line. An end card up closes
+    /// `by=banner` first (Story 6.7).
     fn show_banner(&mut self, kind: BannerKind) {
+        self.close_end_card(endcard::CloseBy::Banner);
         self.close_banner(CloseBy::Replaced);
         self.banner_seq += 1;
         let b = Banner {
@@ -1253,8 +1382,10 @@ impl App {
                     self.roll_song = Some(RollSong::new(&song, &self.profile.profile));
                     self.song = Some(*song);
                     self.song_generation = generation;
-                    // A new song: the banner about the old one closes.
+                    // A new song: the banner and the end card about the
+                    // old one close.
                     self.close_banner(CloseBy::Song);
+                    self.close_end_card(endcard::CloseBy::Song);
                     // A new song: the view, the cursor and the settings
                     // start over (Story 5.10: Auto, 100 %).
                     self.roll_view = RollView::default();
@@ -1444,15 +1575,22 @@ impl App {
             self.log.log("play", play::refused_line(r, from, trigger));
             return false;
         }
-        if trigger == PlayTrigger::Resume {
-            // `begin_play`'s own check, before the banner closes (review 1
-            // M1): a Resume refused for a slice that would drop a note
-            // leaves the banner up with its cause, fix and Resume.
-            if self.slice_too_short(self.play_cursor_start_us()) {
+        if matches!(trigger, PlayTrigger::Resume | PlayTrigger::Again) {
+            // `begin_play`'s own check, before the banner or the end card
+            // closes (Story 6.6 review 1 M1, Story 6.7 review 1 M1): a
+            // Resume or a Play again refused for a slice that would drop a
+            // note leaves the banner or the card up.
+            let from_us = match from {
+                PlayFrom::Cursor => self.play_cursor_start_us(),
+                PlayFrom::Start => 0,
+            };
+            if self.slice_too_short(from_us) {
                 self.log
                     .log("play", play::refused_line(Refused::TooShort, from, trigger));
                 return false;
             }
+        }
+        if trigger == PlayTrigger::Resume {
             self.close_banner(CloseBy::Resume);
         }
         if self.settings_file.values.skip_ready_confirm {
@@ -1550,8 +1688,10 @@ impl App {
         if from == PlayFrom::Cursor {
             self.cursor_taken();
         }
-        // A Play that starts closes a banner still up (Story 6.6 AC 9).
+        // A Play that starts closes a banner still up (Story 6.6 AC 9), and
+        // the end card (Story 6.7).
         self.close_banner(CloseBy::Play);
+        self.close_end_card(endcard::CloseBy::Play);
         self.countdown_seq += 1;
         let mut c = Countdown {
             seq: self.countdown_seq,
@@ -1747,8 +1887,10 @@ impl App {
             play::requested_line(id, from, from_us, trigger, n, lead_us, result.as_str()),
         );
         if result == CommandResult::Queued {
-            // A Play that starts closes a banner still up (Story 6.6 AC 9).
+            // A Play that starts closes a banner still up (Story 6.6 AC 9),
+            // and the end card (Story 6.7).
             self.close_banner(CloseBy::Play);
+            self.close_end_card(endcard::CloseBy::Play);
             // Only a Play on its way stops the preview (review 2026-11-30).
             self.preview_stop(StopReason::Play);
             // A preview stop already on its way must not move the cursor
@@ -1764,6 +1906,7 @@ impl App {
                 offset_us,
                 events: timed,
                 held_t: 0,
+                lead_us,
             });
         }
     }
@@ -1825,6 +1968,7 @@ impl App {
                 Some(play::stalled_line(id)),
                 show.then_some(Cause::Worker),
                 true,
+                None,
             );
             return;
         }
@@ -1837,7 +1981,7 @@ impl App {
         // (H.48 triage): an end first seen after the ACK settled at once.
         let (end, waited, by) = if let Playback::Settling { .. } = self.playback {
             let Some((end, since)) = self.settle else {
-                self.play_idle_with(None, None, None, false);
+                self.play_idle_with(None, None, None, false, None);
                 return;
             };
             let waited = now.saturating_sub(since);
@@ -1873,7 +2017,13 @@ impl App {
             .log("play", play::settled_line(id, micros(waited), by));
         let cause = interruption::cause_of_end(&end.reason);
         let stopped = end.reason == ocb_services::stream::PlayEndReason::Stopped;
-        self.play_idle_with(Some(id), Some(play::idle_line(&end)), cause, stopped);
+        self.play_idle_with(
+            Some(id),
+            Some(play::idle_line(&end)),
+            cause,
+            stopped,
+            Some(&end),
+        );
     }
 
     /// The play is over for the app (Story 6.5, 6.6 D6): its `idle` line
@@ -1887,12 +2037,25 @@ impl App {
         line: Option<String>,
         cause: Option<Cause>,
         stopped: bool,
+        end: Option<&ocb_services::stream::PlayEnd>,
     ) {
         let run = self.play_run.take();
         self.playback = Playback::Idle;
         self.settle = None;
         if let Some(line) = line {
             self.log.log("play", line);
+        }
+        // Story 6.7: a `Done` naming the app's run shows the end card,
+        // after `play idle` (E5-A4: a stale id shows none).
+        if let (Some(end), Some(run)) = (end, run.as_ref())
+            && endcard::shows_card(
+                end.reason == ocb_services::stream::PlayEndReason::Done,
+                end.id,
+                run.id,
+                id,
+            )
+        {
+            self.show_end_card(run, end.elapsed_us);
         }
         let end_us = self.song_end_us();
         let point = run
@@ -1982,7 +2145,13 @@ impl App {
             );
             let cause = interruption::cause_of_end(&end.reason);
             let stopped = end.reason == ocb_services::stream::PlayEndReason::Stopped;
-            self.play_idle_with(Some(id), Some(play::idle_line(&end)), cause, stopped);
+            self.play_idle_with(
+                Some(id),
+                Some(play::idle_line(&end)),
+                cause,
+                stopped,
+                Some(&end),
+            );
             return;
         }
         // `Stopping`: the user's STOP; else the worker is the cause.
@@ -1995,6 +2164,7 @@ impl App {
             Some(play::worker_gone_line(id)),
             show.then_some(Cause::Worker),
             true,
+            None,
         );
     }
 
@@ -2879,6 +3049,8 @@ impl eframe::App for App {
             self.play_drain();
             // The countdown ticks, cancels or starts the Play (Story 6.4).
             self.countdown_drain(ctx);
+            // The end card's timer (Story 6.7, E4-A5).
+            self.endcard_drain(ctx);
         }
         // The gamepad's blur, tap timer and send also run when the window is
         // hidden: eframe then calls `logic` only and drops the window's
@@ -3022,9 +3194,16 @@ impl eframe::App for App {
                         details: true,
                     },
                 });
+                // The end card (Story 6.7): drawn with its seq.
+                let end_card_view = self.end_card.as_ref().map(|c| EndCardView {
+                    seq: c.seq,
+                    song: &c.song,
+                    detail: &c.detail,
+                });
                 let song_view = SongView {
                     song: self.song.as_ref(),
                     banner: banner_view,
+                    end_card: end_card_view,
                     hovering,
                     custom_profile: custom,
                     roll: self.roll_song.as_ref(),
@@ -3058,6 +3237,8 @@ impl eframe::App for App {
                     gear_locked: playing,
                 };
                 let out = main_screen::show_with(ui, &leds, &gate, &view, &song_view);
+                // Read by `App::logic` (Story 6.7: the timer pauses).
+                self.endcard_hovered = out.note_view.endcard_hovered;
                 if first_pass {
                     if let Some(path) = dropped.filter(|_| !self.any_dialog_open()) {
                         if playing {
@@ -3123,6 +3304,15 @@ impl eframe::App for App {
                     if let Some(seq) = out.note_view.details.filter(|s| self.play_banner(*s)) {
                         self.banner_details(seq);
                     }
+                    // The end card's Close names the card it was drawn
+                    // with (Story 6.7, E5-A4).
+                    if out
+                        .note_view
+                        .endcard_close
+                        .is_some_and(|s| endcard::acts_on(self.end_card.as_ref(), s))
+                    {
+                        self.close_end_card(endcard::CloseBy::Close);
+                    }
                     if let Some(roll) = out.note_view.roll {
                         self.roll_view = roll.view;
                         if let Some(t) = roll.cursor.filter(|_| !busy) {
@@ -3176,6 +3366,16 @@ impl eframe::App for App {
                 // STOP before any pad line of the frame (Story 4.8 AC 8b,
                 // 16); the gamepad reads input in the first pass only.
                 if first_pass {
+                    // Esc closes the end card (Story 6.7) and still sends
+                    // its STOP; an Esc that belongs to an open dialog (the
+                    // app's or the native file picker: the Play dispatch's
+                    // condition, review 1 L7) does not close it.
+                    if stop == Some(StopSource::Esc)
+                        && !self.any_dialog_open()
+                        && !self.dialog.is_open()
+                    {
+                        self.close_end_card(endcard::CloseBy::Esc);
+                    }
                     let result = stop.take().map(|source| self.request_stop(source));
                     stop_done = result.is_some();
                     let ctx = ui.ctx().clone();
@@ -3204,11 +3404,24 @@ impl eframe::App for App {
                     if let Some(seq) = resume {
                         self.log.log("banner", interruption::resume_line(seq));
                     }
+                    // Story 6.7: the end card's Play again is the finished
+                    // run's Play, on the card drawn (E5-A4).
+                    let again = out
+                        .note_view
+                        .endcard_again
+                        .filter(|s| endcard::acts_on(self.end_card.as_ref(), *s))
+                        .and_then(|s| self.end_card.as_ref().map(|c| (s, c.again)));
                     let request = resume
                         .map(|_| (PlayFrom::Cursor, PlayTrigger::Resume))
+                        .or(again.map(|(_, f)| (f, PlayTrigger::Again)))
                         .or(click.map(|f| (f, PlayTrigger::Button)))
                         .or(shortcut.map(|f| (f, PlayTrigger::Shortcut)));
                     if let Some((from, trigger)) = request {
+                        // The `endcard again` line before any refusal or
+                        // play line (Story 6.7 review 1 L6), like Resume's.
+                        if let (PlayTrigger::Again, Some((seq, f))) = (trigger, again) {
+                            self.log.log("endcard", endcard::again_line(seq, f));
+                        }
                         // (`out.stop_clicked` made `stop` Some, so
                         // `stop_done` covers it; kept as a guard.)
                         if stop_done || out.stop_clicked {
@@ -3217,6 +3430,8 @@ impl eframe::App for App {
                         } else if self.any_dialog_open() || self.dialog.is_open() {
                             self.log
                                 .log("play", play::refused_line(Refused::Dialog, from, trigger));
+                        } else if let (PlayTrigger::Again, Some((seq, _))) = (trigger, again) {
+                            self.endcard_again(seq);
                         } else {
                             let _ = self.request_play(from, trigger);
                         }
@@ -3235,6 +3450,11 @@ impl eframe::App for App {
                 }
                 // The countdown's next numeral, likewise (Story 6.4 D9).
                 if let Some(d) = self.countdown_wake.filter(|_| self.countdown.is_some()) {
+                    ui.ctx().request_repaint_after(d);
+                }
+                // The end card's timeout as `logic` computed it (Story 6.7),
+                // likewise.
+                if let Some(d) = self.endcard_wake.filter(|_| self.end_card.is_some()) {
                     ui.ctx().request_repaint_after(d);
                 }
                 // The playhead moves while the preview starts or plays, and

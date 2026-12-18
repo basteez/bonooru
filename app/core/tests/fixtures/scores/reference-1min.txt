@@ -1,0 +1,12 @@
+# title: Reference piece
+# Story 6.7 / A.1: the 1-minute reference piece. All 19 sounding pitches (B4-F6), written at
+# sounding pitch so the automatic shift is 0. Chromatic run at 90 bpm, "Greensleeves"
+# (traditional, public domain) at 120 bpm, then eighths with leaps.
+tempo 90
+B4/4 C5/4 C#5/4 D5/4 D#5/4 E5/4 F5/4 F#5/4 G5/4 G#5/4 A5/4 A#5/4 B5/4 C6/4 C#6/4 D6/4 D#6/4 E6/4 F6/4
+E6/4 D#6/4 D6/4 C#6/4 C6/4 B5/4 A#5/4 A5/4 G#5/4 G5/4 F#5/4 F5/4 E5/4 D#5/4 D5/4 C#5/4 C5/4 B4/2 r/4
+tempo 120
+A5/4 C6/2 D6/4 E6/4. F6/8 E6/4 D6/2 B5/4 G5/4. A5/8 B5/4 C6/2 A5/4 A5/4. G#5/8 A5/4 B5/2 G#5/4 E5/2 A5/4
+C6/2 D6/4 E6/4. F6/8 E6/4 D6/2 B5/4 G5/4. A5/8 B5/4 C6/4. B5/8 A5/4 G#5/4. F#5/8 G#5/4 A5/2 r/4
+A5/8 B5/8 A5/8 G5/8 E5/8 G5/8 B5/8 D6/8 C6/8 A5/8 F#5/8 A5/8 D5/8 F#5/8 A5/8 C6/8
+B5/8 G5/8 E5/8 G5/8 C#5/8 E5/8 A5/8 C#6/8 D6/2 r/2

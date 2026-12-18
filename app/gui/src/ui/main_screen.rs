@@ -37,6 +37,8 @@ pub struct SongView<'a> {
     pub song: Option<&'a Song>,
     /// The banner up, if any (Story 5.7, 6.6).
     pub banner: Option<note_view::BannerView<'a>>,
+    /// The end-of-song card up, if any (Story 6.7).
+    pub end_card: Option<super::end_card::EndCardView<'a>>,
     /// A file hovers the window.
     pub hovering: bool,
     /// The mapping profile is a user copy.
@@ -156,6 +158,7 @@ pub fn show_with(
                             playhead_us: song.play_head_us.or(song.preview.playhead_us),
                             ..song.preview
                         },
+                        end_card: song.end_card,
                     },
                 );
                 // Over the note view only, after it (on top in hit-testing).

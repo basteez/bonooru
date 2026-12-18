@@ -5,6 +5,7 @@
 pub mod app;
 pub mod cli;
 pub mod countdown;
+pub mod endcard;
 pub mod gamepad;
 pub mod gating;
 pub mod interruption;

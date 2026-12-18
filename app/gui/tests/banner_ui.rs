@@ -85,6 +85,7 @@ fn screen(w: f32, h: f32, kind: Kind) -> Harness<'static, Drawn> {
                         view: ocb_app::ui::roll::RollView::default(),
                         cursor_us: 0,
                         preview: ocb_app::ui::main_screen::PreviewView::default(),
+                        end_card: None,
                     },
                 );
                 d.resume.extend(out.resume);

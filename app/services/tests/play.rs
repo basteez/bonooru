@@ -220,12 +220,10 @@ fn c46_streams_a_long_piece_in_order() {
         }
     };
     assert!(saw_active, "the snapshot never showed the play as active");
-    assert_eq!(
-        end,
-        PlayEnd {
-            id: 7,
-            reason: PlayEndReason::Done
-        }
+    assert_eq!((end.id, end.reason), (7, PlayEndReason::Done));
+    assert!(
+        end.elapsed_us.is_some(),
+        "a Done end carries its elapsed time"
     );
     g.r.run_until(g.r.clock.now_us() + 200_000);
     let wire = events.to_vec();
@@ -1082,4 +1080,31 @@ fn c52_play_then_stop_in_one_batch_never_starts() {
         !lines.iter().any(|l| l.starts_with("start id=28 ")),
         "{lines:?}"
     );
+}
+
+/// C.53 (Story 6.7 AC 2, D2): a `Done` end carries the worker-clock time
+/// from START sent to `PLAYBACK_DONE`: the START lead plus the END's
+/// `t_us`, and the link's few ms; every other end carries `None`.
+#[test]
+fn c53_done_carries_its_elapsed_time() {
+    let mut g = Rig::new(vec![bridge()]);
+    g.ready();
+    let events = piece(100);
+    let end_t = u64::from(events[events.len() - 1].0);
+    g.play(7, &events);
+    let end = g.until_end(7, 10_000_000);
+    assert_eq!((end.id, end.reason), (7, PlayEndReason::Done));
+    let elapsed = end.elapsed_us.unwrap_or(0);
+    let expected = u64::from(LEAD_US) + end_t;
+    assert!(
+        elapsed >= expected && elapsed < expected + 50_000,
+        "elapsed {elapsed} µs, expected {expected} µs + the link's delay"
+    );
+    // A STOP mid-piece: no elapsed time.
+    g.r.run_until(g.r.clock.now_us() + 600_000);
+    g.play(8, &events);
+    g.r.run_until(g.r.clock.now_us() + 600_000);
+    g.send(WorkerCommand::Stop);
+    let end = g.until_end(8, 1_000_000);
+    assert_eq!((end.reason, end.elapsed_us), (PlayEndReason::Stopped, None));
 }

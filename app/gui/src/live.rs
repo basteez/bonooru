@@ -59,6 +59,9 @@ pub struct PlayRun {
     pub events: Arc<[TimedState]>,
     /// The timeline time last shown (held while no stamp can be used).
     pub held_t: u64,
+    /// The timeline's START lead, µs (Story 6.7 D2: the end card's played
+    /// duration is the worker's elapsed time minus it).
+    pub lead_us: u32,
 }
 
 /// The play's timeline time now: 0 with no stamp or during the lead (the
@@ -285,6 +288,7 @@ mod tests {
             offset_us: 16_667,
             events: Arc::from(events()),
             held_t: 0,
+            lead_us: 500_000,
         };
         assert_eq!(song_us(&run, 0, u64::MAX), 2_000_000);
         assert_eq!(

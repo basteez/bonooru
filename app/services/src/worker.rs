@@ -1277,7 +1277,11 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                     p.events.len()
                 ),
             );
-            self.last_end = Some(PlayEnd { id: p.id, reason });
+            self.last_end = Some(PlayEnd {
+                id: p.id,
+                reason,
+                elapsed_us: None,
+            });
             self.dirty = true;
         }
     }
@@ -1343,6 +1347,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         self.last_end = Some(PlayEnd {
             id,
             reason: PlayEndReason::Closed,
+            elapsed_us: None,
         });
         self.dirty = true;
     }
@@ -1364,6 +1369,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         self.last_end = Some(PlayEnd {
             id,
             reason: PlayEndReason::Stopped,
+            elapsed_us: None,
         });
         self.dirty = true;
     }
@@ -1376,6 +1382,7 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         self.last_end = Some(PlayEnd {
             id,
             reason: PlayEndReason::Refused(r),
+            elapsed_us: None,
         });
         self.dirty = true;
     }
@@ -1392,7 +1399,13 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
         let Some(stream) = self.stream.take() else {
             return;
         };
-        self.play_started_us = None;
+        // Story 6.7 D2: the elapsed time of a finished play, read before
+        // the start time is cleared.
+        let started = self.play_started_us.take();
+        let elapsed_us = match (reason, started) {
+            (PlayEndReason::Done, Some(t)) => Some(self.clock.now_us().saturating_sub(t)),
+            _ => None,
+        };
         self.flags_bad_since = None;
         let v = stream.view();
         self.log.log(
@@ -1406,7 +1419,11 @@ impl<B: Backend, C: Clock> WorkerCore<B, C> {
                 v.total
             ),
         );
-        self.last_end = Some(PlayEnd { id: v.id, reason });
+        self.last_end = Some(PlayEnd {
+            id: v.id,
+            reason,
+            elapsed_us,
+        });
         self.dirty = true;
     }
 

@@ -157,6 +157,8 @@ pub enum PlayTrigger {
     Shortcut,
     /// The interruption banner's Resume (Story 6.6): a Play from cursor.
     Resume,
+    /// The end card's Play again (Story 6.7): the finished run's Play.
+    Again,
 }
 
 impl PlayTrigger {
@@ -167,6 +169,7 @@ impl PlayTrigger {
             Self::Button => "button",
             Self::Shortcut => "shortcut",
             Self::Resume => "resume",
+            Self::Again => "again",
         }
     }
 }
