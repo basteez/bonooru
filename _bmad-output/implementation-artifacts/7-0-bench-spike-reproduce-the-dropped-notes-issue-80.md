@@ -229,3 +229,21 @@ Claude Opus 5.5 (gds-dev-story, non-interactive, Part A only)
 ### Change Log
 
 - 2026-12-18: Part A: generator, timelines, listening sheets, README with the empty run table, H.51 row (NOT RUN). Status in-progress (Part B pending).
+
+## Partial bench results (parked 2026-12-21)
+
+The owner parked Part B after two calibration runs and asked to move on with Epic 7. The story stays `in-progress` and PR #83 stays a draft until Part B and Part C are finished.
+
+What was run, on `/dev/cu.usbmodem2101` (the bridge enumerated there, not on `usbmodem101` as at H.50):
+
+| Run | Timeline | ocb-dev result | Silent notes (by ear) |
+|-----|----------|----------------|-----------------------|
+| cal-1 | greensleeves-mlf1-plus00ms.csv | PASS, 72 events, PLAYBACK_DONE yes, 162 frames, 0 resends, 0 rewinds, NAKs none; debug dropped_bytes=1 watchdog_trips=1 | 11 C6, 13 A5, 22 E6 |
+| cal-2 | greensleeves-mlf1-plus00ms.csv | PASS, same counters (dropped_bytes=1 watchdog_trips=1) | some of 11, 13, 22 sounded this time (not itemised) |
+
+Observations so far:
+- The drop reproduces with the app out of the loop (ocb-dev only) and is not deterministic: the same timeline at the same offset dropped a different set of notes on two runs, which fits the "START is not phase-locked to the console" note in D2.
+- The bridge reports fw_ver and bridge_ver as [0, 0, 0] in the INFO line; worth checking against the expected versions before Part B resumes.
+- A mic-based detector (MacBook microphone, pitch per note window) was tried to replace marking by ear. It did not produce usable results on the real recordings (octave and alignment were wrong), so it is not part of the spike; marking by ear stays the method. The recordings are kept locally under the git-ignored `spikes/recordings/`.
+
+Still open: the rest of the run table (C0, the offsets +4/+8/+12 ms, mlf2, the cursor case), Part C (README table, conclusion on issue #80, DW-1 status, proposed fix story).
