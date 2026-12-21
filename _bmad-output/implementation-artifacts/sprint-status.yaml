@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-20-2026 16:09
-last_updated: 12-18-2026
+last_updated: 12-21-2026
 project: bonooru
 project_key: NOKEY
 tracking_system: file-system
@@ -102,9 +102,9 @@ development_status:
   6-7-end-of-song-card-and-reference-piece: done
   epic-6-retrospective: done
 
-  epic-7: backlog
+  epic-7: in-progress
   7-0-bench-spike-reproduce-the-dropped-notes-issue-80: backlog
-  7-1-timeline-export-and-measurement-tooling: backlog
+  7-1-timeline-export-and-measurement-tooling: ready-for-dev
   7-2-timing-tests-on-the-main-os: backlog
   7-3-cross-os-timing-and-playback-soak: backlog
   7-4-set-timeouts-and-margins-from-data: backlog

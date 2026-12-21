@@ -1,0 +1,181 @@
+---
+baseline_commit: 66027dc
+---
+
+# Story 7.1: Timeline export and measurement tooling
+
+Status: ready-for-dev
+
+<!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
+
+## Story
+
+As the owner,
+I want to export the exact timeline of a song and compare it with a recording,
+so that every timing test has a ground truth and a repeatable analysis.
+
+Source:
+- `epics.md` › Epic 7, Story 7.1 (FR-05c, AD-15, NFR-04; feeds T.1–T.5 in Stories 7.2 and 7.3).
+- `ARCHITECTURE-SPINE.md` › AD-15 (the timeline is the app↔device contract; timeline export CSV `t_us`, pitch, fingering as the M7 ground truth) and Q4 (NFR-04 restated: IOI error p95 ≤ 1 frame, max ≤ 1.5 frames, drift < 1 frame over 5 min).
+- Epic 6 retrospective `epic-6-retro-2026-12-18.md` actions E6-A1..A5 (this story takes E6-A3 and E6-A4, see D7 and D8).
+- Story 7.0 (branch `story/7-0-bench-spike-reproduce-the-dropped-notes-issue-80`, parked in-progress by the owner, Part B bench runs incomplete): context only. Its D1 says "an `ocb-dev` flag for the export is Story 7.1's job"; its D8 hands E6-A4 to 7.1. **7.1 does not depend on 7.0's results and contains no fix for issue #80.**
+
+## Acceptance Criteria
+
+1. **Export (FR-05c, AD-15).** **Given** a text score (an `app/examples/*.txt` or a test piece), **when** the owner runs `ocb-dev export <score.txt> [options]` (no port, no hardware), **then** it writes the timeline the app would send for the same score and settings, in the existing `Timeline::to_csv` format: `# start_lead_us:`, `t_us,state` rows, and one `# note <index> pitch <midi> <button>/<dpad>/<stick>` line before each press row (so `t_us`, pitch and fingering per event). The file plays unchanged with `ocb-dev <port> <file>`. Not user-facing: no GUI action (D1).
+2. **Same timeline as the app (no drift between tools).** The score → timeline path used by the app (`gui/src/song.rs` `build_with`: tempo scaling, `mono`, `fit`, `compile`; `from_cursor` for a cursor start) lives in `ocb-core` and both the app and `ocb-dev export` call it (D2). A test proves that for every bundled example and every test piece, at tempo 100 % / Auto transpose and at one non-default setting (tempo 80 %, transpose +1 or the nearest valid), `ocb-dev export` output equals the CSV of the app's compiled timeline byte for byte. Existing goldens (`reference.timeline.csv`, `reference-1min.timeline.csv`, C.35, C.53) do not change.
+3. **Export options and errors.** Options: `--profile <path>` (default: the bundled `app/profiles/oot-switch2-1.1.1.toml`), `--tempo <pct>` (50..=150, step 5, as the app), `--transpose <n|auto>`, `--from-ms <ms>` (cursor start, as `from_cursor`), `-o <out.csv>` (default stdout). A header comment line names the score file, profile source, settings and `APP_VERSION`. A summary goes to stderr: notes played, too short, re-pressed, dropped, beyond limit, official songs found, duration. Bad input (unreadable file, parse error, unknown option, out-of-range tempo, cursor after the last note) exits 2 with a one-line message; `ocb-dev` with a port keeps working exactly as today (C.35 and the `ocb-dev` tests stay green).
+4. **Analysis script.** **Given** a WAV recording of the console audio and the exported CSV, **when** `uv run spikes/timing/analyse_timing.py REC.wav TIMELINE.csv` runs, **then** it detects the onset of every scheduled note (per-pitch tone envelopes, D4), aligns on the first matched note, and reports: IOI error p95, max and σ in ms and in frames (16.67 ms); drift as the slope of cumulative error vs time (ms per minute) and the total over the piece in frames; missed notes (index, pitch, scheduled time) and extra onsets; the pass/fail lines against NFR-04 (p95 ≤ 1 frame, max ≤ 1.5 frames, drift < 1 frame over the piece). Output: a Markdown report and a per-note CSV next to the WAV in `spikes/recordings/` (git-ignored). Exit 0 when the analysis ran (pass or fail is in the report), 2 on bad input.
+5. **Recording helper.** `uv run spikes/timing/analyse_timing.py --record OUT.wav` records the Mac microphone (the `listen_trial.py` recorder backends, `--backend sounddevice|ffmpeg`, `--device`) until Enter or Ctrl+C, while the owner plays the timeline with `ocb-dev` in another terminal, then runs the analysis if a CSV is given. Recordings only under `spikes/recordings/` (git-ignored); the script refuses an output path inside the repo but outside `spikes/recordings/`.
+6. **Analysis tests (synthetic audio, no microphone).** `spikes/timing/test_analyse_timing.py` builds WAVs from an exported CSV (sine tones at the scheduled pitches, fixed latency, known jitter per note, a known linear drift, one deleted note, one extra attack, noise) and asserts the reported p95/max/σ, drift, missed and extra within stated tolerances; one case with ~70 ms notes (short-note detection); one with a CSV parsed from a real `ocb-dev export` of the metronome piece. Red proof per D9.
+7. **Test pieces.** **Given** the story is done, **then** these text scores exist in `app/core/tests/fixtures/scores/` with committed goldens and core tests (C.54+): `metronome-120.txt` (120 BPM, 8ths then 16ths, about 60 s, rotating pitches, D5), the existing 1-minute reference piece `reference-1min.txt` (unchanged), and `timing-5min.txt` (about 5 minutes, public-domain or original material, D5). Each: parses with no error, auto shift 0, no official song, nothing too short, nothing re-pressed unless intended, golden `*.timeline.csv` equal to `ocb-dev export` output (`OCB_WRITE_FIXTURES=1` to rewrite). The debug-build GPIO toggle per scheduled event stays optional and is not done here (no logic analyser).
+8. **E6-A4: macOS CI timeouts from data.** The macOS job durations of recent `app.yml` runs (at least the last 30 runs or 14 days, whichever is more) are measured per job and per step. Each cancelled or slow macOS job is classified as "no runner" (queued: no runner name, no step started, or start minus creation beyond the queue time), "concurrency" (cancelled by a newer push of the same ref, `cancel-in-progress`), or "slow" (a step ran long). The table and the cause go into `docs/test-plan.md` (new section "CI job durations (E6-A4)"), and `app.yml` gets job-level `timeout-minutes` for `app (macos-latest)` and `probe-artifacts` (and step-level where justified) set from the data (for example p95 of successful macOS durations × 1.5, rounded up), with a comment citing the numbers. The existing 15-minute step timeout on the red-proof self-test is kept or changed only with data.
+9. **E6-A3: one wait helper for GUI test rigs, as a gate.** A shared helper in `app/gui/tests/common/` (module `wait`) that always advances the fake clock on every iteration while it waits for a condition (the `countdown_app.rs` `advance_ui`/`pump` pattern), bounded by an iteration budget with the real-time limit only as a last-resort cap; a separately named helper for the few waits on a real thread with no clock (the log-thread marker flush, a held worker), each with its reason. Every GUI test rig that waits (`confirm_app`, `countdown_app`, `endcard_app`, `firmware_app`, `interrupt_app` and any other found by the gate) uses them; `g57_play_and_song_close_the_banner` (flaked on macOS CI on 2026-12-18, passed on rerun) is among the migrated tests. A source-check test (G.60, `app/gui/tests/wait_gate.rs`, runs in `cargo test` so it is in CI) fails when a file in `app/gui/tests/` outside `common/wait.rs` contains `thread::sleep`, `Instant::now`, `.elapsed()` or a `loop`/`while` around them; red proof per D9.
+10. **No regressions.** `cargo fmt --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo build --locked --release` (app and `ocb-dev`) green; no new crates.io dependency in `app/` (E5-A2; Python deps of the script via the `uv` header only: numpy, plus sounddevice optional as in `listen_trial.py`); `app/Cargo.lock` unchanged unless a path dependency moves (record it).
+11. **Manual (H.52, Mac + Switch 2 + OoT, environment in `docs/test-plan.md` › Test environment).** The owner (or the coordinator with the Mac microphone) exports the metronome piece, plays it with `ocb-dev`, records it with the helper, and runs the analysis; then the same for `reference-1min.txt`. Pass for this story = the tooling works end to end (report produced, notes matched, numbers plausible, any silent notes listed by index), **not** the NFR-04 verdict (that is T.1 in Story 7.2). Results go into the H.52 row; recordings stay in `spikes/recordings/`.
+
+## Tasks / Subtasks
+
+- [ ] 1. Move the score → timeline build into `ocb-core` (AC 2)
+  - [ ] 1.1 Add `ocb_core::pipeline::build` (name it to fit the module, e.g. `pipeline::build(&Score, BuildSettings { tempo_pct, transpose: Option<i8> }, &Profile) -> Built { score, fit, compiled }`) holding today's `build_with` logic; move `scale_score` (and its helpers `scale_us`, `bpm_for`) from `gui/src/song.rs` to core next to it; add `pipeline::from_cursor(&Fit, from_us, &Profile) -> Option<Compiled>` with today's `from_cursor` body.
+  - [ ] 1.2 `gui/src/song.rs`: `build_with` and `from_cursor` call the core functions; keep `pub use` re-exports for `scale_score` so `gui/tests/song_model.rs` and callers compile unchanged. Behaviour-preserving: all GUI and core tests green with no test edits.
+  - [ ] 1.3 Core purity gate (C.4, `core/tests/purity.rs`) still green.
+- [ ] 2. `ocb-dev export` (AC 1, 3)
+  - [ ] 2.1 New module `app/tools/ocb-dev/src/export.rs` (argument parsing, read score, `text::parse`, profile load via `ocb_core::profile`, the core build, `to_csv`, header line, summary). Bundled profile: `include_str!("../../../profiles/oot-switch2-1.1.1.toml")`.
+  - [ ] 2.2 `main.rs`: `ocb-dev export …` dispatches before the `<port> <what>` path; update `USAGE` and `app/tools/ocb-dev/README.md`.
+  - [ ] 2.3 Tests `app/tools/ocb-dev/tests/export.rs` (C.54): every example and test piece exports and re-parses with `timeline::parse`; header and summary; each error case exits 2; option ranges.
+  - [ ] 2.4 Equality with the app (AC 2): a test in `app/gui/tests/` without a harness (e.g. `song_export.rs`, G.61) that compiles each example through `song::example`/`build_with` and compares `to_csv()` with `ocb_dev::export` output for the same inputs (`ocb-dev` as a dev-dependency of `ocb-app` by path; check the "ocb-sim never ships" CI step still passes: `ocb-dev` must not enter the normal graph). If a dev-dependency on `ocb-dev` is unwanted, compare both against the core function and a committed golden instead; record the choice.
+- [ ] 3. Test pieces (AC 7)
+  - [ ] 3.1 `metronome-120.txt`, `timing-5min.txt` in `app/core/tests/fixtures/scores/` with header comments (title, purpose, source/licence).
+  - [ ] 3.2 Goldens `*.timeline.csv` and core tests (C.55, C.56) in `core/tests/pipeline_compile.rs` next to `c53_reference_1min_golden`: parse clean, shift 0, no song, nothing too short, golden equal (`OCB_WRITE_FIXTURES=1`).
+- [ ] 4. Analysis script and recorder (AC 4, 5, 6)
+  - [ ] 4.1 `spikes/timing/analyse_timing.py` (uv script header, MIT SPDX line, Python ≥ 3.10, numpy; sounddevice optional). Reuse `listen_trial.py` DSP through its loader pattern (`_load`): `bandpass`, `tone_env_db`, `half_crossing`, `expected_hz`, `read_wav`, `make_recorder`, `count_reattacks`. CSV reader for the `to_csv` format (`# note` lines give index, pitch, fingering; the next row's `t_us` is the press time).
+  - [ ] 4.2 `spikes/timing/test_analyse_timing.py` (pytest, synthetic only).
+  - [ ] 4.3 `spikes/README.md` index rows; a short `spikes/timing/README.md` with the commands.
+- [ ] 5. E6-A4 macOS CI timing (AC 8)
+  - [ ] 5.1 Collect: `gh run list --workflow app.yml --limit 60 --json databaseId,headBranch,event,conclusion,createdAt,updatedAt`; per run `gh api repos/basteez/bonooru/actions/runs/<id>/jobs` (fields `name`, `conclusion`, `created_at`, `started_at`, `completed_at`, `runner_name`, `steps[].name/started_at/completed_at/conclusion`). Save the raw JSON under `spikes/recordings/ci/` (git-ignored) or the scratch dir; commit only the summary table.
+  - [ ] 5.2 Classify every non-success macOS job (D8). Table in `docs/test-plan.md` › "CI job durations (E6-A4)": per job, successful duration p50/p95/max, cancellations by cause, the slowest steps.
+  - [ ] 5.3 `app.yml`: job-level `timeout-minutes` from the data, with a comment citing the table; update the header comment.
+- [ ] 6. E6-A3 wait helper and gate (AC 9)
+  - [ ] 6.1 `app/gui/tests/common/wait.rs` (+ `mod wait;` in `common/mod.rs`): a `Pump`-style helper taking the rig's step closure (advance fake clock(s), catch up the fake controller, `h.step()`), the condition, a `what` label and a diagnostic closure for the panic message; an iteration budget (computed from the fake-clock time the condition can need) and a generous real-time cap; plus `wait::real_thread(what, f)` for the log flush / held worker cases.
+  - [ ] 6.2 Migrate every rig wait (search `thread::sleep`, `Instant::now`, `.elapsed()` in `app/gui/tests/*.rs`, not `common/`). Keep each test's assertions; only the waiting changes.
+  - [ ] 6.3 G.60 `app/gui/tests/wait_gate.rs`: scan with `common::rs_files` + `common::code_only` (as `core/tests/purity.rs`); good/bad fixtures under `app/gui/tests/fixtures/wait_gate/` (`.rs.txt` so they are not compiled), and the gate run on them too.
+  - [ ] 6.4 Flake check: `cargo test -p ocb-app --test interrupt_app` 20 times in a loop and the whole GUI suite 3 times, all green; record the counts.
+- [ ] 7. Gates, red proofs, release build (AC 10)
+  - [ ] 7.1 All gates in AC 10; `cargo build --locked --release -p ocb-app -p ocb-dev` (binaries `app/target/release/bonooru`, `app/target/release/ocb-dev`).
+  - [ ] 7.2 Python: `uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.py` and the existing `spikes/test_listen_trial.py` (unchanged module must still pass).
+  - [ ] 7.3 Red proofs (D9) with `tools/red-proof.sh`, table in the Dev Agent Record.
+- [ ] 8. H.52 checklist (AC 11): add the H.52 row (empty result) to `docs/test-plan.md`; return the checklist (below) to the coordinator; do not run the bench.
+
+## Dev Notes
+
+### Decisions (made at story creation, non-interactive)
+
+- **D1 Export through `ocb-dev`, not the GUI.** The AC allows a hidden Advanced action or an `ocb-dev` flag. `ocb-dev` is the bench tool that plays the file, needs no GUI test, and keeps v1's GUI unchanged (FR-05c "not user-facing in v1"). Form: an `export` subcommand (the first argument), because the existing CLI is positional `<port> <what>` and a flag would collide with that shape. MIDI input is out of scope (track choice and mono reduction need the GUI's track list); the owner converts or uses text scores.
+- **D2 One build path in core.** Copying `build_with` into `ocb-dev` would let the two drift, and a ground truth that differs from what the app sends is worthless. `scale_score` and the build sequence are pure (no clock, no I/O), so they fit `ocb-core`'s purity rules. The app keeps its `Song` type; only the computation moves.
+- **D3 Format: the existing `Timeline::to_csv`, no new format.** It already carries `t_us`, pitch and fingering per press (the `# note` lines), `ocb-dev` plays it, and C.35/C.53 goldens use it. A second "notes only" CSV would be one more thing to keep in step. The header line added by `export` is a `#` comment, which `timeline::parse` already skips (`#` lines are comments, `app/tools/ocb-dev/src/timeline.rs`); it must not start with `start_lead_us:`.
+- **D4 Onsets per pitch, not generic onset detection.** `docs/test-plan.md` › Story 1.4 Lessons: generic onset detection (aubio-style) found 385 onsets for 240 notes and locked onto wrong latencies; per-button tone envelopes with one latency per run worked (row 2.4, σ 0.48–0.70 frame). Reuse `analyse_jitter`'s method (`spikes/listen_trial.py`): one envelope per expected pitch, one latency for the run (best mean dominance), each onset at the −6 dB crossing in [e + L − 70 ms, e + L + 100 ms], kept only if its pitch dominates by ≥ 3 dB. "Aligns on the first note": report times relative to the first matched onset; IOI error is alignment-free. No aubio dependency.
+- **D5 Test pieces.** Metronome: 120 BPM, 30 s of 8ths then 30 s of 16ths (125 ms; well above "too short"), pitches rotating over buttons that are far apart in frequency (as `jitter-120bpm-16ths.txt`: an L R A Y X Y A R cycle) so per-pitch envelopes separate; no official song (the core test checks). 5-minute piece: public-domain melodies or original material only, long enough for drift (≥ 4:45), mixed note values including 16ths; checked against the official-song detector. The 1-minute piece is Story 6.7's `reference-1min.txt`, unchanged.
+- **D6 Short notes.** Ode to Joy never hits "too short"; any manual or synthetic check that needs short notes uses ~70 ms notes (the synthetic test in AC 6). The H.52 pieces do not depend on short notes.
+- **D7 E6-A3 lands here.** The retro says "before or with the first Epic 7 story that touches GUI tests". 7.1's AC 2 equality test is a GUI-crate test (no harness), and the g57 macOS flake of 2026-12-18 hits every Epic 7 PR now; doing it in 7.1 (with E6-A4, the other macOS CI item) means 7.5 and 7.6, which will add GUI rig tests, start on the gate. If the migration turns out much larger than the rigs listed in AC 9, stop and report to the coordinator rather than cut the gate.
+- **D8 E6-A4 lands here** (7.0 D8 suggested 7.1). Sample taken at story creation, for orientation only (the dev measures properly): runs `50260854359` (main, 2026-12-18) and `50128696786` (6.7, 2026-12-17) had `app (macos-latest)` and `probe artifact (macos)` both cancelled exactly 15:00 after `started_at`; run `50276889543` cancelled at 6:24, right after a newer push to the same branch (concurrency); a green run `50269620912` took 10:39 for `app (macos-latest)`, 0:51 for the probe. Both jobs ending at the same second hints at a run-level cancel (or no runner), not a slow step: check `runner_name` and the steps.
+- **D9 Red proofs (E5-A3, `tools/red-proof.sh`).** At least: export equality (alter one byte of a golden → RED), app-vs-export equality (perturb `scale_score` rounding in a scratch copy → RED), analysis drift (inject 2 ms/s drift with the assertion expecting 0 → RED), missed-note detection (delete a note from the WAV only → reported), wait gate (add `std::thread::sleep` to a rig → G.60 RED; the bad fixture → RED), and a migrated g57 test still red when its condition is broken.
+
+### Where things go
+
+| What | Path |
+|---|---|
+| Core build path | `app/core/src/pipeline/` (new `build.rs` or in `mod.rs`), re-exported |
+| App callers | `app/gui/src/song.rs` (`build_with`, `from_cursor`, `scale_score` re-export) |
+| Export | `app/tools/ocb-dev/src/export.rs`, `main.rs`, `README.md`, `tests/export.rs` |
+| Test pieces + goldens | `app/core/tests/fixtures/scores/metronome-120.*`, `timing-5min.*` |
+| Analysis | `spikes/timing/analyse_timing.py`, `test_analyse_timing.py`, `README.md` |
+| Wait helper and gate | `app/gui/tests/common/wait.rs`, `app/gui/tests/wait_gate.rs`, `app/gui/tests/fixtures/wait_gate/` |
+| CI | `.github/workflows/app.yml` (timeouts) |
+| Docs | `docs/test-plan.md` (CI durations section, H.52 row, test IDs C.54–C.56, G.60–G.61) |
+
+### Existing code to reuse (read before writing)
+
+- `app/core/src/pipeline/timing.rs`: `compile`, `Timeline::to_csv`, `CompileReport`.
+- `app/gui/src/song.rs`: `build`, `build_with` (l. ~317–360), `example` (l. ~461), `scale_score` (l. ~596), `from_cursor` (l. ~744), `Settings`, `TEMPO_MIN/MAX/STEP`.
+- `app/services/src/profiles.rs`: `BUNDLED`, how the profile is resolved (the app may run a user copy; the export's `--profile` takes it).
+- `app/tools/ocb-dev/src/main.rs`, `timeline.rs` (`parse`), `tests/reference_timeline.rs` (C.35, "a compiled timeline is a valid `ocb-dev` file").
+- `app/core/tests/pipeline_compile.rs` `c53_reference_1min_golden` and `c35_reference_golden` (golden pattern, `OCB_WRITE_FIXTURES`).
+- `spikes/listen_trial.py`: `analyse_jitter`, `tone_env_db`, `half_crossing`, `count_reattacks`, recorder backends, `read_wav`; `spikes/test_listen_trial.py` (synthetic audio style, run command).
+- Story 7.0's generator `spikes/dw1/gen/src/lib.rs` on its branch (how it reproduces `build_with` outside the app): once 7.1 merges, 7.0's generator could call the core build instead; do not touch the 7.0 branch from here.
+- `app/gui/tests/countdown_app.rs` `pump`, `catch_up`, `advance_ui` (the fake-clock pattern E6-A3 names); `interrupt_app.rs` `pump_with`, `until_banner`, `g57_*`; `common/mod.rs` `rs_files`, `code_only`, `TestClock`, `Scheduler::drive_until`; `core/tests/purity.rs` good/bad fixture red-proof pattern.
+
+### What must keep working
+
+- The app's compiled timelines byte for byte (goldens C.35, C.53 and the GUI tests that read them).
+- `ocb-dev <port> <timeline|soak|failsafe|watch>` exactly as today (exit codes 0/1/2/130).
+- Every GUI test's assertions; only how they wait changes.
+- CI steps "ocb-sim never ships" and the licence gate (no network crate, no new crate).
+
+### H.52 checklist for the coordinator (Italian for the owner, short; the dev agent writes the steps, the coordinator translates)
+
+1. `app/target/release/ocb-dev export app/core/tests/fixtures/scores/metronome-120.txt -o spikes/recordings/metronome-120.csv`.
+2. Terminal A: `uv run spikes/timing/analyse_timing.py --record spikes/recordings/metronome-120.wav --timeline spikes/recordings/metronome-120.csv` (Mac microphone near the console speaker, console volume up).
+3. Terminal B: `app/target/release/ocb-dev /dev/cu.usbmodem101 spikes/recordings/metronome-120.csv`, follow the prompts (dismiss any controller screen, ocarina out, Enter); press Enter in terminal A when `PASS`/`FAIL` is printed.
+4. Read the report: notes matched, IOI p95/max/σ, drift, missed/extra. Note silent notes by index if heard.
+5. Repeat 1–4 for `reference-1min.txt`.
+6. Record both rows in H.52 (tooling verdict only; NFR-04 is T.1 in 7.2). Issue #80 drops may show as missed notes: list them, no fix here.
+
+### Anti-flake (E4-A4, now a gate via E6-A3)
+
+No real-time wait in new tests; the analysis tests use synthetic audio; the export tests are pure.
+
+### Deferred out of this story
+
+- Issue #80 (DW-1) cause and fix: Story 7.0 (spike) and a later fix story (E6-A1).
+- GPIO toggle per scheduled event: optional, not done (no logic analyser).
+- T.1–T.5 runs and the NFR-04 verdict: Stories 7.2 and 7.3. Timeouts and margins from data: 7.4.
+- MIDI input to `ocb-dev export` (D1).
+
+### Previous story intelligence (7.0, parked)
+
+- The drop of issue #80 reproduces with `ocb-dev` alone (app out of the loop) and is not deterministic: two runs of the same CSV dropped different notes (START not phase-locked to the console). So H.52 may show missed notes; the analyser must report them clearly by index and pitch.
+- 7.0's generator is a standalone crate because 7.0 could not change app code; 7.1 provides the in-tree export it was standing in for.
+- 7.0 edits `docs/test-plan.md` (H.51) and `sprint-status.yaml` on its branch: expect a trivial merge conflict in those files when the second of the two merges; resolve by keeping both rows.
+
+### Git intelligence
+
+Last commits on `main`: devlog #6 (#82), Epic 6 retro (#81), Story 6.7 (#79). Conventions: plain-prose commit messages, GPG-signed, no co-author trailers, no "closes #N".
+
+### Latest tech information
+
+No new crate. `uv` script headers pin Python deps; numpy ≥ 1.26 as `listen_trial.py`. GitHub Actions `timeout-minutes` applies at job and step level; a job waiting for a runner is not counted against the job timeout (queue time is separate), which is why "no runner" must be told apart from "slow" before choosing a value.
+
+### Project Structure Notes
+
+- Rust 1.100.0 (`app/rust-toolchain.toml`); put `$(dirname $(rustup which --toolchain 1.100.0 cargo))` first in `PATH`.
+- Spikes are throwaway and not in CI; their tests are run by hand and recorded.
+- Never commit `_bmad/`, skill folders, `.claude/`, recordings (`spikes/recordings/`) or game screenshots (`imports/`).
+
+### Project Context Rules
+
+No `project-context.md` in the repo. Rules in force: repo content in English; commits GPG-signed, no co-author trailers, no emoji, no "closes #N"; foreground commands only; release build before any manual checklist; manual steps reproducible with repo files; E5-A2 new-crate check; E5-A3 red proofs; E6-A5 PR title/body match the merged scope.
+
+### References
+
+- `_bmad-output/planning-artifacts/epics.md` › Epic 7, Story 7.1; FR-05c, NFR-04.
+- `_bmad-output/planning-artifacts/architecture/architecture-bonooru-2026-11-19/ARCHITECTURE-SPINE.md` › AD-15, Q4.
+- `_bmad-output/implementation-artifacts/epic-6-retro-2026-12-18.md` › E6-A1..A5.
+- `docs/test-plan.md` › Test environment; Spike 2 row 2.4; Story 1.4 field trials › 2.4 Onset jitter, Lessons.
+- `app/tools/ocb-dev/README.md`; `spikes/README.md`.
+
+## Dev Agent Record
+
+### Agent Model Used
+
+### Debug Log References
+
+### Completion Notes List
+
+- Story created with the create-story workflow (non-interactive); decisions D1–D9 taken at creation.
+
+### File List
+
+## Change Log
+
+- 2026-12-21: story created (ready-for-dev).
