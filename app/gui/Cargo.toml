@@ -61,6 +61,10 @@ ocb-audio = { path = "../audio", features = ["fake"] }
 # The fake controller's configuration (Story 4.6: a controller reporting
 # another `proto_ver`). Dev-only: never in the shipped graph.
 ocb-sim = { path = "../sim" }
+# G.61 (Story 7.1 AC 2): the bench export must write the app's timeline.
+# Dev-only: never in the shipped graph (the CI tree check covers ocb-dev
+# itself and ocb-sim, which ocb-dev pulls only as its own dev-dependency).
+ocb-dev = { path = "../tools/ocb-dev" }
 # C.38's visible-range property (Story 5.8); the version ocb-core pins.
 proptest = "=1.12.0"
 

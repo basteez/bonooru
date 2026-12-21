@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use ocb_core::pipeline::{self, Compiled, Fit, FitInput, FitStatus};
+use ocb_core::pipeline::{self, BuildSettings, Compiled, Fit, FitInput, FitStatus};
+/// The tempo scaling and the BPM field's value live in the core (Story 7.1).
+pub use ocb_core::pipeline::{bpm_for, scale_score};
 use ocb_core::profile::Profile;
 use ocb_core::score::midi::{self, MidiError, MidiImport};
 use ocb_core::score::{Note, Score, text};
@@ -318,8 +320,8 @@ fn build(file: String, kind: SongKind, score: Score, profile: &Profile) -> Song 
     build_with(file, kind, score, Settings::default(), profile)
 }
 
-/// Builds from the unscaled `base` with `settings`: the tempo scaling,
-/// mono, the fit with the manual shift, the compile (Story 5.10 D1).
+/// Builds from the unscaled `base` with `settings` through the core's
+/// build path (Story 7.1 D2: the bench export runs the same code).
 fn build_with(
     file: String,
     kind: SongKind,
@@ -327,28 +329,25 @@ fn build_with(
     settings: Settings,
     profile: &Profile,
 ) -> Song {
-    let score = scale_score(&base, settings.tempo_pct);
-    let line = pipeline::mono(&score.notes);
-    let fit = pipeline::fit(
-        &line,
-        &FitInput {
-            score_transpose: score.transpose,
-            manual: settings.transpose,
+    let built = pipeline::build(
+        &base,
+        BuildSettings {
+            tempo_pct: settings.tempo_pct,
+            transpose: settings.transpose,
         },
         profile,
     );
-    let compiled = pipeline::compile(&fit, profile);
     Song {
         file,
         kind,
         title: base.title.clone(),
         rows: Vec::new(),
         track: None,
-        score,
+        score: built.score,
         base,
         settings,
-        fit,
-        compiled,
+        fit: built.fit,
+        compiled: built.compiled,
         score_errors: 0,
         midi: None,
     }
@@ -474,11 +473,9 @@ pub fn clock(us: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The tempo range and step, % (UX-DR17).
-pub const TEMPO_MIN: u16 = 50;
-pub const TEMPO_MAX: u16 = 150;
-pub const TEMPO_STEP: u16 = 5;
-pub const TEMPO_DEFAULT: u16 = 100;
+/// The tempo range and step, % (UX-DR17): the core's, shared with the bench
+/// export.
+pub use pipeline::{TEMPO_DEFAULT, TEMPO_MAX, TEMPO_MIN, TEMPO_STEP};
 
 /// Transpose and tempo (Story 5.10): `transpose: None` is Auto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,37 +580,6 @@ fn shift_log(t: Option<i8>) -> String {
     }
 }
 
-/// `t × 100 / pct`, rounded, saturating (Story 5.10 D3).
-fn scale_us(t: u64, pct: u16) -> u64 {
-    let pct = u128::from(pct.max(1));
-    let v = (u128::from(t) * 100 + pct / 2) / pct;
-    u64::try_from(v).unwrap_or(u64::MAX)
-}
-
-/// `score` played at `pct` % (D3): every time × 100 / pct, every bpm ×
-/// pct / 100 (at least 1). 100 % is the score itself.
-#[must_use]
-pub fn scale_score(score: &Score, pct: u16) -> Score {
-    if pct == TEMPO_DEFAULT {
-        return score.clone();
-    }
-    let mut out = score.clone();
-    for n in &mut out.notes {
-        // The end is scaled, not the duration, so notes that touch still
-        // touch (review 2026-11-29).
-        let start = scale_us(n.start_us, pct);
-        let end = scale_us(n.start_us.saturating_add(n.duration_us), pct);
-        n.start_us = start;
-        n.duration_us = end.saturating_sub(start);
-    }
-    for m in &mut out.tempos {
-        m.at_us = scale_us(m.at_us, pct);
-        m.bpm = bpm_for(m.bpm, pct);
-    }
-    out.tempo_bpm = bpm_for(score.tempo_bpm, pct);
-    out
-}
-
 /// A time of the song at `old` % as the same musical point at `new` %:
 /// `t × old / new`, rounded, saturating (the cursor and the Roll's start
 /// on a tempo change, review 2026-11-29).
@@ -622,13 +588,6 @@ pub fn rescale_us(t: u64, old: u16, new: u16) -> u64 {
     let new = u128::from(new.max(1));
     let v = (u128::from(t) * u128::from(old) + new / 2) / new;
     u64::try_from(v).unwrap_or(u64::MAX)
-}
-
-/// `base × pct / 100`, rounded, at least 1 (the BPM field, D3).
-#[must_use]
-pub fn bpm_for(base: u32, pct: u16) -> u32 {
-    let v = (u64::from(base) * u64::from(pct) + 50) / 100;
-    u32::try_from(v).unwrap_or(u32::MAX).max(1)
 }
 
 /// The tempo % for a typed BPM: `round(bpm × 100 / base)` clamped to
@@ -702,15 +661,7 @@ pub fn warning_text(n: usize) -> String {
 /// at or before the first note (the song's own timeline, AC 2).
 #[must_use]
 pub fn play_start_us(song: &Song, cursor_us: u64) -> u64 {
-    let played = || {
-        song.fit
-            .notes
-            .iter()
-            .filter(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
-    };
-    let after = played().any(|n| n.start_us >= cursor_us);
-    let before = played().any(|n| n.start_us < cursor_us);
-    if after && before { cursor_us } else { 0 }
+    pipeline::play_start_us(&song.fit, cursor_us)
 }
 
 /// Where Resume starts after a play from `from_us` stopped at `stop_us`
@@ -742,19 +693,7 @@ pub fn resume_point_in(notes: &[pipeline::FitNote], from_us: u64, stop_us: u64) 
 /// played note is left. `NoteRef.index` keeps the fit index.
 #[must_use]
 pub fn from_cursor(song: &Song, from_us: u64, profile: &Profile) -> Option<Compiled> {
-    let mut fit = song.fit.clone();
-    fit.notes.retain(|n| n.start_us >= from_us);
-    if !fit
-        .notes
-        .iter()
-        .any(|n| n.pitch.is_some() && n.status != FitStatus::Dropped)
-    {
-        return None;
-    }
-    for n in &mut fit.notes {
-        n.start_us = n.start_us.saturating_sub(from_us);
-    }
-    Some(pipeline::compile(&fit, profile))
+    pipeline::from_cursor(&song.fit, from_us, profile)
 }
 
 /// "N notes too short" (UX-DR17).

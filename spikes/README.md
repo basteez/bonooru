@@ -27,7 +27,8 @@ Throwaway experiments, mainly for milestone M2 (ocarina mechanics and timing on 
 | `count_frames.py` | Counts distinct images per second in a screen video (Story 1.4, U10) |
 | `test_count_frames.py` | Tests for `count_frames.py` with synthetic frames (one optional ffmpeg test) |
 | `test_default_profile.py` | Consistency checks on the bundled profile `app/profiles/oot-switch2-1.1.1.toml` (Story 1.5; not a profile loader, replaced by Story 5.1). Python 3.11+: `uv run --python 3.12 --with pytest pytest spikes/test_default_profile.py` |
-| `recordings/` | Git-ignored output of `listen_trial.py` and the U10 videos (WAV, CSV, Markdown, video); never committed |
+| `timing/` | Story 7.1: `analyse_timing.py` records the Mac microphone and compares the console audio with an `ocb-dev export` timeline (IOI error, drift, missed and extra notes, NFR-04 lines); `test_analyse_timing.py` its synthetic-audio tests. See `timing/README.md` |
+| `recordings/` | Git-ignored output of `listen_trial.py` and `timing/analyse_timing.py` and the U10 videos (WAV, CSV, Markdown, video); never committed |
 
 ## `send_2wicc.py`: 2wiCC queue sender
 

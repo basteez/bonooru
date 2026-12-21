@@ -17,6 +17,25 @@ Every run ends with a `SUMMARY:` line (events queued, `PLAYBACK_DONE`, frames se
 
 Exit codes: `0` PASS, `1` FAIL (the last line says why), `2` usage or file error (nothing was opened), `130` Ctrl+C.
 
+## Export (Story 7.1)
+
+```
+app/target/release/ocb-dev export <score.txt> [--profile <path>] [--tempo <pct>] [--transpose <n|auto>] [--from-ms <ms> | --from-us <us>] [-o <out.csv>]
+```
+
+Writes the timeline the app would send for a text score and settings, as the ground truth of a timing test (FR-05c, AD-15). No port is opened. The score goes through `ocb_core::pipeline::build`, the same code the app runs (tempo scaling, mono, range fit, compile), so the file equals the app's timeline byte for byte. G.61 guards the parts that are not shared: the text loading (the BOM, `song::from_bytes` against `text::parse`), the mapping of the settings, the cursor handling at the edges and the bundled profile the binary embeds; the shared build itself is covered by the core golden tests (C.35, C.53, C.55, C.56) and the app's settings tests (C.40), since both sides call it and G.61 cannot see a change in it. The app's own play decisions (refusing a play with too-short notes, the fallback to the start when no note is left after the cursor) stay in the app. The format is the app's `Timeline::to_csv` (below), preceded by one comment line naming the score file, the profile, the settings, the fit's shift, the cursor asked for (`cursor_us`), where the body starts (`start_us`, 0 for the whole song) and the app version:
+
+```
+# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=100 transpose=auto shift=0 cursor_us=0 start_us=0 version=…
+# start_lead_us: 500000
+t_us,state
+...
+```
+
+The file plays unchanged with `ocb-dev <port> <file>`. Options: `--profile` (default the bundled `oot-switch2-1.1.1.toml`), `--tempo` any whole % from 50 to 150 (default 100; the app's slider moves in steps of 5, its BPM field gives any whole %), `--transpose` −24 to 24 or `auto` (default), `--from-ms` Play from cursor at that song time, or `--from-us` the same in µs (the app's cursor unit, the `from_us` of its log; a whole-ms cursor differs from the app's by up to 999 µs on every row), a cursor at or before the first note plays from the start, as the app; `-o` the output file (default stdout). A summary goes to stderr: notes played, too short, re-pressed, dropped by the fit, beyond the time limit, official songs found, duration; when notes are too short a second line warns that the app would refuse this play (the file is still written, exit 0). Bad input (unreadable file, a score with a parse error or no notes, a score whose every note the fit drops, an unknown option or an option without its value, a value out of range, a cursor after the last note) exits `2` with one line. MIDI files are not read (track choice needs the app's track list): export to a text score first.
+
+Test pieces with committed goldens live in `app/core/tests/fixtures/scores/` (`metronome-120.txt`, `reference-1min.txt`, `timing-5min.txt`); `spikes/timing/` analyses a recording of the console against the exported file. Until issue #85 is fixed, a continuous hold longer than about 6.5 s goes silent on the console (the game cuts it until every button is released): `metronome-120` is legato from START to END, so only its first ~6.45 s sound; use `reference-1min` (longest hold 1.48 s) at the bench.
+
 ## What a run does
 
 1. Opens the port at 460800 8N1 with DTR asserted, opens the session (a lone `0x00`, HELLO every 100 ms until INFO) and prints INFO (`fw_ver`, `bridge_ver`, `queue_cap`, `report_period_us` and which host that suggests: 8000 µs the console, 2000 µs a computer).
@@ -30,6 +49,8 @@ Once connected, a controller that sends no STATUS for 1 s fails the run (unplugg
 Ctrl+C at any point after the session opened sends STOP, waits for its ACK (up to 2 s) and prints the controller's mode from a STATUS sent after the STOP (IDLE: neutral). A second Ctrl+C leaves at once without STOP: closing the port drops DTR, which aborts DIRECT (AD-5) but not PLAYING, so a piece already queued on the controller plays on; unplug the bridge to stop it (the link watchdog goes neutral within 100 ms). Any failure also sends STOP (or finishes the one in flight) before the tool exits. Plug the controller into its USB host before starting: it is powered from there, and the tool needs its INFO within 5 s.
 
 ## Timeline format
+
+Exported files carry one `# note <index> pitch <midi> <button>/<dpad>/<stick>` comment before each press row; the streamer skips every `#` line except `start_lead_us`.
 
 ```
 # start_lead_us: 500000
@@ -50,4 +71,4 @@ t_us,state
 
 ## Tests
 
-`cargo test -p ocb-dev` runs the dry run: the same runner against `ocb-sim`'s fake controller on a fake clock (C.13 to C.19 in `docs/test-plan.md`). Bench rows: H.24 to H.27, A.3, H.3.
+`cargo test -p ocb-dev` runs the dry run: the same runner against `ocb-sim`'s fake controller on a fake clock (C.13 to C.19 in `docs/test-plan.md`), and the export tests (C.54). Bench rows: H.24 to H.27, A.3, H.3.

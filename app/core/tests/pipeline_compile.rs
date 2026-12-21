@@ -685,3 +685,55 @@ fn c53_reference_1min_golden() {
         "the 1-minute reference timeline changed: review it, then OCB_WRITE_FIXTURES=1"
     );
 }
+
+/// A Story 7.1 test piece through the app's build path
+/// (`pipeline::build`, tempo 100 %, Auto): no parse error, auto shift 0,
+/// no official song, nothing too short or re-pressed, the golden
+/// `<name>.timeline.csv` equal to the compiled timeline (`ocb-dev export`
+/// writes the same body after its header line, C.54).
+fn test_piece_golden(name: &str, played: usize, min_s: u64, max_s: u64) {
+    let src = std::fs::read_to_string(fixtures().join(format!("{name}.txt"))).unwrap();
+    let parsed = text::parse(&src);
+    assert_eq!(parsed.errors, vec![], "{name}");
+    let p = oot();
+    let built = pipeline::build(&parsed.score, pipeline::BuildSettings::default(), &p);
+    assert_eq!(built.fit.auto_shift, 0, "{name}");
+    assert_eq!(built.fit.shift, 0, "{name}");
+    let c = &built.compiled;
+    assert_eq!(c.report.played, played, "{name}");
+    assert!(c.report.too_short.is_empty(), "{name}: {:?}", c.report);
+    assert!(c.report.repressed.is_empty(), "{name}: {:?}", c.report);
+    assert!(c.report.beyond_limit.is_empty(), "{name}: {:?}", c.report);
+    assert_eq!(c.report.dropped, 0, "{name}");
+    assert!(c.report.songs.is_empty(), "{name}: {:?}", c.report.songs);
+    let end_us = u64::from(c.timeline.events.last().unwrap().t_us);
+    assert!(
+        (min_s * 1_000_000..=max_s * 1_000_000).contains(&end_us),
+        "{name}: {end_us} µs"
+    );
+    let csv = c.timeline.to_csv();
+    let path = fixtures().join(format!("{name}.timeline.csv"));
+    if std::env::var_os("OCB_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, &csv).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        committed, csv,
+        "the {name} timeline changed: review it, then OCB_WRITE_FIXTURES=1"
+    );
+}
+
+/// C.55 (Story 7.1 AC 7, D5): the metronome piece, 120 bpm, 30 s of
+/// eighths then 30 s of sixteenths over the five natural buttons.
+#[test]
+fn c55_metronome_120_golden() {
+    test_piece_golden("metronome-120", 360, 59, 61);
+}
+
+/// C.56 (Story 7.1 AC 7, D5): the 5-minute drift piece (at least 4:45).
+#[test]
+fn c56_timing_5min_golden() {
+    test_piece_golden("timing-5min", 634, 285, 330);
+}

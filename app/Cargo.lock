@@ -2444,6 +2444,7 @@ dependencies = [
  "egui_kittest",
  "ocb-audio",
  "ocb-core",
+ "ocb-dev",
  "ocb-services",
  "ocb-sim",
  "pollster",

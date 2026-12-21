@@ -1509,6 +1509,30 @@ So that every timing test has a ground truth and a repeatable analysis.
 **Then** the metronome piece (120 BPM, 8ths and 16ths), the 1-minute reference piece and a 5-minute piece exist as text scores in the repo
 **And** the debug-build GPIO toggle per scheduled event remains optional (no logic analyser available)
 
+### Story 7.1b: Shared GUI wait helper and real-time wait gate
+
+As the owner,
+I want every GUI test rig to wait through one helper that advances the fake clock,
+So that GUI tests stop flaking on slow CI runners (Epic 6 retrospective, E6-A3; moved out of Story 7.1 on 2026-12-21).
+
+**Acceptance Criteria:**
+
+**Given** the GUI test rigs in `app/gui/tests/` that wait on real time
+**When** the story is done
+**Then** they wait through a shared helper in `app/gui/tests/common/` that advances the fake clock on every iteration, and a source-check gate (G.60, in `cargo test`) fails on any other real-time wait outside a reasoned allow-list of real-time-by-design tests, with red proof
+
+### Story 7.1c: Full release in long legato runs (issue #85)
+
+As the owner,
+I want a long legato run to keep sounding on the console,
+So that pieces with no rest, such as the metronome, play to the end instead of going silent (issue #85; owner decision 2026-12-21, before Story 7.2).
+
+**Acceptance Criteria:**
+
+**Given** the bench (H.52 setup)
+**When** `metronome-120` is played with `ocb-dev`
+**Then** before the fix it goes silent after about 6.5 s, and after the fix it plays the whole 60 s
+
 ### Story 7.2: Timing tests on the main OS
 
 As the owner,
