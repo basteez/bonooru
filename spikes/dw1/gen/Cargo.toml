@@ -1,0 +1,21 @@
+# DW-1 bench spike generator (Story 7.0, issue #80). Bench-only tooling:
+# not part of the app workspace, not shipped, not in CI. It compiles the
+# bundled Greensleeves exactly like the app and writes the `ocb-dev`
+# timelines and listening sheets into ../timelines/.
+[package]
+name = "dw1-gen"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+# Standalone: an empty workspace table keeps it out of any parent workspace.
+[workspace]
+
+# Path dependencies only, no crates.io dependency of its own (E5-A2).
+[dependencies]
+ocb-core = { path = "../../../app/core" }
+
+[dev-dependencies]
+ocb-dev = { path = "../../../app/tools/ocb-dev" }
