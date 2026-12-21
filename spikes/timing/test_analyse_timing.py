@@ -40,27 +40,32 @@ def synth_csv(times_s, pitches) -> str:
 
 
 def render(notes, start=1.0, latency=0.06, jitter=None, drift_ms_per_s=0.0, drop=(), extra=(), noise=0.003,
-           tail=1.0, seed=7, sr=SR):
+           tail=1.0, seed=7, sr=SR, release=0.02, max_len=0.3, ring=0.0, ring_db=-10.0):
     """The console as a synthetic WAV: each note a tone at the game's pitch from its scheduled time plus a
-    fixed start and latency, its own jitter (s) and a linear drift; it lasts until 20 ms before the next
-    press (at most 0.3 s). `drop`: indexes left silent. `extra`: (s, pitch) attacks with no note."""
+    fixed start and latency, its own jitter (s) and a linear drift; it lasts until `release` before the
+    next press (at most `max_len`). `release=0` with `max_len=inf` is legato (review #3 M1); `ring` adds
+    that long a tail at `ring_db` after each tone, under the next note (the game's ring). `drop`: indexes
+    left silent. `extra`: (s, pitch) attacks with no note."""
     rng = np.random.default_rng(seed)
     end = start + latency + notes[-1].t + tail
     x = rng.normal(0.0, noise, int(end * sr))
     jit = np.zeros(len(notes)) if jitter is None else np.asarray(jitter)
     on = [start + latency + n.t + jit[i] + drift_ms_per_s * n.t / 1000.0 for i, n in enumerate(notes)]
 
-    def tone(t0, length, m):
-        a0, n = int(t0 * sr), int(length * sr)
-        tt = np.arange(n) / sr
+    def tone(t0, length, m, tail=0.0):
+        a0, n, nt = int(t0 * sr), int(length * sr), int(tail * sr)
+        tt = np.arange(n + nt) / sr
+        amp = np.ones(n + nt)
+        amp[n:] = 10 ** (ring_db / 20.0)
         ramp = np.minimum(1.0, np.minimum(tt, tt[::-1]) / 0.003)
-        x[a0: a0 + n] += 0.3 * ramp * np.sin(2 * np.pi * lt.expected_hz(m) * tt)
+        seg = 0.3 * amp * ramp * np.sin(2 * np.pi * lt.expected_hz(m) * tt)
+        x[a0: a0 + seg.size] += seg[: max(0, x.size - a0)]
 
     for i, n in enumerate(notes):
         if i in drop:
             continue
         nxt = on[i + 1] if i + 1 < len(notes) else on[i] + 0.3
-        tone(on[i], min(0.3, nxt - on[i] - 0.02), n.pitch)
+        tone(on[i], min(max_len, nxt - on[i] - release), n.pitch, ring)
     for t, m in extra:
         tone(start + latency + t, 0.08, m)
     return x, on
@@ -224,7 +229,7 @@ def test_cli_writes_reports(tmp_path, capsys):
     tl.write_text(METRONOME.read_text())
     assert at.main([str(wav), str(tl)]) == 0
     md = (tmp_path / "rec-timing.md").read_text()
-    assert "notes scheduled: 360, matched: 40 (11%), missed: 320" in md  # the recording stops after 40 notes
+    assert "notes scheduled: 360, matched: 40 (11.1%), missed: 320" in md  # the recording stops after 40 notes
     rows = (tmp_path / "rec-timing.csv").read_text().splitlines()
     assert rows[0].startswith("index,pitch,note,fingering,sched_s,onset_wav_s")
     assert len(rows) == 361
@@ -450,3 +455,108 @@ def test_console_caps_a_long_missed_table(tmp_path, capsys):
     assert "| 40 | D5 (74) | 10.017 |" in out
     assert f"... {320 - at.CONSOLE_ROWS} more missed notes in " in out
     assert "insufficient coverage" in out
+
+
+# ---- review #3
+
+REFERENCE = REPO / "app/core/tests/fixtures/scores/reference-1min.timeline.csv"
+
+
+def reference():
+    return at.parse_timeline(REFERENCE.read_text())
+
+
+@pytest.mark.parametrize("style", [dict(release=0.0, max_len=math.inf),
+                                   dict(release=0.0, max_len=math.inf, ring=0.15, ring_db=-10.0)])
+def test_legato_semitone_steps_match(style):
+    # Review #3 M1: with no gap between notes (the console releases one frame before the next press and
+    # the game's ring fills it), a semitone step must not walk its onset back into the previous note.
+    notes = reference()
+    jit = np.random.default_rng(4).normal(0.0, 0.004, len(notes))
+    x, on = render(notes, jitter=jit, **style)
+    a = at.analyse(x, SR, notes)
+    assert [r.note.index for r in a.missed] == []
+    # While both pitches sound, the 20 ms window places a semitone onset within ~6 ms (one IOI shares
+    # two such onsets): measured 11.4 ms at most here, against 3 ms with a release gap.
+    err = np.abs(a.ioi_err_ms - expected_ioi(notes, on))
+    assert np.max(err) < 0.75 * FRAME_MS
+    assert np.percentile(err, 50) < 3.0
+
+
+def test_44k1_sample_rate_aligns():
+    # Review #3 M2: at 44.1 kHz the 1 ms hop is 44 samples (0.998 ms); time must map to the real grid.
+    notes = reference()
+    jit = np.random.default_rng(4).normal(0.0, 0.004, len(notes))
+    x, on = render(notes, jitter=jit, sr=44100)
+    a = at.analyse(x, 44100, notes)
+    assert a.matched == len(notes) and a.verdict_allowed
+    assert np.max(np.abs(a.ioi_err_ms - expected_ioi(notes, on))) < 3.0
+
+
+def test_recording_started_late_has_no_verdict():
+    # Review #3 M3: the recorder started 2.5 s after the playback (notes 0-10 lost). The take must not
+    # align one cycle off and PASS: it is flagged as a late start and gets no verdict.
+    notes = metronome()
+    x, _ = render(notes, start=0.5)
+    x = x[int(3.1 * SR):]
+    a = at.analyse(x, SR, notes)
+    assert a.late_start
+    assert not a.verdict_allowed
+    assert a.first == 11 and a.matched == len(notes) - 11
+    lines = at.verdict_lines(a)
+    assert len(lines) == 1 and "not judged" in lines[0] and "started after" in lines[0]
+    md = "\n".join(at.report_lines(a, {}))
+    assert "PASS" not in md and "FAIL" not in md
+
+
+def test_outputs_guard_ignores_case(tmp_path):
+    # Review #3 M4: APFS is case-insensitive; a case variant of the repo path is the repo.
+    upper = pathlib.Path(str(REPO).upper())
+    assert not at.allowed_output(upper / "docs/x.wav")
+    assert not at.allowed_output(pathlib.Path(str(REPO).swapcase()) / "spikes/timing/x.wav")
+    assert at.allowed_output(pathlib.Path(str(REPO).swapcase()) / "spikes/recordings/x.wav")
+    assert at.allowed_output(tmp_path / "a.wav")
+
+
+def test_drift_needs_min_pairs_at_full_coverage():
+    # Review #3 L2: every note matched (coverage 100 %) but only MIN_PAIRS - 1 pairs: no drift, no verdict.
+    notes = metronome()[: at.MIN_PAIRS]
+    x, _ = render(notes)
+    a = at.analyse(x, SR, notes)
+    assert a.matched == len(notes) and a.ioi_err_ms.size == at.MIN_PAIRS - 1
+    assert math.isnan(a.drift_ms_per_min)
+    assert "ms per minute" not in "\n".join(at.report_lines(a, {}))
+
+
+def test_drift_is_over_the_piece():
+    # Review #3 L1: with the tail missing, the drift is extrapolated over the whole piece (NFR-04), not
+    # only over the matched span.
+    notes = metronome()
+    drop = tuple(range(320, len(notes)))
+    x, _ = render(notes, drift_ms_per_s=0.5, drop=drop)
+    a = at.analyse(x, SR, notes)
+    assert a.coverage >= at.MIN_COVERAGE
+    assert a.drift_total_ms == pytest.approx(0.5 * (notes[-1].t - notes[0].t), abs=1.5)
+
+
+@pytest.mark.parametrize("text", ["# start_lead_us: 1\nt_us,state\n# note 0 pitch 74 A/None/None\n1\u00b2,00\n"])
+def test_parse_rejects_unicode_digits(text):
+    # Review #3 L9: '1²'.isdigit() is True but int() refuses it: a TimelineError (exit 2), not a traceback.
+    with pytest.raises(at.TimelineError):
+        at.parse_timeline(text)
+
+
+def test_parse_accepts_a_bom():
+    # Review #3 L10: a timeline saved with a UTF-8 BOM parses.
+    notes = at.parse_timeline("\ufeff" + METRONOME.read_text())
+    assert len(notes) == 360
+
+
+def test_coverage_line_does_not_round_up():
+    # Review #3 L11: 79.7 % must not read "80%, under 80%".
+    notes = metronome()[:300]
+    x, _ = render(notes, drop=tuple(range(239, 300)))
+    a = at.analyse(x, SR, notes)
+    assert a.matched == 239
+    line = at.verdict_lines(a)[0]
+    assert "79.7%" in line and "under 80%" in line

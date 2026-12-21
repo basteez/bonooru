@@ -366,12 +366,14 @@ fn c54_too_short_warns() {
     assert_eq!(met.summary.lines().count(), 1, "{}", met.summary);
 }
 
-#[test]
-fn c54_nothing_played_is_an_error() {
-    // Review #2 R2-11: a score whose notes the fit drops entirely would
-    // export an empty timeline; it is refused as "no notes" is (exit 2).
-    // A profile whose range is under an octave cannot fold C5 into it.
-    let narrow: String = export::BUNDLED_PROFILE
+/// The bundled profile narrowed to 74..=80 with one test song (R2-11).
+/// The text is normalised to LF first: the Windows runner checks the
+/// profile out with CRLF (core.autocrlf), where the `\npitch = N\n` match
+/// failed, every fingering block was dropped and the parse refused the
+/// profile ("missing field `fingerings`", review #3 CI finding).
+fn narrow_profile(text: &str) -> String {
+    let narrow: String = text
+        .replace("\r\n", "\n")
         .replace("low = 71 ", "low = 74 ")
         .replace("high = 89 ", "high = 80 ")
         .split("\n[[")
@@ -389,7 +391,30 @@ fn c54_nothing_played_is_an_error() {
             }
         })
         .collect();
-    let narrow = format!("{narrow}\n[[songs]]\ntitle = \"Test\"\npitches = [74, 77, 74]\n");
+    format!("{narrow}\n[[songs]]\ntitle = \"Test\"\npitches = [74, 77, 74]\n")
+}
+
+#[test]
+fn c54_narrow_profile_is_line_ending_proof() {
+    // The guard for the Windows-only failure, run on every OS: the same
+    // narrowing from a CRLF copy of the profile parses and keeps the
+    // fingerings in range.
+    let lf = narrow_profile(export::BUNDLED_PROFILE);
+    let crlf = narrow_profile(
+        &export::BUNDLED_PROFILE
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n"),
+    );
+    assert_eq!(lf, crlf);
+    ocb_core::profile::parse(&crlf).unwrap();
+}
+
+#[test]
+fn c54_nothing_played_is_an_error() {
+    // Review #2 R2-11: a score whose notes the fit drops entirely would
+    // export an empty timeline; it is refused as "no notes" is (exit 2).
+    // A profile whose range is under an octave cannot fold C5 into it.
+    let narrow = narrow_profile(export::BUNDLED_PROFILE);
     let profile = ocb_core::profile::parse(&narrow).unwrap();
     let src = "tempo 120\nC5/4 C5/4\n";
     let e = export::export(
@@ -426,4 +451,24 @@ fn c54_help_only_as_an_option() {
                 .starts_with("usage: ocb-dev export")
         );
     }
+}
+
+#[test]
+fn c54_closed_stdout_is_an_error() {
+    // Review #3 L14: a write error on stdout (a closed pipe) is reported
+    // for exit 2; `print!` panicked with exit 101.
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let err = export::write_stdout(&mut Closed, "t_us,state\n").unwrap_err();
+    assert!(err.starts_with("stdout: "), "{err}");
+    let mut buf = Vec::new();
+    export::write_stdout(&mut buf, "abc").unwrap();
+    assert_eq!(buf, b"abc");
 }

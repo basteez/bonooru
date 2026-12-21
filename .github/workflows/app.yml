@@ -150,11 +150,13 @@ jobs:
           # Only ocb-app's graph contains it at all (cargo tree fails on the
           # others with "did not match any packages"). If the dev-dependency
           # is ever removed, ocb-app's graph has no ocb-dev at all: that same
-          # failure then means the check passes (review #2 R2-8).
+          # failure then means the check passes (review #2 R2-8), but only
+          # when the message names ocb-dev: a renamed ocb-app fails the step
+          # (review #3 L13).
           rc=0
           cargo tree --locked -p ocb-app -e normal --target all -i ocb-dev > dev-tree.txt 2>&1 || rc=$?
           if [ "$rc" -ne 0 ]; then
-            if grep -q 'did not match any packages' dev-tree.txt; then
+            if grep -q '`ocb-dev` did not match any packages' dev-tree.txt; then
               echo "ok: ocb-dev is not in ocb-app's graph at all"
             else
               cat dev-tree.txt

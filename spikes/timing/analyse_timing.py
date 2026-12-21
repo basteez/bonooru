@@ -41,8 +41,10 @@ import argparse
 import csv
 import importlib.util
 import math
+import os
 import pathlib
 import re
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -123,6 +125,7 @@ def parse_timeline(text: str) -> list[Note]:
     pending: tuple[int, int, str] | None = None
     header = False
     lead = False
+    text = text.removeprefix("\ufeff")  # a UTF-8 BOM (review #3 L10)
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line:
@@ -143,7 +146,7 @@ def parse_timeline(text: str) -> list[Note]:
             header = True
             continue
         t_text = line.split(",", 1)[0]
-        if not t_text.isdigit():
+        if not (t_text.isascii() and t_text.isdigit()):  # '1²'.isdigit() is True (review #3 L9)
             raise TimelineError(f"line {n}: bad t_us {t_text!r}")
         if pending is not None:
             notes.append(Note(pending[0], pending[1], pending[2], int(t_text) / 1e6))
@@ -198,12 +201,13 @@ class Analysis:
     ioi_err_ms: np.ndarray             # consecutive matched pairs: measured minus scheduled IOI
     cum_err_ms: list[float | None]     # per note: (onset - first onset) - (sched - first sched)
     drift_ms_per_min: float            # NaN when the coverage is too low (no drift is claimed)
-    drift_total_ms: float              # over the matched span (first to last matched note)
+    drift_total_ms: float              # the fitted slope over the whole piece (first to last scheduled note)
     extra: list[tuple[float, int]]     # (WAV s, pitch) onsets with no scheduled note
     first: int | None                  # list position of the first matched note
     ambiguous: bool = False            # another shift matched (nearly) as many notes
     alternatives: tuple[float, ...] = ()   # those other shifts
     rejected: int = 0                  # candidate matches dropped as noise (level or isolated)
+    late_start: bool = False           # the first note falls before the WAV start (review #3 M3)
 
     @property
     def matched(self) -> int:
@@ -225,7 +229,8 @@ class Analysis:
     @property
     def verdict_allowed(self) -> bool:
         """An NFR-04 verdict needs enough pairs, enough coverage and an unambiguous alignment."""
-        return self.ioi_err_ms.size >= MIN_PAIRS and self.coverage >= MIN_COVERAGE and not self.ambiguous
+        return (self.ioi_err_ms.size >= MIN_PAIRS and self.coverage >= MIN_COVERAGE and not self.ambiguous
+                and not self.late_start)
 
     def stats(self) -> dict[str, float]:
         e = self.ioi_err_ms
@@ -255,8 +260,16 @@ def _dominance(env: dict[int, np.ndarray], pitches: Sequence[int]) -> dict[int, 
     return {m: env[m] - np.max(np.delete(stack, i, axis=0), axis=0) for i, m in enumerate(pitches)}
 
 
-def onset_crossing(t: np.ndarray, env: np.ndarray, k: int, lo: int = 0, drop_db: float = 6.0) -> float | None:
+def onset_crossing(t: np.ndarray, env: np.ndarray, k: int, lo: int = 0, drop_db: float = 6.0,
+                   stop: int = 0) -> float | None:
     """The onset before the peak `k`: the rising crossing of (peak - drop_db), never before index `lo`.
+
+    `stop` > 0 bounds the walk-back of a note after a different pitch (review #3 M1): the index where
+    this pitch became the loudest scheduled pitch. A semitone neighbour that is still sounding (legato,
+    or the game's ring) leaks into this pitch's 20 ms envelope within the -6 dB band, and an unbounded
+    walk-back ran into the previous note. When the walk reaches `stop` the onset is `t[stop]`; on a
+    legato semitone step it is then within about 6 ms of the true onset (the 20 ms window cannot
+    separate the two pitches better while both sound), against about 1 ms after a release.
 
     `lo` > 0 is the release dip before a same-pitch repeat (review #2 R2-1). The crossing is then the
     amplitude midpoint between the dip and the peak, searched only after the dip: on a clean attack
@@ -269,9 +282,12 @@ def onset_crossing(t: np.ndarray, env: np.ndarray, k: int, lo: int = 0, drop_db:
         thr = 20.0 * math.log10((10 ** (env[lo] / 20.0) + 10 ** (env[k] / 20.0)) / 2.0)
     else:
         thr = env[k] - drop_db
+    base = max(lo, stop)
     j = k
-    while j > lo and env[j - 1] >= thr:
+    while j > base and env[j - 1] >= thr:
         j -= 1
+    if stop > lo and j == stop and env[j - 1] >= thr:
+        return float(t[j])
     if j == 0 or env[j] == env[j - 1]:
         return float(t[j])
     frac = (thr - env[j - 1]) / (env[j] - env[j - 1])
@@ -297,8 +313,12 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
     else:
         dom_l = {m: np.full_like(t, -200.0) for m in pitches}
 
+    # The envelope's real step (review #3 M2): `tone_env_db` hops a whole number of samples, so at
+    # 44.1 kHz the 1 ms hop is 44 samples (0.998 ms). Mapping time with `p.hop` drifted 2.3 ms per s.
+    step = float(t[1] - t[0])
+
     def idx(tt):
-        return np.clip(np.round((np.asarray(tt) - t[0]) / p.hop).astype(int), 0, t.size - 1)
+        return np.clip(np.round((np.asarray(tt) - t[0]) / step).astype(int), 0, t.size - 1)
 
     sched = np.array([n.t for n in notes])
     rows = np.array([pitches.index(n.pitch) for n in notes])
@@ -309,7 +329,7 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
     # scheduled times (a tone's own envelope jumps at its onset), plus how much they dominate the
     # others just after it. Coarse, then fine, for every strong candidate (a periodic piece of which
     # only a part sounds scores the same at shifts a whole cycle apart: review #2 R2-3).
-    r = max(1, round(p.rise / p.hop))
+    r = max(1, round(p.rise / step))
     risestack = np.full_like(stack, 0.0)
     risestack[:, r:-r] = stack[:, 2 * r:] - stack[:, : -2 * r]
     risestack = np.clip(risestack, -10.0, 40.0)
@@ -325,11 +345,19 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
             out[k: k + 512] = np.where(inside, v, -10.0).mean(axis=1)
         return out
 
-    coarse = np.arange(-sched[0], dur - sched[0], p.coarse)
+    # Shifts down to the one that puts the last note at the WAV start (review #3 M3): a recording started
+    # after the playback aligns where its notes really are, not one cycle off with every note inside.
+    # The grid stays anchored at -sched[0] (the shifts in the WAV land where they did before M3: the
+    # alignment score is jagged and the refinement only looks one coarse step around each candidate).
+    back = math.ceil((sched[-1] - sched[0]) / p.coarse) * p.coarse
+    coarse = np.arange(-sched[0] - back, dur - sched[0], p.coarse)
     if coarse.size == 0:
         return empty
     sc = score(coarse)
-    base, top = float(np.median(sc)), float(np.max(sc))
+    # The candidate baseline over the shifts that keep the first note inside the WAV, as before M3: the
+    # shifts that push notes out score low and would lower the median, admitting weaker candidates.
+    inner = sc[coarse >= -sched[0] - p.coarse / 2]
+    base, top = float(np.median(inner if inner.size else sc)), float(np.max(sc))
     cands: list[float] = []
     sep = p.before + p.after
     for c in np.argsort(sc)[::-1]:
@@ -342,7 +370,7 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
         fine = np.arange(s0 - p.coarse, s0 + p.coarse + p.hop / 2, p.hop)
         return float(fine[int(np.argmax(score(fine)))])
 
-    hold = max(1, round(p.extra_hold / p.hop))
+    hold = max(1, round(p.extra_hold / step))
     close = {m for m in pitches if any(abs(m - o) == 1 for o in pitches)}  # a semitone neighbour is scheduled
     on_note = {m: (env[m] - floor[m] >= p.min_snr_db) & (dom[m] >= p.min_dom_db) for m in pitches}
 
@@ -373,17 +401,24 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
                 results.append(NoteResult(n, None, math.nan, math.nan))
                 continue
             k = lo + int(np.argmax(env[n.pitch][lo:hi]))
+            stop = 0
+            if j > 0 and abs(notes[j - 1].pitch - n.pitch) == 1:
+                # After a semitone neighbour: never walk back past where this pitch became the loudest
+                # (M1). Only there: a wider step separates on the 20 ms window (the legato metronome
+                # matched 360 of 360 without the bound), so every other onset stays as it was.
+                below = np.flatnonzero(dom[n.pitch][i0:k] < 0.0)
+                stop = i0 + int(below[-1]) + 1 if below.size else 0
             d = float(dom[n.pitch][k])
             snr = float(env[n.pitch][k] - floor[n.pitch])
             # Sounding, not a click: dominant and above the floor for most of `extra_hold` around the peak.
             h0 = max(0, k - round(p.hold_lead * hold))
             ok = d >= p.min_dom_db and snr >= p.min_snr_db and np.mean(on_note[n.pitch][h0: h0 + hold]) >= p.hold_frac
-            onset = onset_crossing(t, env[n.pitch], k, floor_i) if ok else None
+            onset = onset_crossing(t, env[n.pitch], k, floor_i, stop=stop) if ok else None
             if not ok and snr >= p.min_snr_db and n.pitch in close:
                 # A semitone neighbour leaks into the 20 ms envelopes (B4/C5 are 2 dB apart there):
                 # decide the pitch on the long window centred on the note's first `pitch_win`, held
                 # on that window's dominance and the 20 ms level.
-                onset = onset_crossing(t, env[n.pitch], k, floor_i)
+                onset = onset_crossing(t, env[n.pitch], k, floor_i, stop=stop)
                 if onset is not None:
                     c = int(idx(onset + p.pitch_win / 2.0))
                     dl = float(dom_l[n.pitch][c])
@@ -437,6 +472,9 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
     shift, results, rejected, _ = min(near, key=lambda c: (first_of(c[1]), -c[3]))
     ambiguous = best_n > 0 and len(near) > 1
     alternatives = tuple(sorted(c[0] for c in near if c[0] != shift))
+    # The first note's window starts before the WAV: the recorder started after the playback (or too
+    # close to it). The notes before the WAV are lost, so the take gets no drift and no verdict.
+    late_start = best_n > 0 and sched[0] + shift - p.before < 0
 
     got = [r_.onset for r_ in results]
     pairs = [(i, i + 1) for i in range(len(results) - 1) if got[i] is not None and got[i + 1] is not None]
@@ -448,16 +486,17 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
         cum[i] = ((got[i] - got[first]) - (sched[i] - sched[first])) * 1000.0
     # Drift only over a take that covers the piece (R2-2): on a partial take the fit runs over a
     # fraction of it, or over noise.
-    if err.size >= MIN_PAIRS and len(keep) >= MIN_COVERAGE * len(notes) and not ambiguous:
+    # The drift is NFR-04's "over the piece" (review #3 L1): the fitted slope times the scheduled length
+    # of the whole piece, also when the matched span is shorter (a missing tail).
+    if err.size >= MIN_PAIRS and len(keep) >= MIN_COVERAGE * len(notes) and not ambiguous and not late_start:
         slope = float(np.polyfit(sched[keep], [cum[i] for i in keep], 1)[0])  # ms per s
-        span = float(sched[keep[-1]] - sched[keep[0]])
-        drift_min, drift_total = slope * 60.0, slope * span
+        drift_min, drift_total = slope * 60.0, slope * float(sched[-1] - sched[0])
     else:
         drift_min = drift_total = math.nan
 
     # Extra onsets: a pitch rising above its threshold after quiet, with no scheduled note of that pitch.
     extra: list[tuple[float, int]] = []
-    gap = max(1, round(p.extra_gap / p.hop))
+    gap = max(1, round(p.extra_gap / step))
     for m in pitches:
         on = (env[m] - floor[m] >= p.min_snr_db + 6.0) & (dom[m] >= p.min_dom_db)
         quiet = np.convolve((~on).astype(float), np.ones(gap), mode="full")[: on.size]  # quiet samples in the last `gap`
@@ -472,7 +511,7 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
                 extra.append((ts, m))
     extra.sort()
     return Analysis(results, shift, err, cum, drift_min, drift_total, extra, first, ambiguous, alternatives,
-                    rejected)
+                    rejected, late_start)
 
 
 # ---------------------------------------------------------------------------
@@ -483,11 +522,15 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
 def verdict_lines(a: Analysis) -> list[str]:
     if a.ioi_err_ms.size < MIN_PAIRS:
         return [f"NFR-04: not judged (fewer than {MIN_PAIRS} matched note pairs)"]
+    if a.late_start:
+        return ["NFR-04: not judged (the recording started after the playback: the first notes fall before "
+                "the WAV start; start the recorder first)"]
     if a.coverage < MIN_COVERAGE:
         return [f"NFR-04: not judged (insufficient coverage: {a.matched} of {len(a.notes)} notes matched, "
-                f"{a.coverage:.0%}, under {MIN_COVERAGE:.0%}; a partial take is not a timing result)"]
+                f"{a.coverage:.1%}, under {MIN_COVERAGE:.0%}; a partial take is not a timing result)"]
     if a.ambiguous:
-        return ["NFR-04: not judged (ambiguous alignment: other shifts match as many notes)"]
+        return ["NFR-04: not judged (ambiguous alignment: other shifts match as many notes, or within "
+                f"{TIE_SHARE:.0%} of them)"]
     st = a.stats()
     p95, mx = st["p95_ms"] / FRAME_MS, st["max_ms"] / FRAME_MS
     drift = abs(a.drift_total_ms) / FRAME_MS
@@ -495,7 +538,7 @@ def verdict_lines(a: Analysis) -> list[str]:
         return "PASS" if ok else "FAIL"
     return [f"NFR-04 IOI error p95 {p95:.3f} frames <= {NFR_P95_FRAMES}: {pf(p95 <= NFR_P95_FRAMES)}",
             f"NFR-04 IOI error max {mx:.3f} frames <= {NFR_MAX_FRAMES}: {pf(mx <= NFR_MAX_FRAMES)}",
-            f"NFR-04 drift over the matched span {drift:.3f} frames < {NFR_DRIFT_FRAMES}: "
+            f"NFR-04 drift over the piece {drift:.3f} frames < {NFR_DRIFT_FRAMES}: "
             f"{pf(drift < NFR_DRIFT_FRAMES)}"]
 
 
@@ -503,10 +546,13 @@ def report_lines(a: Analysis, meta: dict[str, str]) -> list[str]:
     out = ["# Timing analysis", ""]
     out += [f"- {k}: {v}" for k, v in meta.items()]
     n = len(a.notes)
-    out.append(f"- notes scheduled: {n}, matched: {a.matched} ({a.coverage:.0%}), missed: {len(a.missed)}, "
+    out.append(f"- notes scheduled: {n}, matched: {a.matched} ({a.coverage:.1%}), missed: {len(a.missed)}, "
                f"extra onsets: {len(a.extra)}")
     if a.rejected:
         out.append(f"- rejected as noise: {a.rejected} candidate match(es) (too quiet or with no matched neighbour)")
+    if a.late_start:
+        out.append("- the recording started after the playback (the first note falls before the WAV start): "
+                   "the notes before it are missed; no drift and no NFR-04 verdict")
     if a.coverage < MIN_COVERAGE:
         out.append(f"- coverage under {MIN_COVERAGE:.0%}: a partial take (the console stopped, a cut hold, "
                    "a wrong timeline); no drift and no NFR-04 verdict")
@@ -515,7 +561,7 @@ def report_lines(a: Analysis, meta: dict[str, str]) -> list[str]:
                f"matched note (index {first})")
     if a.ambiguous:
         alts = ", ".join(f"{s:+.3f} s" for s in a.alternatives)
-        out.append(f"- alignment ambiguous: the shift(s) {alts} match as many notes (a periodic piece of which "
+        out.append(f"- alignment ambiguous: the shift(s) {alts} match as many notes, or within {TIE_SHARE:.0%} (a periodic piece of which "
                    "only a part sounds); the take is assumed to start at the earliest note; no verdict")
     out += ["", "## IOI error (measured minus scheduled, consecutive matched notes)", ""]
     st = a.stats()
@@ -530,11 +576,12 @@ def report_lines(a: Analysis, meta: dict[str, str]) -> list[str]:
     if math.isfinite(a.drift_ms_per_min):
         lo, hi = a.notes[a.first], a.notes[a.last]
         out += [f"- slope: {a.drift_ms_per_min:+.3f} ms per minute",
-                f"- over the matched span (index {lo.note.index} to {hi.note.index}, "
-                f"{hi.note.t - lo.note.t:.1f} s of {a.notes[-1].note.t - a.notes[0].note.t:.1f} s): "
+                f"- over the piece ({a.notes[-1].note.t - a.notes[0].note.t:.1f} s; fitted on index "
+                f"{lo.note.index} to {hi.note.index}, {hi.note.t - lo.note.t:.1f} s): "
                 f"{a.drift_total_ms:+.2f} ms ({a.drift_total_ms / FRAME_MS:+.3f} frames)"]
     else:
-        out.append(f"- not measured (needs {MIN_COVERAGE:.0%} of the notes matched and an unambiguous alignment)")
+        out.append(f"- not measured (needs {MIN_PAIRS} matched pairs, {MIN_COVERAGE:.0%} of the notes matched, an "
+                   "unambiguous alignment and a recording started before the playback)")
     out += ["", "## Verdict (NFR-04)", ""]
     out += [f"- {line}" for line in verdict_lines(a)]
     out += ["", "## Missed notes", ""]
@@ -546,7 +593,8 @@ def report_lines(a: Analysis, meta: dict[str, str]) -> list[str]:
     out += ["", "## Extra onsets", ""]
     if a.extra:
         t0 = a.notes[a.first].onset if a.first is not None else 0.0
-        out += ["| s from the first matched note | pitch |", "|---|---|"]
+        col = "s from the first matched note" if a.first is not None else "s from the WAV start"
+        out += [f"| {col} | pitch |", "|---|---|"]
         out += [f"| {ts - t0:.3f} | {note_name(m)} ({m}) |" for ts, m in a.extra]
     else:
         out.append("none")
@@ -591,17 +639,36 @@ def write_reports(wav: pathlib.Path, a: Analysis, meta: dict[str, str]) -> tuple
 
 
 def allowed_output(path: pathlib.Path, repo: pathlib.Path = REPO, recordings: pathlib.Path = RECORDINGS) -> bool:
-    """Recordings and reports are game audio: inside the repo only under spikes/recordings/."""
+    """Recordings and reports are game audio: inside the repo only under spikes/recordings/.
+
+    Review #3 M4: the paths are compared case-folded (APFS is case-insensitive, so `BONOORU/docs` is the
+    repo's docs/), and a path inside any git work tree (another clone, a worktree) must be git-ignored."""
     p = path.resolve()
-    try:
-        p.relative_to(repo.resolve())
-    except ValueError:
-        return True
-    try:
-        p.relative_to(recordings.resolve())
-        return True
-    except ValueError:
+
+    def inside(a: pathlib.Path, b: pathlib.Path) -> bool:
+        pa, pb = str(a).casefold(), str(b.resolve()).casefold()
+        return pa == pb or pa.startswith(pb.rstrip("/\\") + os.sep)
+
+    if inside(p, repo) and not inside(p, recordings):
         return False
+    return not _tracked_by_git(p)
+
+
+def _tracked_by_git(p: pathlib.Path) -> bool:
+    """True when `p` is inside a git work tree and not git-ignored there (False when git is missing)."""
+    d = p.parent
+    while not d.exists() and d != d.parent:
+        d = d.parent
+    try:
+        top = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, timeout=10)
+        if top.returncode != 0:
+            return False
+        ign = subprocess.run(["git", "-C", top.stdout.strip(), "check-ignore", "-q", "--no-index", str(p)],
+                             capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ign.returncode != 0
 
 
 def build_parser() -> argparse.ArgumentParser:

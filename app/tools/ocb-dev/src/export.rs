@@ -8,6 +8,7 @@
 //! profile, settings, app version), then the compiled timeline exactly as
 //! the app's `to_csv` writes it. The summary goes to stderr.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use ocb_core::pipeline::{
@@ -323,6 +324,14 @@ pub fn export(
     })
 }
 
+/// Writes the export to stdout. A closed pipe (`ocb-dev export … | head`)
+/// is an error (exit 2), not the panic of `print!` (review #3 L14).
+pub fn write_stdout(w: &mut impl Write, csv: &str) -> Result<(), String> {
+    w.write_all(csv.as_bytes())
+        .and_then(|()| w.flush())
+        .map_err(|e| format!("stdout: {e}"))
+}
+
 /// The bundled profile, parsed.
 pub fn bundled_profile() -> Result<Profile, String> {
     profile::parse(BUNDLED_PROFILE).map_err(|e| format!("bundled profile: {e}"))
@@ -354,7 +363,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         opts.from_us,
     )?;
     match &opts.out {
-        None => print!("{}", out.csv),
+        None => write_stdout(&mut std::io::stdout().lock(), &out.csv)?,
         Some(path) => {
             std::fs::write(path, &out.csv).map_err(|e| format!("{}: {e}", path.display()))?;
         }
