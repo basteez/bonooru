@@ -4,7 +4,7 @@ baseline_commit: 66027dc
 
 # Story 7.1: Timeline export and measurement tooling
 
-Status: ready-for-dev
+Status: in-progress
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -36,36 +36,36 @@ Source:
 
 ## Tasks / Subtasks
 
-- [ ] 1. Move the score → timeline build into `ocb-core` (AC 2)
-  - [ ] 1.1 Add `ocb_core::pipeline::build` (name it to fit the module, e.g. `pipeline::build(&Score, BuildSettings { tempo_pct, transpose: Option<i8> }, &Profile) -> Built { score, fit, compiled }`) holding today's `build_with` logic; move `scale_score` (and its helpers `scale_us`, `bpm_for`) from `gui/src/song.rs` to core next to it; add `pipeline::from_cursor(&Fit, from_us, &Profile) -> Option<Compiled>` with today's `from_cursor` body.
-  - [ ] 1.2 `gui/src/song.rs`: `build_with` and `from_cursor` call the core functions; keep `pub use` re-exports for `scale_score` so `gui/tests/song_model.rs` and callers compile unchanged. Behaviour-preserving: all GUI and core tests green with no test edits.
-  - [ ] 1.3 Core purity gate (C.4, `core/tests/purity.rs`) still green.
-- [ ] 2. `ocb-dev export` (AC 1, 3)
-  - [ ] 2.1 New module `app/tools/ocb-dev/src/export.rs` (argument parsing, read score, `text::parse`, profile load via `ocb_core::profile`, the core build, `to_csv`, header line, summary). Bundled profile: `include_str!("../../../profiles/oot-switch2-1.1.1.toml")`.
-  - [ ] 2.2 `main.rs`: `ocb-dev export …` dispatches before the `<port> <what>` path; update `USAGE` and `app/tools/ocb-dev/README.md`.
-  - [ ] 2.3 Tests `app/tools/ocb-dev/tests/export.rs` (C.54): every example and test piece exports and re-parses with `timeline::parse`; header and summary; each error case exits 2; option ranges.
-  - [ ] 2.4 Equality with the app (AC 2): a test in `app/gui/tests/` without a harness (e.g. `song_export.rs`, G.61) that compiles each example through `song::example`/`build_with` and compares `to_csv()` with `ocb_dev::export` output for the same inputs (`ocb-dev` as a dev-dependency of `ocb-app` by path; check the "ocb-sim never ships" CI step still passes: `ocb-dev` must not enter the normal graph). If a dev-dependency on `ocb-dev` is unwanted, compare both against the core function and a committed golden instead; record the choice.
-- [ ] 3. Test pieces (AC 7)
-  - [ ] 3.1 `metronome-120.txt`, `timing-5min.txt` in `app/core/tests/fixtures/scores/` with header comments (title, purpose, source/licence).
-  - [ ] 3.2 Goldens `*.timeline.csv` and core tests (C.55, C.56) in `core/tests/pipeline_compile.rs` next to `c53_reference_1min_golden`: parse clean, shift 0, no song, nothing too short, golden equal (`OCB_WRITE_FIXTURES=1`).
-- [ ] 4. Analysis script and recorder (AC 4, 5, 6)
-  - [ ] 4.1 `spikes/timing/analyse_timing.py` (uv script header, MIT SPDX line, Python ≥ 3.10, numpy; sounddevice optional). Reuse `listen_trial.py` DSP through its loader pattern (`_load`): `bandpass`, `tone_env_db`, `half_crossing`, `expected_hz`, `read_wav`, `make_recorder`, `count_reattacks`. CSV reader for the `to_csv` format (`# note` lines give index, pitch, fingering; the next row's `t_us` is the press time).
-  - [ ] 4.2 `spikes/timing/test_analyse_timing.py` (pytest, synthetic only).
-  - [ ] 4.3 `spikes/README.md` index rows; a short `spikes/timing/README.md` with the commands.
-- [ ] 5. E6-A4 macOS CI timing (AC 8)
-  - [ ] 5.1 Collect: `gh run list --workflow app.yml --limit 60 --json databaseId,headBranch,event,conclusion,createdAt,updatedAt`; per run `gh api repos/basteez/bonooru/actions/runs/<id>/jobs` (fields `name`, `conclusion`, `created_at`, `started_at`, `completed_at`, `runner_name`, `steps[].name/started_at/completed_at/conclusion`). Save the raw JSON under `spikes/recordings/ci/` (git-ignored) or the scratch dir; commit only the summary table.
-  - [ ] 5.2 Classify every non-success macOS job (D8). Table in `docs/test-plan.md` › "CI job durations (E6-A4)": per job, successful duration p50/p95/max, cancellations by cause, the slowest steps.
-  - [ ] 5.3 `app.yml`: job-level `timeout-minutes` from the data, with a comment citing the table; update the header comment.
+- [x] 1. Move the score → timeline build into `ocb-core` (AC 2)
+  - [x] 1.1 Add `ocb_core::pipeline::build` (name it to fit the module, e.g. `pipeline::build(&Score, BuildSettings { tempo_pct, transpose: Option<i8> }, &Profile) -> Built { score, fit, compiled }`) holding today's `build_with` logic; move `scale_score` (and its helpers `scale_us`, `bpm_for`) from `gui/src/song.rs` to core next to it; add `pipeline::from_cursor(&Fit, from_us, &Profile) -> Option<Compiled>` with today's `from_cursor` body.
+  - [x] 1.2 `gui/src/song.rs`: `build_with` and `from_cursor` call the core functions; keep `pub use` re-exports for `scale_score` so `gui/tests/song_model.rs` and callers compile unchanged. Behaviour-preserving: all GUI and core tests green with no test edits.
+  - [x] 1.3 Core purity gate (C.4, `core/tests/purity.rs`) still green.
+- [x] 2. `ocb-dev export` (AC 1, 3)
+  - [x] 2.1 New module `app/tools/ocb-dev/src/export.rs` (argument parsing, read score, `text::parse`, profile load via `ocb_core::profile`, the core build, `to_csv`, header line, summary). Bundled profile: `include_str!("../../../profiles/oot-switch2-1.1.1.toml")`.
+  - [x] 2.2 `main.rs`: `ocb-dev export …` dispatches before the `<port> <what>` path; update `USAGE` and `app/tools/ocb-dev/README.md`.
+  - [x] 2.3 Tests `app/tools/ocb-dev/tests/export.rs` (C.54): every example and test piece exports and re-parses with `timeline::parse`; header and summary; each error case exits 2; option ranges.
+  - [x] 2.4 Equality with the app (AC 2): a test in `app/gui/tests/` without a harness (e.g. `song_export.rs`, G.61) that compiles each example through `song::example`/`build_with` and compares `to_csv()` with `ocb_dev::export` output for the same inputs (`ocb-dev` as a dev-dependency of `ocb-app` by path; check the "ocb-sim never ships" CI step still passes: `ocb-dev` must not enter the normal graph). If a dev-dependency on `ocb-dev` is unwanted, compare both against the core function and a committed golden instead; record the choice.
+- [x] 3. Test pieces (AC 7)
+  - [x] 3.1 `metronome-120.txt`, `timing-5min.txt` in `app/core/tests/fixtures/scores/` with header comments (title, purpose, source/licence).
+  - [x] 3.2 Goldens `*.timeline.csv` and core tests (C.55, C.56) in `core/tests/pipeline_compile.rs` next to `c53_reference_1min_golden`: parse clean, shift 0, no song, nothing too short, golden equal (`OCB_WRITE_FIXTURES=1`).
+- [x] 4. Analysis script and recorder (AC 4, 5, 6)
+  - [x] 4.1 `spikes/timing/analyse_timing.py` (uv script header, MIT SPDX line, Python ≥ 3.10, numpy; sounddevice optional). Reuse `listen_trial.py` DSP through its loader pattern (`_load`): `bandpass`, `tone_env_db`, `half_crossing`, `expected_hz`, `read_wav`, `make_recorder`, `count_reattacks`. CSV reader for the `to_csv` format (`# note` lines give index, pitch, fingering; the next row's `t_us` is the press time).
+  - [x] 4.2 `spikes/timing/test_analyse_timing.py` (pytest, synthetic only).
+  - [x] 4.3 `spikes/README.md` index rows; a short `spikes/timing/README.md` with the commands.
+- [x] 5. E6-A4 macOS CI timing (AC 8)
+  - [x] 5.1 Collect: `gh run list --workflow app.yml --limit 60 --json databaseId,headBranch,event,conclusion,createdAt,updatedAt`; per run `gh api repos/basteez/bonooru/actions/runs/<id>/jobs` (fields `name`, `conclusion`, `created_at`, `started_at`, `completed_at`, `runner_name`, `steps[].name/started_at/completed_at/conclusion`). Save the raw JSON under `spikes/recordings/ci/` (git-ignored) or the scratch dir; commit only the summary table.
+  - [x] 5.2 Classify every non-success macOS job (D8). Table in `docs/test-plan.md` › "CI job durations (E6-A4)": per job, successful duration p50/p95/max, cancellations by cause, the slowest steps.
+  - [x] 5.3 `app.yml`: job-level `timeout-minutes` from the data, with a comment citing the table; update the header comment.
 - [ ] 6. E6-A3 wait helper and gate (AC 9)
   - [ ] 6.1 `app/gui/tests/common/wait.rs` (+ `mod wait;` in `common/mod.rs`): a `Pump`-style helper taking the rig's step closure (advance fake clock(s), catch up the fake controller, `h.step()`), the condition, a `what` label and a diagnostic closure for the panic message; an iteration budget (computed from the fake-clock time the condition can need) and a generous real-time cap; plus `wait::real_thread(what, f)` for the log flush / held worker cases.
   - [ ] 6.2 Migrate every rig wait (search `thread::sleep`, `Instant::now`, `.elapsed()` in `app/gui/tests/*.rs`, not `common/`). Keep each test's assertions; only the waiting changes.
   - [ ] 6.3 G.60 `app/gui/tests/wait_gate.rs`: scan with `common::rs_files` + `common::code_only` (as `core/tests/purity.rs`); good/bad fixtures under `app/gui/tests/fixtures/wait_gate/` (`.rs.txt` so they are not compiled), and the gate run on them too.
   - [ ] 6.4 Flake check: `cargo test -p ocb-app --test interrupt_app` 20 times in a loop and the whole GUI suite 3 times, all green; record the counts.
 - [ ] 7. Gates, red proofs, release build (AC 10)
-  - [ ] 7.1 All gates in AC 10; `cargo build --locked --release -p ocb-app -p ocb-dev` (binaries `app/target/release/bonooru`, `app/target/release/ocb-dev`).
-  - [ ] 7.2 Python: `uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.py` and the existing `spikes/test_listen_trial.py` (unchanged module must still pass).
+  - [x] 7.1 All gates in AC 10; `cargo build --locked --release -p ocb-app -p ocb-dev` (binaries `app/target/release/bonooru`, `app/target/release/ocb-dev`).
+  - [x] 7.2 Python: `uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.py` and the existing `spikes/test_listen_trial.py` (unchanged module must still pass).
   - [ ] 7.3 Red proofs (D9) with `tools/red-proof.sh`, table in the Dev Agent Record.
-- [ ] 8. H.52 checklist (AC 11): add the H.52 row (empty result) to `docs/test-plan.md`; return the checklist (below) to the coordinator; do not run the bench.
+- [x] 8. H.52 checklist (AC 11): add the H.52 row (empty result) to `docs/test-plan.md`; return the checklist (below) to the coordinator; do not run the bench.
 
 ## Dev Notes
 
@@ -168,14 +168,87 @@ No `project-context.md` in the repo. Rules in force: repo content in English; co
 
 ### Agent Model Used
 
+Claude Opus 5.5 (gds-dev-story, non-interactive)
+
 ### Debug Log References
+
+**HALT on AC 9 / Task 6 (E6-A3), per D7.** The real-time waits in `app/gui/tests/` are far more than the five rigs AC 9 lists. `grep -n 'thread::sleep\|Instant::now\|\.elapsed()' app/gui/tests/*.rs` (outside `common/`) hits about 150 lines in 20 files: the five listed (`confirm_app`, `countdown_app`, `endcard_app`, `firmware_app`, `interrupt_app`) plus `gamepad_app`, `gamepad_keys_app`, `live_app`, `play_app`, `preview_app`, `roll_app`, `roll_perf`, `settings_app`, `song_app`, `song_edit_app`, `song_rail_app`, `status_app`, `stop_app`, `window`, `worker`; `common/mod.rs` (`Scheduler::drive_until`) has its own real-time loop too. Several are real-time on purpose and cannot move to a fake clock: `worker.rs` asserts a real backend timer (`elapsed >= 2900 ms`), `roll_perf.rs` measures frame times, `stop_app.rs` (l. ~540, ~975) times a real call, `window.rs` waits on a real window. G.60 as written (no `Instant::now`/`.elapsed()`/`thread::sleep` anywhere outside `common/wait.rs`) would therefore need an allow-list with reasons, which is a design decision the story does not take. So Task 6 (6.1–6.4), the G.60 gate and its red proofs, and the migrated-g57 red proof are not done; everything else in the story is. Options for the coordinator: (a) split E6-A3 into its own story (inventory all 20 files, decide the allow-list for real-time-by-design tests, migrate, gate; recommended); (b) keep it in 7.1 with the scope widened to every file and an explicit allow-list.
+
+**Implementation notes.**
+- DA1 (AC 1, 2, D3): the export file is one `# ocb-dev export: score=… profile=… tempo=… transpose=… shift=… from_ms=… version=…` comment line, then `Timeline::to_csv` unchanged. The goldens and the byte-for-byte checks (C.54, C.55, C.56, G.61) compare that body: the header carries `APP_VERSION`, which changes every commit, so it cannot be in a golden. The score is named by its file name only (no path), as the app logs it.
+- DA2 (AC 2, 3): `play_start_us` moved to `ocb_core::pipeline` with `build`, `from_cursor`, `scale_score` and `bpm_for` (`app/core/src/pipeline/build.rs`); `song.rs` keeps thin wrappers and `pub use` re-exports, so no GUI test changed. `--from-ms` follows the app: a cursor at or before the first note plays the whole song; only a cursor after the last played note is an error (exit 2).
+- DA3 (Task 2.4): `ocb-dev` is a dev-dependency of `ocb-app` (path), so G.61 calls `ocb_dev::export::export` directly. `app/Cargo.lock` gains one line (`ocb-dev` in `ocb-app`'s dependency list); no new crate. `cargo tree -p ocb-app -e normal --target all -i ocb-sim` and `-i ocb-dev` print nothing (the CI "ocb-sim never ships" check stays green).
+- DA4 (AC 7, D5): `timing-5min.txt` is 13 blocks (Ode to Joy, Frère Jacques in F, Twinkle, Greensleeves, scale runs and arpeggios, a mixed bar) at tempo 88–120, 5:16.9, 634 notes. Sixteenths stay at 108 bpm or slower: a probe at 120 bpm made 8 of 56 sixteenths too short (110 bpm: none). The metronome is 360 notes, 1:00.016.
+- DA5 (AC 4, D4): `listen_trial.py` aligns with the sender's clock; here nothing tells when the play started in the WAV, so the one alignment is searched over the whole recording: the shift at which each scheduled pitch's envelope rises most at its scheduled time (±20 ms) plus half its dominance 40 ms later (a plateau-only score picked a shift 170 ms late on the first synthetic run). A matched onset must also hold (dominant, 10 dB above its floor) for half of a 30 ms span around its peak, so a click at a tone's end is not a note; an extra onset needs 30 ms of quiet, 30 ms held, and no note of that pitch within its window plus 150 ms (the game's ring). Checked on the four Story 1.4 row 2.4 recordings (git-ignored, 2wiCC, 240 sixteenths) with a timeline built from the trial file: three give exactly the old analyser's numbers (237/240 σ 8.07 ms p95 18.78; 240/240 σ 11.67; 239/240 σ 11.65); the fourth (σ 47.7 ms in the old analyser too, a capture that lost samples) does not align (78/240), which the report makes obvious. Default backend `sounddevice` (lossless; an overflow is reported).
+- DA6 (AC 8, D8): 35 runs from 2026-12-07 to 2026-12-21 (more than 30). Every 15:00 macOS cancellation is "no runner" (no `runner_name`, no step started; 11 jobs); 3 are concurrency (cancelled 18–25 s after a newer push of the same ref); none slow; 3 test failures. Timeouts: job `app` 20 min (macOS p95 12:17 × 1.5 = 18:26, max × 1.5 = 19:17), job `probe-artifacts` 10 min (p95 × 1.5 under 3 min; max 3:42 on Windows; warm caches only in the sample). Red-proof step keeps 15 min (max 0:46). Raw JSON in the scratch dir, not committed.
+
+**Gates (run locally on this branch, Rust 1.100.0).**
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | pass |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | pass (one `manual_is_multiple_of` fixed) |
+| `cargo test --locked --workspace` | pass: 1025 tests, 0 failed, 114 binaries |
+| `cargo build --locked --release -p ocb-app -p ocb-dev` | pass (`app/target/release/bonooru`, `ocb-dev`); the local `rust-objcopy` strip warning is a toolchain install issue, not the code |
+| `cargo tree … -i ocb-sim` / `-i ocb-dev` (normal graph of `ocb-app`) | nothing printed |
+| `uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.py` | 15 passed |
+| `uv run --with pytest --with pyserial --with numpy pytest spikes/test_listen_trial.py` (unchanged module) | 165 passed |
+| Existing goldens `reference.timeline.csv`, `reference-1min.timeline.csv` | unchanged (`git status`) |
+
+**Red proofs (E5-A3).** Rust, `tools/red-proof.sh --spec` (6 of 6 as expected, .rs checksums matched):
+
+| Proof | Expected | Result | As expected | Detail |
+|---|---|---|---|---|
+| R1 | red | RED | ok | metronome golden, one `t_us` +1 µs: `c54_test_piece_goldens_equal_the_export` fails (`export.rs:119`) |
+| R2 | red | RED | ok | 5-minute golden, one state byte: `c56_timing_5min_golden` fails (`pipeline_compile.rs:722`) |
+| R3 | red | RED | ok | export ignores `--transpose`: `g61_export_equals_the_app_timeline` fails at ode-to-joy 80 % / +1 (`song_export.rs:83`) |
+| R4 | red | RED | ok | export's cursor 1 ms off: `g61_export_from_cursor_equals_play_from_cursor` fails (`song_export.rs:108`) |
+| R5 | red | RED | ok | core `scale_us` rounding dropped: `c40_with_settings` fails (`song_model.rs:446`); the app and the export share it, so G.61 alone cannot see a change of the shared code, the existing scaling tests do |
+| R6 | red | RED | ok | export error exits 1 instead of 2: `c54_errors_exit_2` fails (`export.rs:295`) |
+
+Python (by hand on copies, the originals restored and green after): P1 2 ms/s drift injected into the exact-playback case, assertion expecting no drift: 1 failed. P2 notes 37 and 90 left in the WAV, assertion expecting them missed: 1 failed. P3 analyser accepting every candidate onset (`ok = True`): 3 failed (silent notes reported as matched). P4 drift slope forced to 0: 1 failed (`test_drift_is_measured`).
+
+Not done (HALT above): G.60 red proofs (sleep in a rig, bad fixture), migrated g57 red proof, 6.4 flake loops.
 
 ### Completion Notes List
 
 - Story created with the create-story workflow (non-interactive); decisions D1–D9 taken at creation.
+- `ocb-dev export <score.txt> [--profile] [--tempo] [--transpose] [--from-ms] [-o]` writes the app's timeline (header line + `to_csv`), summary on stderr, exit 2 on bad input; the port mode is unchanged (AC 1, 3).
+- The score → timeline path (`build`, `from_cursor`, `play_start_us`, `scale_score`, `bpm_for`) lives in `ocb_core::pipeline`; the app and the export call it; G.61 proves byte equality for 8 scores × 2 settings and Play from cursor (AC 2).
+- Test pieces `metronome-120.txt` and `timing-5min.txt` with goldens, C.55 and C.56; `reference-1min.txt` unchanged (AC 7).
+- `spikes/timing/analyse_timing.py` (analysis + `--record`) and 15 synthetic-audio tests (AC 4, 5, 6).
+- E6-A4: CI durations table and classification in `docs/test-plan.md`; job timeouts in `app.yml` (AC 8).
+- H.52 row added (empty result); checklist returned to the coordinator (AC 11).
+- NOT done: AC 9 / Task 6 (E6-A3 wait helper and G.60 gate), halted per D7 (Debug Log). Story stays in-progress.
 
 ### File List
+
+- `.github/workflows/app.yml` (modified)
+- `_bmad-output/implementation-artifacts/7-1-timeline-export-and-measurement-tooling.md` (modified)
+- `_bmad-output/implementation-artifacts/sprint-status.yaml` (modified)
+- `app/Cargo.lock` (modified: `ocb-dev` in `ocb-app`'s dependencies)
+- `app/core/src/pipeline/build.rs` (new)
+- `app/core/src/pipeline/mod.rs` (modified)
+- `app/core/tests/pipeline_compile.rs` (modified: C.55, C.56)
+- `app/core/tests/fixtures/scores/metronome-120.txt` (new)
+- `app/core/tests/fixtures/scores/metronome-120.timeline.csv` (new)
+- `app/core/tests/fixtures/scores/timing-5min.txt` (new)
+- `app/core/tests/fixtures/scores/timing-5min.timeline.csv` (new)
+- `app/gui/Cargo.toml` (modified: `ocb-dev` dev-dependency)
+- `app/gui/src/song.rs` (modified)
+- `app/gui/tests/song_export.rs` (new, G.61)
+- `app/tools/ocb-dev/README.md` (modified)
+- `app/tools/ocb-dev/src/export.rs` (new)
+- `app/tools/ocb-dev/src/lib.rs` (modified)
+- `app/tools/ocb-dev/src/main.rs` (modified)
+- `app/tools/ocb-dev/tests/export.rs` (new, C.54)
+- `docs/test-plan.md` (modified: timing method, CI job durations, C.54–C.56, G.61, H.52)
+- `spikes/README.md` (modified)
+- `spikes/timing/README.md` (new)
+- `spikes/timing/analyse_timing.py` (new)
+- `spikes/timing/test_analyse_timing.py` (new)
 
 ## Change Log
 
 - 2026-12-21: story created (ready-for-dev).
+- 2026-12-21: dev: export, shared core build path, test pieces, analysis script, E6-A4 timeouts, H.52 row; halted on AC 9 (E6-A3 migration much larger than scoped). Status stays in-progress.

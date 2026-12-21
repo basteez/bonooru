@@ -1,0 +1,313 @@
+//! C.54 (Story 7.1 AC 1, 3, 7): `ocb-dev export`. Every bundled example
+//! and test piece exports and the file is a valid `ocb-dev` timeline; the
+//! test pieces' goldens equal the export body; the header, the summary,
+//! the options and every error case (exit 2). Pure: no port, no clock.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ocb_core::pipeline::BuildSettings;
+use ocb_dev::export::{self, Options};
+use ocb_dev::timeline;
+
+fn app_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn scores() -> PathBuf {
+    app_dir().join("core/tests/fixtures/scores")
+}
+
+/// Every score `export` must handle: the bundled examples and the test
+/// pieces.
+fn all_scores() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = [
+        "ode-to-joy",
+        "greensleeves",
+        "frere-jacques",
+        "twinkle-twinkle",
+    ]
+    .iter()
+    .map(|n| app_dir().join(format!("examples/{n}.txt")))
+    .collect();
+    for n in [
+        "reference",
+        "reference-1min",
+        "metronome-120",
+        "timing-5min",
+    ] {
+        v.push(scores().join(format!("{n}.txt")));
+    }
+    v
+}
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ocb-dev"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn export_file(path: &Path, settings: BuildSettings, from_ms: Option<u64>) -> export::Export {
+    let src = std::fs::read_to_string(path).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    export::export(
+        &name,
+        &src,
+        "bundled:oot-switch2-1.1.1.toml",
+        &export::bundled_profile().unwrap(),
+        settings,
+        from_ms,
+    )
+    .unwrap()
+}
+
+/// The text after the header line.
+fn body(csv: &str) -> &str {
+    let (first, rest) = csv.split_once('\n').unwrap();
+    assert!(first.starts_with("# ocb-dev export: "), "{first}");
+    rest
+}
+
+#[test]
+fn c54_every_score_exports_and_plays() {
+    let settings = [
+        BuildSettings::default(),
+        BuildSettings {
+            tempo_pct: 80,
+            transpose: Some(1),
+        },
+    ];
+    for path in all_scores() {
+        for s in settings {
+            let e = export_file(&path, s, None);
+            assert_eq!(body(&e.csv), e.body);
+            let tl = timeline::parse(&e.csv)
+                .unwrap_or_else(|err| panic!("{}: {s:?}: {err}", path.display()));
+            assert_eq!(tl.lead_us, 500_000);
+            assert_eq!(
+                *tl.events.last().map(|e| &e.1).unwrap(),
+                timeline::neutral_end()
+            );
+        }
+    }
+}
+
+#[test]
+fn c54_test_piece_goldens_equal_the_export() {
+    for n in [
+        "reference",
+        "reference-1min",
+        "metronome-120",
+        "timing-5min",
+    ] {
+        let e = export_file(
+            &scores().join(format!("{n}.txt")),
+            BuildSettings::default(),
+            None,
+        );
+        let golden = std::fs::read_to_string(scores().join(format!("{n}.timeline.csv")))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(e.body, golden, "{n}");
+    }
+}
+
+#[test]
+fn c54_header_and_summary() {
+    let out = run(&[
+        "export",
+        scores().join("metronome-120.txt").to_str().unwrap(),
+        "--tempo",
+        "90",
+        "--transpose",
+        "-2",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let csv = String::from_utf8(out.stdout).unwrap();
+    let first = csv.lines().next().unwrap();
+    assert!(
+        first.starts_with(
+            "# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=90 transpose=-2 shift=-2 from_ms=0 version="
+        ),
+        "{first}"
+    );
+    // The header is a comment the streamer skips, never the lead key.
+    assert!(!first.contains("start_lead_us:"));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.starts_with("ocb-dev export metronome-120.txt: played=360 too_short=0 repressed=0 dropped=0 beyond_limit=0 official_songs=0 duration=1:"),
+        "{err}"
+    );
+    // Ode to Joy at Auto: the fit's +12.
+    let out = run(&[
+        "export",
+        app_dir().join("examples/ode-to-joy.txt").to_str().unwrap(),
+    ]);
+    let csv = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        csv.lines()
+            .next()
+            .unwrap()
+            .contains(" transpose=auto shift=12 ")
+    );
+}
+
+#[test]
+fn c54_output_file_and_profile_option() {
+    let dir = std::env::temp_dir().join(format!("ocb-dev-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_path = dir.join("out.csv");
+    let profile = app_dir().join("profiles/oot-switch2-1.1.1.toml");
+    let out = run(&[
+        "export",
+        scores().join("reference.txt").to_str().unwrap(),
+        "--profile",
+        profile.to_str().unwrap(),
+        "-o",
+        out_path.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", out);
+    assert!(out.stdout.is_empty());
+    let written = std::fs::read_to_string(&out_path).unwrap();
+    assert!(
+        written
+            .lines()
+            .next()
+            .unwrap()
+            .contains(" profile=oot-switch2-1.1.1.toml ")
+    );
+    let golden = std::fs::read_to_string(scores().join("reference.timeline.csv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(body(&written), golden);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c54_from_cursor() {
+    let path = scores().join("metronome-120.txt");
+    let whole = export_file(&path, BuildSettings::default(), None);
+    // At or before the first note: the song's own timeline (as the app).
+    assert_eq!(
+        export_file(&path, BuildSettings::default(), Some(0)).body,
+        whole.body
+    );
+    // From 30 s: the sixteenths only (240 notes), recompiled from time 0.
+    let e = export_file(&path, BuildSettings::default(), Some(30_000));
+    assert!(e.summary.contains(" played=240 "), "{}", e.summary);
+    assert!(e.csv.lines().next().unwrap().contains(" from_ms=30000 "));
+    let tl = timeline::parse(&e.csv).unwrap();
+    assert!(tl.events.last().unwrap().0 < 31_000_000);
+    // After the last note: exit 2.
+    let out = run(&["export", path.to_str().unwrap(), "--from-ms", "61000"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("after the last note"), "{err}");
+}
+
+#[test]
+fn c54_options_parse() {
+    let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        export::parse_args(&args(&["a.txt"])).unwrap(),
+        Options {
+            score: PathBuf::from("a.txt"),
+            profile: None,
+            settings: BuildSettings::default(),
+            from_ms: None,
+            out: None,
+        }
+    );
+    let o = export::parse_args(&args(&[
+        "--tempo",
+        "150",
+        "a.txt",
+        "--transpose",
+        "auto",
+        "--from-ms",
+        "5",
+    ]))
+    .unwrap();
+    assert_eq!(o.settings.tempo_pct, 150);
+    assert_eq!(o.settings.transpose, None);
+    assert_eq!(o.from_ms, Some(5));
+    for t in ["50", "55", "100", "145", "150"] {
+        assert!(
+            export::parse_args(&args(&["a.txt", "--tempo", t])).is_ok(),
+            "{t}"
+        );
+    }
+    for t in ["45", "49", "51", "81", "155", "x", "-5"] {
+        assert!(
+            export::parse_args(&args(&["a.txt", "--tempo", t])).is_err(),
+            "{t}"
+        );
+    }
+    for t in ["-24", "0", "24", "auto"] {
+        assert!(
+            export::parse_args(&args(&["a.txt", "--transpose", t])).is_ok(),
+            "{t}"
+        );
+    }
+    for t in ["-25", "25", "1.5", "Auto"] {
+        assert!(
+            export::parse_args(&args(&["a.txt", "--transpose", t])).is_err(),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn c54_errors_exit_2() {
+    let dir = std::env::temp_dir().join(format!("ocb-dev-export-err-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = dir.join("bad.txt");
+    std::fs::write(&bad, "tempo 120\nC5/4 H4/4\n").unwrap();
+    let empty = dir.join("empty.txt");
+    std::fs::write(&empty, "# nothing\n").unwrap();
+    let met = scores().join("metronome-120.txt");
+    let met = met.to_str().unwrap();
+    let missing = dir.join("missing.txt");
+    let no_profile = dir.join("none.toml");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["export"],
+        vec!["export", missing.to_str().unwrap()],
+        vec!["export", bad.to_str().unwrap()],
+        vec!["export", empty.to_str().unwrap()],
+        vec!["export", met, "--bogus"],
+        vec!["export", met, "--tempo", "200"],
+        vec!["export", met, "--tempo"],
+        vec!["export", met, "--transpose", "30"],
+        vec!["export", met, "--from-ms", "999999"],
+        vec!["export", met, "--profile", no_profile.to_str().unwrap()],
+        vec!["export", met, met],
+    ];
+    for c in cases {
+        let out = run(&c);
+        assert_eq!(out.status.code(), Some(2), "{c:?}");
+        assert!(out.stdout.is_empty(), "{c:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(err.lines().count(), 1, "{c:?}: {err}");
+        assert!(err.starts_with("ocb-dev export: "), "{c:?}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c54_port_mode_unchanged() {
+    // No arguments, one argument, or a flag: the usage, exit 2, as before.
+    for c in [vec![], vec!["/dev/cu.usbmodem1"], vec!["-x", "soak"]] {
+        let out = run(&c);
+        assert_eq!(out.status.code(), Some(2), "{c:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.starts_with("usage: ocb-dev <port>"), "{err}");
+    }
+}

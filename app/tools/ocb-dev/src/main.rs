@@ -1,4 +1,5 @@
-//! `ocb-dev <port> <timeline.csv | soak>` (Story 3.4): see README.md.
+//! `ocb-dev <port> <timeline.csv | soak>` (Story 3.4) and `ocb-dev export
+//! <score.txt>` (Story 7.1): see README.md.
 
 use std::io::BufRead;
 use std::process::ExitCode;
@@ -7,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ocb_core::link::SessionConfig;
+use ocb_dev::export;
 use ocb_dev::port_rule::port_rule;
 use ocb_dev::runner::{self, EXIT_INTERRUPTED, EXIT_USAGE, Limits, Owner, Piece};
 use ocb_dev::serial::SerialIo;
@@ -14,6 +16,7 @@ use ocb_dev::soak::{SOAK_DURATION_US, SOAK_LEAD_US, SOAK_PERIOD_US};
 use ocb_dev::timeline;
 
 const USAGE: &str = "usage: ocb-dev <port> <timeline.csv | soak | failsafe | watch>
+       ocb-dev export <score.txt> [options]   (ocb-dev export --help)
   port      the bridge's serial port (macOS: /dev/cu.usbmodem…)
   timeline  a t_us,state CSV (app/tools/ocb-dev/timelines/), or a keyword:
             soak      the 10-minute link soak (Story 3.4, H.26)
@@ -70,6 +73,20 @@ fn exit(code: i32) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "export") {
+        let rest = args.get(1..).unwrap_or_default();
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            println!("{}", export::USAGE);
+            return exit(runner::EXIT_PASS);
+        }
+        return match export::run(rest) {
+            Ok(()) => exit(runner::EXIT_PASS),
+            Err(e) => {
+                eprintln!("ocb-dev export: {e}");
+                exit(EXIT_USAGE)
+            }
+        };
+    }
     let [port, what] = args.as_slice() else {
         eprintln!("{USAGE}");
         return exit(EXIT_USAGE);

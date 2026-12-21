@@ -10,7 +10,10 @@
 # (E5-A1). The `probe-artifacts` job builds the dev-only `ocb-probe` bench
 # tool in release mode for Windows x64, Linux x64 and arm64 and macOS arm64
 # and uploads it, so the owner needs no toolchain on the bench machines
-# (Story 4.4 AC 9).
+# (Story 4.4 AC 9). Job timeouts come from measured durations (Story 7.1,
+# E6-A4: docs/test-plan.md, "CI job durations (E6-A4)"); the 15-minute
+# macOS cancellations measured there were jobs with no runner, which a job
+# timeout does not touch (queue time is not counted).
 # No path filter, like firmware.yml: the vectors are shared, so a firmware
 # change must run the app job too.
 name: app
@@ -34,6 +37,9 @@ jobs:
   app:
     name: app (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # E6-A4 (2026-12-21, 35 runs): successful macOS p95 12:17, max 12:51;
+    # p95 x 1.5 = 18:26, rounded up. Windows and Ubuntu are below.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -213,6 +219,9 @@ jobs:
   probe-artifacts:
     name: probe artifact (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    # E6-A4 (2026-12-21, 35 runs): p95 at most 1:44 (Windows), max 3:42,
+    # all with warm caches; 10 minutes leaves room for a cold-cache build.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
