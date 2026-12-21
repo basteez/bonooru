@@ -12,7 +12,8 @@ mod fit;
 mod timing;
 
 pub use build::{
-    BuildSettings, Built, TEMPO_DEFAULT, bpm_for, build, from_cursor, play_start_us, scale_score,
+    BuildSettings, Built, TEMPO_DEFAULT, TEMPO_MAX, TEMPO_MIN, TEMPO_STEP, bpm_for, build,
+    from_cursor, play_start_us, scale_score,
 };
 pub use fit::{
     Fit, FitInput, FitNote, FitReport, FitStatus, SHIFT_MAX, fit, mono, percent_in_range,

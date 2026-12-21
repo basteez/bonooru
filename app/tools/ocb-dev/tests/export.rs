@@ -55,7 +55,7 @@ fn run(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-fn export_file(path: &Path, settings: BuildSettings, from_ms: Option<u64>) -> export::Export {
+fn export_file(path: &Path, settings: BuildSettings, from_us: Option<u64>) -> export::Export {
     let src = std::fs::read_to_string(path).unwrap();
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     export::export(
@@ -64,7 +64,7 @@ fn export_file(path: &Path, settings: BuildSettings, from_ms: Option<u64>) -> ex
         "bundled:oot-switch2-1.1.1.toml",
         &export::bundled_profile().unwrap(),
         settings,
-        from_ms,
+        from_us,
     )
     .unwrap()
 }
@@ -135,7 +135,7 @@ fn c54_header_and_summary() {
     let first = csv.lines().next().unwrap();
     assert!(
         first.starts_with(
-            "# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=90 transpose=-2 shift=-2 from_ms=0 version="
+            "# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=90 transpose=-2 shift=-2 cursor_us=0 start_us=0 version="
         ),
         "{first}"
     );
@@ -201,9 +201,20 @@ fn c54_from_cursor() {
         whole.body
     );
     // From 30 s: the sixteenths only (240 notes), recompiled from time 0.
-    let e = export_file(&path, BuildSettings::default(), Some(30_000));
+    let e = export_file(&path, BuildSettings::default(), Some(30_000_000));
     assert!(e.summary.contains(" played=240 "), "{}", e.summary);
-    assert!(e.csv.lines().next().unwrap().contains(" from_ms=30000 "));
+    assert!(
+        e.csv
+            .lines()
+            .next()
+            .unwrap()
+            .contains(" cursor_us=30000000 start_us=30000000 ")
+    );
+    // --from-ms and --from-us give the same file.
+    let ms = run(&["export", path.to_str().unwrap(), "--from-ms", "30000"]);
+    let us = run(&["export", path.to_str().unwrap(), "--from-us", "30000000"]);
+    assert_eq!(ms.status.code(), Some(0));
+    assert_eq!(ms.stdout, us.stdout);
     let tl = timeline::parse(&e.csv).unwrap();
     assert!(tl.events.last().unwrap().0 < 31_000_000);
     // After the last note: exit 2.
@@ -222,7 +233,7 @@ fn c54_options_parse() {
             score: PathBuf::from("a.txt"),
             profile: None,
             settings: BuildSettings::default(),
-            from_ms: None,
+            from_us: None,
             out: None,
         }
     );
@@ -238,14 +249,24 @@ fn c54_options_parse() {
     .unwrap();
     assert_eq!(o.settings.tempo_pct, 150);
     assert_eq!(o.settings.transpose, None);
-    assert_eq!(o.from_ms, Some(5));
-    for t in ["50", "55", "100", "145", "150"] {
+    assert_eq!(o.from_us, Some(5000));
+    let o = export::parse_args(&args(&["a.txt", "--from-us", "10020048"])).unwrap();
+    assert_eq!(o.from_us, Some(10_020_048));
+    for c in [
+        &["a.txt", "--from-ms", "1", "--from-us", "1"][..],
+        &["a.txt", "--from-us", "1", "--from-us", "2"],
+        &["a.txt", "--from-us", "1.5"],
+    ] {
+        assert!(export::parse_args(&args(c)).is_err(), "{c:?}");
+    }
+    // Any whole % in range, as the app's BPM field gives (`song::pct_for`).
+    for t in ["50", "51", "55", "81", "87", "100", "145", "150"] {
         assert!(
             export::parse_args(&args(&["a.txt", "--tempo", t])).is_ok(),
             "{t}"
         );
     }
-    for t in ["45", "49", "51", "81", "155", "x", "-5"] {
+    for t in ["45", "49", "151", "155", "x", "-5", "87.5"] {
         assert!(
             export::parse_args(&args(&["a.txt", "--tempo", t])).is_err(),
             "{t}"
@@ -287,6 +308,8 @@ fn c54_errors_exit_2() {
         vec!["export", met, "--tempo"],
         vec!["export", met, "--transpose", "30"],
         vec!["export", met, "--from-ms", "999999"],
+        vec!["export", met, "--from-us", "60100000"],
+        vec!["export", met, "--from-ms", "1", "--from-us", "1"],
         vec!["export", met, "--profile", no_profile.to_str().unwrap()],
         vec!["export", met, met],
     ];
@@ -310,4 +333,35 @@ fn c54_port_mode_unchanged() {
         let err = String::from_utf8(out.stderr).unwrap();
         assert!(err.starts_with("usage: ocb-dev <port>"), "{err}");
     }
+}
+
+#[test]
+fn c54_too_short_warns() {
+    // Review #1 F5: a timeline the app would refuse is still written (exit
+    // 0), with a warning line after the summary.
+    let src = "tempo 400\nD5/16 F5/16 A5/16 B5/16 D6/4\n";
+    let e = export::export(
+        "short.txt",
+        src,
+        "bundled",
+        &export::bundled_profile().unwrap(),
+        BuildSettings::default(),
+        None,
+    )
+    .unwrap();
+    let lines: Vec<&str> = e.summary.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", e.summary);
+    assert!(!lines[0].contains(" too_short=0 "), "{}", e.summary);
+    assert!(
+        lines[1].ends_with("too short, the app would refuse this play"),
+        "{}",
+        e.summary
+    );
+    // The metronome has none: one summary line only.
+    let met = export_file(
+        &scores().join("metronome-120.txt"),
+        BuildSettings::default(),
+        None,
+    );
+    assert_eq!(met.summary.lines().count(), 1, "{}", met.summary);
 }

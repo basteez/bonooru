@@ -10,7 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ocb_core::pipeline::{self, BuildSettings, Compiled, SHIFT_MAX, TEMPO_DEFAULT};
+use ocb_core::pipeline::{
+    self, BuildSettings, Compiled, SHIFT_MAX, TEMPO_DEFAULT, TEMPO_MAX, TEMPO_MIN,
+};
 use ocb_core::profile::{self, Profile};
 use ocb_core::score::text;
 use ocb_core::version::APP_VERSION;
@@ -20,19 +22,16 @@ pub const BUNDLED_PROFILE: &str = include_str!("../../../profiles/oot-switch2-1.
 /// Its file name, for the header line.
 pub const BUNDLED_PROFILE_FILE: &str = "oot-switch2-1.1.1.toml";
 
-/// The tempo range and step, % (the app's, UX-DR17).
-pub const TEMPO_MIN: u16 = 50;
-pub const TEMPO_MAX: u16 = 150;
-pub const TEMPO_STEP: u16 = 5;
-
 /// The usage text of the subcommand.
 pub const USAGE: &str = "usage: ocb-dev export <score.txt> [--profile <path>] [--tempo <pct>]
-                      [--transpose <n|auto>] [--from-ms <ms>] [-o <out.csv>]
+                      [--transpose <n|auto>] [--from-ms <ms> | --from-us <us>]
+                      [-o <out.csv>]
   score.txt    a text score (app/examples/*.txt, a test piece)
   --profile    a mapping profile (default: the bundled oot-switch2-1.1.1.toml)
-  --tempo      50 to 150, step 5 (default 100)
+  --tempo      a whole % from 50 to 150, as the app's slider or BPM field (default 100)
   --transpose  -24 to 24, or auto (default auto)
   --from-ms    Play from cursor at this song time, ms (default: from the start)
+  --from-us    the same in µs, the app's cursor unit (its log's from_us)
   -o           the output file (default: stdout)
 exit: 0 written, 2 usage, file or score error";
 
@@ -42,7 +41,8 @@ pub struct Options {
     pub score: PathBuf,
     pub profile: Option<PathBuf>,
     pub settings: BuildSettings,
-    pub from_ms: Option<u64>,
+    /// The Play from cursor song time, µs (`--from-ms` × 1000 or `--from-us`).
+    pub from_us: Option<u64>,
     pub out: Option<PathBuf>,
 }
 
@@ -58,7 +58,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut profile = None;
     let mut tempo: Option<u16> = None;
     let mut transpose: Option<Option<i8>> = None;
-    let mut from_ms = None;
+    let mut from_us = None;
     let mut out = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -77,9 +77,9 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 let pct: u16 = v
                     .parse()
                     .map_err(|_| format!("--tempo {v:?} is not a number"))?;
-                if !(TEMPO_MIN..=TEMPO_MAX).contains(&pct) || !pct.is_multiple_of(TEMPO_STEP) {
+                if !(TEMPO_MIN..=TEMPO_MAX).contains(&pct) {
                     return Err(format!(
-                        "--tempo {pct} is out of range ({TEMPO_MIN} to {TEMPO_MAX}, step {TEMPO_STEP})"
+                        "--tempo {pct} is out of range ({TEMPO_MIN} to {TEMPO_MAX})"
                     ));
                 }
                 tempo = Some(pct);
@@ -103,15 +103,19 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                     Some(n)
                 });
             }
-            "--from-ms" => {
-                if from_ms.is_some() {
-                    return Err("--from-ms given twice".to_owned());
+            "--from-ms" | "--from-us" => {
+                if from_us.is_some() {
+                    return Err("one cursor only (--from-ms or --from-us, once)".to_owned());
                 }
                 let v = value(&mut it, arg)?;
-                from_ms = Some(
-                    v.parse::<u64>()
-                        .map_err(|_| format!("--from-ms {v:?} is not a number"))?,
-                );
+                let n = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("{arg} {v:?} is not a number"))?;
+                from_us = Some(if arg == "--from-ms" {
+                    n.saturating_mul(1000)
+                } else {
+                    n
+                });
             }
             "-o" => {
                 if out.is_some() {
@@ -138,7 +142,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             tempo_pct: tempo.unwrap_or(TEMPO_DEFAULT),
             transpose: transpose.unwrap_or(None),
         },
-        from_ms,
+        from_us,
         out,
     })
 }
@@ -179,15 +183,17 @@ fn file_name(path: &Path) -> String {
 
 /// Exports `source` (a text score named `score_name`) with `profile`
 /// (named `profile_name` in the header): the app's build, then Play from
-/// cursor at `from_ms` when given (as the app: a cursor at or before the
-/// first note plays from the start).
+/// cursor at `from_us` (song µs) when given (as the app: a cursor at or
+/// before the first note plays from the start). The header gives the cursor
+/// asked for (`cursor_us`) and where the body starts (`start_us`, 0 for the
+/// whole song).
 pub fn export(
     score_name: &str,
     source: &str,
     profile_name: &str,
     profile: &Profile,
     settings: BuildSettings,
-    from_ms: Option<u64>,
+    from_us: Option<u64>,
 ) -> Result<Export, String> {
     // Notepad's UTF-8 BOM, as the app (song::from_bytes).
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
@@ -202,40 +208,38 @@ pub fn export(
         return Err(format!("{score_name}: no notes"));
     }
     let built = pipeline::build(&parsed.score, settings, profile);
-    let from_us = from_ms.map_or(0, |ms| ms.saturating_mul(1000));
-    let compiled: Compiled = if from_us == 0 {
+    let cursor_us = from_us.unwrap_or(0);
+    let after_last = || {
+        format!(
+            "{score_name}: the cursor {}.{:03} ms is after the last note",
+            cursor_us / 1000,
+            cursor_us % 1000
+        )
+    };
+    let start = pipeline::play_start_us(&built.fit, cursor_us);
+    if start == 0 && cursor_us > 0 {
+        // 0 is also "no note left": the app then plays from the start, the
+        // export refuses (AC 3), so a bench run never gets the wrong body.
+        let any_after = built.fit.notes.iter().any(|n| {
+            n.pitch.is_some() && n.status != pipeline::FitStatus::Dropped && n.start_us >= cursor_us
+        });
+        if !any_after {
+            return Err(after_last());
+        }
+    }
+    let compiled: Compiled = if start == 0 {
         built.compiled
     } else {
-        let start = pipeline::play_start_us(&built.fit, from_us);
-        if start == 0 {
-            let any_after = built.fit.notes.iter().any(|n| {
-                n.pitch.is_some()
-                    && n.status != pipeline::FitStatus::Dropped
-                    && n.start_us >= from_us
-            });
-            if !any_after {
-                return Err(format!(
-                    "{score_name}: --from-ms {} is after the last note",
-                    from_us / 1000
-                ));
-            }
-            built.compiled
-        } else {
-            pipeline::from_cursor(&built.fit, start, profile).ok_or_else(|| {
-                format!(
-                    "{score_name}: --from-ms {} is after the last note",
-                    from_us / 1000
-                )
-            })?
-        }
+        // `play_start_us` returned the cursor, so a played note is left and
+        // this is `Some`; the error is only a guard.
+        pipeline::from_cursor(&built.fit, start, profile).ok_or_else(after_last)?
     };
     let body = compiled.timeline.to_csv();
     let header = format!(
-        "# ocb-dev export: score={score_name} profile={profile_name} tempo={} transpose={} shift={} from_ms={} version={APP_VERSION}\n",
+        "# ocb-dev export: score={score_name} profile={profile_name} tempo={} transpose={} shift={} cursor_us={cursor_us} start_us={start} version={APP_VERSION}\n",
         settings.tempo_pct,
         shift_text(settings.transpose),
         built.fit.shift,
-        from_ms.unwrap_or(0),
     );
     let r = &compiled.report;
     let mut repressed = r.repressed.clone();
@@ -247,7 +251,7 @@ pub fn export(
         .last()
         .map_or(0, |e| u64::from(e.t_us));
     let songs: Vec<String> = r.songs.iter().map(|s| s.title.clone()).collect();
-    let summary = format!(
+    let mut summary = format!(
         "ocb-dev export {score_name}: played={} too_short={} repressed={} dropped={} beyond_limit={} official_songs={}{} duration={}\n",
         r.played,
         r.too_short.len(),
@@ -262,6 +266,15 @@ pub fn export(
         },
         duration_text(duration),
     );
+    if !r.too_short.is_empty() {
+        // The app refuses such a play (`play::first_refusal`, and
+        // `slice_too_short` from a cursor): a bench run on it measures a
+        // timeline the app never sends.
+        summary.push_str(&format!(
+            "ocb-dev export {score_name}: warning: {} note(s) too short, the app would refuse this play\n",
+            r.too_short.len()
+        ));
+    }
     Ok(Export {
         csv: format!("{header}{body}"),
         body,
@@ -297,7 +310,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &profile_name,
         &profile,
         opts.settings,
-        opts.from_ms,
+        opts.from_us,
     )?;
     match &opts.out {
         None => print!("{}", out.csv),

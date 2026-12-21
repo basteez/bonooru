@@ -10,6 +10,12 @@ use crate::score::Score;
 
 /// The tempo % that leaves the score as written.
 pub const TEMPO_DEFAULT: u16 = 100;
+/// The tempo range, % (UX-DR17): the app's slider and its BPM field (which
+/// can give any whole % in it), and the bench export.
+pub const TEMPO_MIN: u16 = 50;
+pub const TEMPO_MAX: u16 = 150;
+/// The tempo slider's step, % (the BPM field is not bound to it).
+pub const TEMPO_STEP: u16 = 5;
 
 /// What the user can change before a play (Story 5.10): `transpose: None`
 /// is Auto.

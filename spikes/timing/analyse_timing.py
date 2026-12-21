@@ -25,7 +25,8 @@ and so do the report (Markdown) and the per-note CSV written next to the WAV.
 Usage: uv run spikes/timing/analyse_timing.py REC.wav TIMELINE.csv
        uv run spikes/timing/analyse_timing.py --record spikes/recordings/REC.wav [--timeline TIMELINE.csv]
               [--backend sounddevice|ffmpeg] [--device NAME|INDEX]
-Exit: 0 the analysis ran (pass or fail is in the report), 2 bad input or a recording error.
+Exit: 0 the analysis ran (pass or fail is in the report), 2 bad input or a recording error (an error
+from the recorder or an input overflow: the take is not analysed).
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ FRAME_MS = 1000.0 / 60.0
 NFR_P95_FRAMES = 1.0
 NFR_MAX_FRAMES = 1.5
 NFR_DRIFT_FRAMES = 1.0
+
+# Fewer matched consecutive pairs than this: no statistics and no verdict (p95 and sigma are noise).
+MIN_PAIRS = 10
 
 NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
@@ -124,6 +128,8 @@ def parse_timeline(text: str) -> list[Note]:
         if pending is not None:
             notes.append(Note(pending[0], pending[1], pending[2], int(t_text) / 1e6))
             pending = None
+    if pending is not None:
+        raise TimelineError("the last note line has no press row")
     if not header or not lead:
         raise TimelineError("not a timeline file (no t_us,state header or no start_lead_us)")
     if not notes:
@@ -152,6 +158,7 @@ class AnalysisParams:
     extra_hold: float = 0.030   # a note (matched or extra) stays on (dominant, above the floor) this long
     hold_frac: float = 0.5      # a matched note: this share of `extra_hold` on, starting
     hold_lead: float = 0.5      # this share of `extra_hold` before its peak
+    dip_after: float = 0.030    # a repeat: its release dip is searched up to this long after the aligned time
 
 
 @dataclass(frozen=True)
@@ -183,7 +190,7 @@ class Analysis:
 
     def stats(self) -> dict[str, float]:
         e = self.ioi_err_ms
-        if e.size < 2:
+        if e.size < MIN_PAIRS:
             return {}
         a = np.abs(e)
         return {"mean_ms": float(np.mean(e)), "sigma_ms": float(np.std(e, ddof=1)),
@@ -254,13 +261,30 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
     hold = max(1, round(p.extra_hold / p.hop))
     on_note = {m: (env[m] - floor[m] >= p.min_snr_db) & (dom[m] >= p.min_dom_db) for m in pitches}
     results: list[NoteResult] = []
-    for n in notes:
+    for j, n in enumerate(notes):
         e = n.t + shift
         i0, i1 = int(idx(e - p.before)), int(idx(e + p.after))
         if i1 - i0 < 3 or e - p.before < 0 or e + p.after > dur:
             results.append(NoteResult(n, None, math.nan, math.nan))
             continue
-        k = i0 + int(np.argmax(env[n.pitch][i0:i1]))
+        lo, hi = i0, i1
+        # A repeat of the same pitch (the console is monophonic, so only the neighbours can sound in
+        # the window): the neighbour's sustain is as loud as this note. Look for this note's peak only
+        # between the release dips that separate it from a same-pitch neighbour (the envelope minimum
+        # from halfway between the two scheduled times to just after the later one); a dropped repeat
+        # then finds no peak instead of the neighbour's sustain.
+        if j > 0 and notes[j - 1].pitch == n.pitch:
+            d0 = max(i0, int(idx((notes[j - 1].t + n.t) / 2.0 + shift)))
+            d1 = max(d0 + 1, min(i1 - 2, int(idx(e + p.dip_after))))
+            lo = d0 + int(np.argmin(env[n.pitch][d0:d1]))
+        if j + 1 < len(notes) and notes[j + 1].pitch == n.pitch:
+            d0 = max(lo + 1, int(idx((n.t + notes[j + 1].t) / 2.0 + shift)))
+            d1 = max(d0 + 1, int(idx(notes[j + 1].t + shift + p.dip_after)))
+            hi = min(i1, d0 + int(np.argmin(env[n.pitch][d0:d1])))
+        if hi - lo < 1:
+            results.append(NoteResult(n, None, math.nan, math.nan))
+            continue
+        k = lo + int(np.argmax(env[n.pitch][lo:hi]))
         d = float(dom[n.pitch][k])
         snr = float(env[n.pitch][k] - floor[n.pitch])
         # Sounding, not a click: dominant and above the floor for most of `extra_hold` around the peak.
@@ -290,7 +314,7 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
         on = (env[m] - floor[m] >= p.min_snr_db + 6.0) & (dom[m] >= p.min_dom_db)
         quiet = np.convolve((~on).astype(float), np.ones(gap), mode="full")[: on.size]  # quiet samples in the last `gap`
         starts = np.flatnonzero(on[1:] & (quiet[:-1] >= gap)) + 1
-        # A note sounds for at least the minimum press (50 ms): a click across the bands is not one.
+        # A note holds for at least `extra_hold` (80 % of it on): a click across the bands is not one.
         held = np.convolve(on.astype(float), np.ones(hold), mode="full")[hold - 1:]  # on samples in [k, k+hold)
         starts = starts[held[starts] >= 0.8 * hold]
         mine = sched[[i for i, n in enumerate(notes) if n.pitch == m]] + shift
@@ -310,7 +334,7 @@ def analyse(x: np.ndarray, sr: int, notes: Sequence[Note], p: AnalysisParams = A
 def verdict_lines(a: Analysis) -> list[str]:
     st = a.stats()
     if not st:
-        return ["NFR-04: not judged (fewer than 3 matched note pairs)"]
+        return [f"NFR-04: not judged (fewer than {MIN_PAIRS} matched note pairs)"]
     p95, mx = st["p95_ms"] / FRAME_MS, st["max_ms"] / FRAME_MS
     drift = abs(a.drift_total_ms) / FRAME_MS
     def pf(ok: bool) -> str:
@@ -333,7 +357,7 @@ def report_lines(a: Analysis, meta: dict[str, str]) -> list[str]:
         out += [f"- {k[:-3]}: {v:.2f} ms ({v / FRAME_MS:.3f} frames)" for k, v in st.items()]
         out.append(f"- pairs: {a.ioi_err_ms.size}")
     else:
-        out.append("- fewer than 3 matched pairs")
+        out.append(f"- fewer than {MIN_PAIRS} matched pairs: no statistics")
     out += ["", "## Drift (cumulative error vs time, linear fit)", "",
             f"- slope: {a.drift_ms_per_min:+.3f} ms per minute",
             f"- over the piece: {a.drift_total_ms:+.2f} ms ({a.drift_total_ms / FRAME_MS:+.3f} frames)", "",
@@ -467,12 +491,18 @@ def record(out: pathlib.Path, backend: str, device: str, sr: int) -> int:
     except (KeyboardInterrupt, EOFError):
         pass
     err = rec.stop()
-    if err:
-        print(err, file=sys.stderr)
     print(f"recorded {rec.total / sr:.1f} s to {out}")
+    bad = False
+    if err:
+        print(f"analyse_timing: the recorder reported an error: {err}", file=sys.stderr)
+        bad = True
     if getattr(rec, "overflows", 0):
-        print(f"WARNING: {rec.overflows} input overflow(s): the timing of this recording is not valid",
-              file=sys.stderr)
+        print(f"analyse_timing: {rec.overflows} input overflow(s): samples were lost", file=sys.stderr)
+        bad = True
+    if bad:
+        # A take that lost samples has no valid timing: no analysis, no verdict, exit 2.
+        print("analyse_timing: this take is not valid for timing; record it again", file=sys.stderr)
+        return 2
     return 0
 
 

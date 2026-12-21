@@ -133,7 +133,7 @@ jobs:
       # ocb-services) are for tests and dry runs only. `cargo tree -i` exits
       # 0 with "nothing to print" when no path leads to the crate, so the
       # check looks for the crate's own line in the inverted tree.
-      - name: ocb-sim never ships (Story 4.4)
+      - name: ocb-sim and ocb-dev never ship (Story 4.4, 7.1)
         if: runner.os == 'Linux'
         run: |
           for pkg in ocb-app ocb-services ocb-probe; do
@@ -145,6 +145,17 @@ jobs:
             fi
             echo "ok: no ocb-sim in $pkg's normal graph"
           done
+          # Story 7.1: ocb-dev (the bench tool, a dev-dependency of ocb-app
+          # for G.61) pulls the serial-port stack and must not ship either.
+          # Only ocb-app's graph contains it at all (cargo tree fails on the
+          # others with "did not match any packages").
+          cargo tree --locked -p ocb-app -e normal --target all -i ocb-dev > dev-tree.txt 2>&1
+          if grep -q '^ocb-dev v' dev-tree.txt; then
+            cat dev-tree.txt
+            echo "::error::ocb-dev is in ocb-app's normal dependency graph"
+            exit 1
+          fi
+          echo "ok: no ocb-dev in ocb-app's normal graph"
 
       # Story 4.4 AC 11 / E3-A5: serialport keeps its default libudev feature
       # in the shipped app's Linux graph (without it, Linux enumeration

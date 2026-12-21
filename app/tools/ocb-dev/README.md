@@ -20,19 +20,19 @@ Exit codes: `0` PASS, `1` FAIL (the last line says why), `2` usage or file error
 ## Export (Story 7.1)
 
 ```
-app/target/release/ocb-dev export <score.txt> [--profile <path>] [--tempo <pct>] [--transpose <n|auto>] [--from-ms <ms>] [-o <out.csv>]
+app/target/release/ocb-dev export <score.txt> [--profile <path>] [--tempo <pct>] [--transpose <n|auto>] [--from-ms <ms> | --from-us <us>] [-o <out.csv>]
 ```
 
-Writes the timeline the app would send for a text score and settings, as the ground truth of a timing test (FR-05c, AD-15). No port is opened. The score goes through `ocb_core::pipeline::build`, the same code the app runs (tempo scaling, mono, range fit, compile), so the file equals the app's timeline byte for byte (G.61). The format is the app's `Timeline::to_csv` (below), preceded by one comment line naming the score file, the profile, the settings, the fit's shift and the app version:
+Writes the timeline the app would send for a text score and settings, as the ground truth of a timing test (FR-05c, AD-15). No port is opened. The score goes through `ocb_core::pipeline::build`, the same code the app runs (tempo scaling, mono, range fit, compile), so the file equals the app's timeline byte for byte. G.61 guards the parts that are not shared: the text loading (the BOM, `song::from_bytes` against `text::parse`), the mapping of the settings, the cursor handling at the edges and the bundled profile the binary embeds; the shared build itself is covered by the core golden tests (C.35, C.53, C.55, C.56) and the app's settings tests (C.40), since both sides call it and G.61 cannot see a change in it. The app's own play decisions (refusing a play with too-short notes, the fallback to the start when no note is left after the cursor) stay in the app. The format is the app's `Timeline::to_csv` (below), preceded by one comment line naming the score file, the profile, the settings, the fit's shift, the cursor asked for (`cursor_us`), where the body starts (`start_us`, 0 for the whole song) and the app version:
 
 ```
-# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=100 transpose=auto shift=0 from_ms=0 version=…
+# ocb-dev export: score=metronome-120.txt profile=bundled:oot-switch2-1.1.1.toml tempo=100 transpose=auto shift=0 cursor_us=0 start_us=0 version=…
 # start_lead_us: 500000
 t_us,state
 ...
 ```
 
-The file plays unchanged with `ocb-dev <port> <file>`. Options: `--profile` (default the bundled `oot-switch2-1.1.1.toml`), `--tempo` 50 to 150 in steps of 5 (default 100), `--transpose` −24 to 24 or `auto` (default), `--from-ms` Play from cursor at that song time (a cursor at or before the first note plays from the start, as the app), `-o` the output file (default stdout). A summary goes to stderr: notes played, too short, re-pressed, dropped by the fit, beyond the time limit, official songs found, duration. Bad input (unreadable file, a score with a parse error or no notes, an unknown option, a value out of range, a cursor after the last note) exits `2` with one line. MIDI files are not read (track choice needs the app's track list): export to a text score first.
+The file plays unchanged with `ocb-dev <port> <file>`. Options: `--profile` (default the bundled `oot-switch2-1.1.1.toml`), `--tempo` any whole % from 50 to 150 (default 100; the app's slider moves in steps of 5, its BPM field gives any whole %), `--transpose` −24 to 24 or `auto` (default), `--from-ms` Play from cursor at that song time, or `--from-us` the same in µs (the app's cursor unit, the `from_us` of its log; a whole-ms cursor differs from the app's by up to 999 µs on every row), a cursor at or before the first note plays from the start, as the app; `-o` the output file (default stdout). A summary goes to stderr: notes played, too short, re-pressed, dropped by the fit, beyond the time limit, official songs found, duration; when notes are too short a second line warns that the app would refuse this play (the file is still written, exit 0). Bad input (unreadable file, a score with a parse error or no notes, an unknown option, a value out of range, a cursor after the last note) exits `2` with one line. MIDI files are not read (track choice needs the app's track list): export to a text score first.
 
 Test pieces with committed goldens live in `app/core/tests/fixtures/scores/` (`metronome-120.txt`, `reference-1min.txt`, `timing-5min.txt`); `spikes/timing/` analyses a recording of the console against the exported file.
 

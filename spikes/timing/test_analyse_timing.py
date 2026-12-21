@@ -39,19 +39,19 @@ def synth_csv(times_s, pitches) -> str:
 
 
 def render(notes, start=1.0, latency=0.06, jitter=None, drift_ms_per_s=0.0, drop=(), extra=(), noise=0.003,
-           tail=1.0, seed=7):
+           tail=1.0, seed=7, sr=SR):
     """The console as a synthetic WAV: each note a tone at the game's pitch from its scheduled time plus a
     fixed start and latency, its own jitter (s) and a linear drift; it lasts until 20 ms before the next
     press (at most 0.3 s). `drop`: indexes left silent. `extra`: (s, pitch) attacks with no note."""
     rng = np.random.default_rng(seed)
     end = start + latency + notes[-1].t + tail
-    x = rng.normal(0.0, noise, int(end * SR))
+    x = rng.normal(0.0, noise, int(end * sr))
     jit = np.zeros(len(notes)) if jitter is None else np.asarray(jitter)
     on = [start + latency + n.t + jit[i] + drift_ms_per_s * n.t / 1000.0 for i, n in enumerate(notes)]
 
     def tone(t0, length, m):
-        a0, n = int(t0 * SR), int(length * SR)
-        tt = np.arange(n) / SR
+        a0, n = int(t0 * sr), int(length * sr)
+        tt = np.arange(n) / sr
         ramp = np.minimum(1.0, np.minimum(tt, tt[::-1]) / 0.003)
         x[a0: a0 + n] += 0.3 * ramp * np.sin(2 * np.pi * lt.expected_hz(m) * tt)
 
@@ -95,7 +95,9 @@ def test_parse_the_exported_metronome():
 
 
 @pytest.mark.parametrize("text", ["", "t_us,state\n0,00\n", "# start_lead_us: 1\nt_us,state\n0,00\n",
-                                  "# start_lead_us: 1\nhello\n"])
+                                  "# start_lead_us: 1\nhello\n",
+                                  "# start_lead_us: 1\nt_us,state\n# note 0 pitch 74 A/None/None\n0,00\n"
+                                  "# note 1 pitch 74 A/None/None\n"])
 def test_parse_rejects_bad_files(text):
     with pytest.raises(at.TimelineError):
         at.parse_timeline(text)
@@ -152,8 +154,10 @@ def test_missed_and_extra_are_reported():
     exp = expected_ioi(notes, on, drop=(37, 90))
     assert a.ioi_err_ms.size == exp.size == 119 - 4
     md = "\n".join(at.report_lines(a, {}))
-    assert "| 37 | G#5 (80) |" not in md  # the pitch printed is the note's own
-    assert f"| 37 | {at.note_name(notes[37].pitch)} ({notes[37].pitch}) | {notes[37].t:.3f} |" in md
+    # The missed table lists each note with its own pitch and scheduled time, and nothing else.
+    missed = md.split("## Missed notes")[1].split("##")[0]
+    assert [line for line in missed.splitlines() if line.startswith("| ") and line[2].isdigit()] == [
+        f"| {i} | {at.note_name(notes[i].pitch)} ({notes[i].pitch}) | {notes[i].t:.3f} |" for i in (37, 90)]
     assert "## Extra onsets" in md and "| D5 (74) |" in md
 
 
@@ -172,16 +176,37 @@ def test_short_notes_70ms():
     assert summary(a.ioi_err_ms)[2] == pytest.approx(summary(exp)[2], abs=0.7)
 
 
+@pytest.mark.parametrize("gap", [0.125, 0.250])
+@pytest.mark.parametrize("pattern", [[74], [76, 76, 72, 72]])
+def test_repeated_same_pitch(gap, pattern):
+    # The same pitch pressed again after a 20 ms release: each onset is its own attack, not the previous
+    # note's (timing-5min has 94 such repeats). Review #1 F1.
+    pitches = (pattern * 40)[:40]
+    notes = at.parse_timeline(synth_csv([0.5 + i * gap for i in range(40)], pitches))
+    jit = np.random.default_rng(1).normal(0.0, 0.008, len(notes))
+    x, on = render(notes, jitter=jit)
+    a = at.analyse(x, SR, notes)
+    assert a.matched == len(notes) and not a.extra
+    exp = expected_ioi(notes, on)
+    assert np.max(np.abs(a.ioi_err_ms - exp)) < 2.0
+    assert summary(a.ioi_err_ms)[0] == pytest.approx(summary(exp)[0], abs=1.0)
+
+
+def test_dropped_repeat_is_missed():
+    # A silent press right after a press of the same pitch is missed, not matched on the previous ring.
+    notes = at.parse_timeline(synth_csv([0.5 + i * 0.25 for i in range(40)], [74] * 40))
+    drop = tuple(range(1, 40, 4))
+    x, on = render(notes, drop=drop)
+    a = at.analyse(x, SR, notes)
+    assert [r.note.index for r in a.missed] == list(drop)
+    assert np.max(np.abs(a.ioi_err_ms - expected_ioi(notes, on, drop=drop))) < 2.0
+
+
 def test_noisy_recording_at_48k():
     notes = metronome()[100:200]
     notes = [at.Note(n.index, n.pitch, n.fingering, n.t - notes[0].t + 0.0167) for n in notes]
-    global SR
-    sr0, SR = SR, 48000
-    try:
-        x, _ = render(notes, noise=0.02, latency=0.1)
-        a = at.analyse(x, SR, notes)
-    finally:
-        SR = sr0
+    x, _ = render(notes, noise=0.02, latency=0.1, sr=48000)
+    a = at.analyse(x, 48000, notes)
     assert a.matched == len(notes)
     assert summary(a.ioi_err_ms)[1] < 1.5
 
@@ -262,3 +287,40 @@ def test_record_then_analyse(tmp_path, monkeypatch, capsys):
     assert made[0][:3] == ("ffmpeg", "2", SR)
     assert "matched: 24" in (tmp_path / "take-timing.md").read_text()
     assert "recorded" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("err,overflows", [("stream error", 0), ("", 3)])
+def test_invalid_take_is_not_analysed(tmp_path, monkeypatch, capsys, err, overflows):
+    # Review #1 F4: a recorder error or a lost-sample overflow makes the take invalid: exit 2, no report.
+    notes = metronome()[:24]
+    x, _ = render(notes)
+
+    class BadRecorder:
+        def __init__(self, backend, device, sr, path, *rest):
+            self.path, self.total, self.overflows = path, 0, overflows
+
+        def start(self):
+            lt.write_wav(self.path, x, SR)
+            self.total = x.size
+
+        def stop(self):
+            return err
+
+    monkeypatch.setattr(lt, "make_recorder", lambda *a: BadRecorder(*a))
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    tl = tmp_path / "tl.csv"
+    tl.write_text(METRONOME.read_text())
+    out = tmp_path / "take.wav"
+    assert at.main(["--record", str(out), "--timeline", str(tl), "--sample-rate", str(SR)]) == 2
+    assert not (tmp_path / "take-timing.md").exists()
+    assert "not valid" in capsys.readouterr().err
+
+
+def test_too_few_pairs_give_no_verdict():
+    # Review #1 F8: below MIN_PAIRS matched pairs there are no statistics and no PASS/FAIL.
+    notes = metronome()[:120]
+    x, _ = render(notes, drop=tuple(range(at.MIN_PAIRS, 120)))
+    a = at.analyse(x, SR, notes)
+    assert a.ioi_err_ms.size == at.MIN_PAIRS - 1
+    assert a.stats() == {}
+    assert at.verdict_lines(a) == [f"NFR-04: not judged (fewer than {at.MIN_PAIRS} matched note pairs)"]

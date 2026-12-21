@@ -473,11 +473,9 @@ pub fn clock(us: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The tempo range and step, % (UX-DR17).
-pub const TEMPO_MIN: u16 = 50;
-pub const TEMPO_MAX: u16 = 150;
-pub const TEMPO_STEP: u16 = 5;
-pub const TEMPO_DEFAULT: u16 = pipeline::TEMPO_DEFAULT;
+/// The tempo range and step, % (UX-DR17): the core's, shared with the bench
+/// export.
+pub use pipeline::{TEMPO_DEFAULT, TEMPO_MAX, TEMPO_MIN, TEMPO_STEP};
 
 /// Transpose and tempo (Story 5.10): `transpose: None` is Auto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
