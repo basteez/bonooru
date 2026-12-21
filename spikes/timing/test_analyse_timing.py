@@ -7,6 +7,7 @@ Run: uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.
 from __future__ import annotations
 
 import importlib.util
+import math
 import pathlib
 import sys
 
@@ -223,7 +224,7 @@ def test_cli_writes_reports(tmp_path, capsys):
     tl.write_text(METRONOME.read_text())
     assert at.main([str(wav), str(tl)]) == 0
     md = (tmp_path / "rec-timing.md").read_text()
-    assert "notes scheduled: 360, matched: 40, missed: 320" in md  # the recording stops after 40 notes
+    assert "notes scheduled: 360, matched: 40 (11%), missed: 320" in md  # the recording stops after 40 notes
     rows = (tmp_path / "rec-timing.csv").read_text().splitlines()
     assert rows[0].startswith("index,pitch,note,fingering,sched_s,onset_wav_s")
     assert len(rows) == 361
@@ -324,3 +325,128 @@ def test_too_few_pairs_give_no_verdict():
     assert a.ioi_err_ms.size == at.MIN_PAIRS - 1
     assert a.stats() == {}
     assert at.verdict_lines(a) == [f"NFR-04: not judged (fewer than {at.MIN_PAIRS} matched note pairs)"]
+
+
+# ---- review #2
+
+
+def render_legato_repeats(n, gap, dip_db, jitter, start=1.0, latency=0.06, noise=0.003, seed=5):
+    """One pitch pressed `n` times `gap` apart with no silence between presses: the 20 ms release before
+    each press only lowers the level by `dip_db` (reverb or the game's ring keep it sounding)."""
+    rng = np.random.default_rng(seed)
+    notes = at.parse_timeline(synth_csv([0.5 + i * gap for i in range(n)], [74] * n))
+    on = np.array([start + latency + nt.t + jitter[i] for i, nt in enumerate(notes)])
+    end = on[-1] + 1.0
+    tt = np.arange(int(end * SR)) / SR
+    amp = np.zeros(tt.size)
+    low = 10 ** (-dip_db / 20.0)
+    for i, t0 in enumerate(on):
+        t1 = on[i + 1] - 0.02 if i + 1 < n else t0 + 0.3
+        amp[(tt >= t0) & (tt < t1)] = 1.0
+        if i + 1 < n:
+            amp[(tt >= t1) & (tt < on[i + 1])] = low
+    amp = np.convolve(amp, np.ones(48) / 48, mode="same")  # 3 ms ramps
+    x = 0.3 * amp * np.sin(2 * np.pi * lt.expected_hz(74) * tt) + rng.normal(0.0, noise, tt.size)
+    return notes, x, list(on)
+
+
+@pytest.mark.parametrize("dip_db", [3.0, 4.5])
+def test_shallow_release_dip_keeps_each_onset(dip_db):
+    # Review #2 R2-1: when the release between two presses of one pitch dips less than 6 dB, the -6 dB
+    # crossing must not walk back into the previous note's attack (a whole IOI of error).
+    jit = np.random.default_rng(2).normal(0.0, 0.004, 40)
+    notes, x, on = render_legato_repeats(40, 0.25, dip_db, jit)
+    a = at.analyse(x, SR, notes)
+    assert a.matched == len(notes)
+    assert np.max(np.abs(a.ioi_err_ms - expected_ioi(notes, on))) < 3.0
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 7])
+def test_partial_take_with_silent_tail_has_no_verdict(seed):
+    # Review #2 R2-2 and R2-3: only the first 40 notes of the metronome sound, then the console falls
+    # silent (issue #85: the game cuts a hold after ~6.5 s). Noise must not match notes in the silence,
+    # the periodic piece must align at its first note, and with most notes missed there is no verdict
+    # and no drift.
+    notes = metronome()
+    x, _ = render(notes, drop=tuple(range(40, len(notes))), seed=seed, start=4.0)
+    a = at.analyse(x, SR, notes)
+    assert [r.note.index for r in a.notes if r.onset is not None] == list(range(40))
+    assert not a.verdict_allowed
+    assert math.isnan(a.drift_ms_per_min) and math.isnan(a.drift_total_ms)
+    lines = at.verdict_lines(a)
+    assert len(lines) == 1 and "not judged" in lines[0] and "coverage" in lines[0]
+    md = "\n".join(at.report_lines(a, {}))
+    assert "PASS" not in md and "FAIL" not in md and "ms per minute" not in md
+
+
+def test_periodic_partial_take_is_flagged_ambiguous():
+    # Review #2 R2-3: shifts a whole 8-note cycle apart match the same notes; the report says so.
+    notes = metronome()
+    x, _ = render(notes, drop=tuple(range(100, len(notes))), start=6.0)
+    a = at.analyse(x, SR, notes)
+    assert a.ambiguous
+    assert a.first == 0 and a.matched == 100
+    assert "ambiguous" in "\n".join(at.report_lines(a, {}))
+
+
+def test_full_take_alignment_is_not_ambiguous():
+    notes = metronome()
+    x, _ = render(notes, start=3.0)
+    a = at.analyse(x, SR, notes)
+    assert not a.ambiguous and a.verdict_allowed
+    assert a.shift == pytest.approx(3.06, abs=0.015)  # plus the envelope's onset lag
+
+
+def test_reference_1min_close_pitches_match():
+    # Review #2 R2-4: semitone neighbours from B4 to D#5 (71 to 75) must be told apart.
+    notes = at.parse_timeline((REPO / "app/core/tests/fixtures/scores/reference-1min.timeline.csv").read_text())
+    jit = np.random.default_rng(4).normal(0.0, 0.004, len(notes))
+    x, on = render(notes, jitter=jit)
+    a = at.analyse(x, SR, notes)
+    assert [r.note.index for r in a.missed] == []
+    assert np.max(np.abs(a.ioi_err_ms - expected_ioi(notes, on))) < 3.0
+
+
+def test_console_output_lists_missed_notes(tmp_path, capsys):
+    # Review #2 R2-5: the missed-note table reaches the terminal, not only the .md file.
+    notes = metronome()[:120]
+    x, _ = render(notes, drop=(37, 90))
+    wav = tmp_path / "rec.wav"
+    lt.write_wav(wav, x, SR)
+    tl = tmp_path / "tl.csv"
+    tl.write_text(synth_csv([n.t for n in notes], [n.pitch for n in notes]))
+    assert at.main([str(wav), str(tl)]) == 0
+    out = capsys.readouterr().out
+    assert "| 37 | " in out and "| 90 | " in out
+
+
+def test_drift_not_printed_below_min_pairs():
+    # Review #2 R2-6: below MIN_PAIRS there is no drift line either.
+    notes = metronome()[:120]
+    x, _ = render(notes, drop=tuple(range(at.MIN_PAIRS, 120)))
+    a = at.analyse(x, SR, notes)
+    md = "\n".join(at.report_lines(a, {}))
+    assert "ms per minute" not in md
+
+
+def test_record_checks_the_timeline_before_recording(tmp_path, monkeypatch):
+    # Review #2 R2-9: a timeline that does not parse is refused before a take is recorded.
+    bad = tmp_path / "bad.csv"
+    bad.write_text("# start_lead_us: 1\nt_us,state\n0,00\n")
+    made = []
+    monkeypatch.setattr(lt, "make_recorder", lambda *a: made.append(a))
+    assert at.main(["--record", str(tmp_path / "r.wav"), "--timeline", str(bad)]) == 2
+    assert made == []
+
+
+def test_console_caps_a_long_missed_table(tmp_path, capsys):
+    # Review #2 R2-5: a partial take lists the first CONSOLE_ROWS missed notes and says how many more.
+    notes = metronome()
+    x, _ = render(notes, drop=tuple(range(40, len(notes))))
+    wav = tmp_path / "rec.wav"
+    lt.write_wav(wav, x, SR)
+    assert at.main([str(wav), str(METRONOME)]) == 0
+    out = capsys.readouterr().out
+    assert "| 40 | D5 (74) | 10.017 |" in out
+    assert f"... {320 - at.CONSOLE_ROWS} more missed notes in " in out
+    assert "insufficient coverage" in out

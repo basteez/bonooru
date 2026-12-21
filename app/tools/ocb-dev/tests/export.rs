@@ -365,3 +365,65 @@ fn c54_too_short_warns() {
     );
     assert_eq!(met.summary.lines().count(), 1, "{}", met.summary);
 }
+
+#[test]
+fn c54_nothing_played_is_an_error() {
+    // Review #2 R2-11: a score whose notes the fit drops entirely would
+    // export an empty timeline; it is refused as "no notes" is (exit 2).
+    // A profile whose range is under an octave cannot fold C5 into it.
+    let narrow: String = export::BUNDLED_PROFILE
+        .replace("low = 71 ", "low = 74 ")
+        .replace("high = 89 ", "high = 80 ")
+        .split("\n[[")
+        .enumerate()
+        .filter(|(_, block)| {
+            !block.starts_with("songs]]")
+                && (!block.starts_with("fingerings]]")
+                    || (74..=80).any(|m| block.contains(&format!("\npitch = {m}\n"))))
+        })
+        .map(|(i, block)| {
+            if i == 0 {
+                block.to_owned()
+            } else {
+                format!("\n[[{block}")
+            }
+        })
+        .collect();
+    let narrow = format!("{narrow}\n[[songs]]\ntitle = \"Test\"\npitches = [74, 77, 74]\n");
+    let profile = ocb_core::profile::parse(&narrow).unwrap();
+    let src = "tempo 120\nC5/4 C5/4\n";
+    let e = export::export(
+        "low.txt",
+        src,
+        "narrow",
+        &profile,
+        BuildSettings {
+            tempo_pct: 100,
+            transpose: Some(0),
+        },
+        None,
+    );
+    let err = e.unwrap_err();
+    assert!(err.starts_with("low.txt: no note to play"), "{err}");
+}
+
+#[test]
+fn c54_help_only_as_an_option() {
+    // Review #2 R2-10: `--help` as the value of an option is that value
+    // (refused here), not a help request; as an option it prints the usage.
+    let met = scores().join("metronome-120.txt");
+    let met = met.to_str().unwrap();
+    let out = run(&["export", met, "-o", "--help"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(!Path::new("--help").exists());
+    for c in [vec!["export", "--help"], vec!["export", met, "-h"]] {
+        let out = run(&c);
+        assert_eq!(out.status.code(), Some(0), "{c:?}");
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .starts_with("usage: ocb-dev export")
+        );
+    }
+}

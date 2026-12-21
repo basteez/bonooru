@@ -46,10 +46,41 @@ pub struct Options {
     pub out: Option<PathBuf>,
 }
 
+/// The options that take a value (the next argument is that value).
+const VALUE_FLAGS: [&str; 6] = [
+    "--profile",
+    "--tempo",
+    "--transpose",
+    "--from-ms",
+    "--from-us",
+    "-o",
+];
+
 fn value<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str) -> Result<&'a str, String> {
-    it.next()
-        .map(String::as_str)
-        .ok_or_else(|| format!("{flag} needs a value"))
+    match it.next().map(String::as_str) {
+        // No value starts with `--`, and `-h` is the help option: a missing
+        // value, not a file named so (review #2 R2-10).
+        Some(v) if v.starts_with("--") || v == "-h" => {
+            Err(format!("{flag} needs a value (got the option {v})"))
+        }
+        Some(v) => Ok(v),
+        None => Err(format!("{flag} needs a value")),
+    }
+}
+
+/// True when `-h` or `--help` is given as an option, not as an option's
+/// value (review #2 R2-10).
+pub fn wants_help(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "-h" || arg == "--help" {
+            return true;
+        }
+        if VALUE_FLAGS.contains(&arg.as_str()) {
+            it.next();
+        }
+    }
+    false
 }
 
 /// Parses the arguments after `export`.
@@ -234,6 +265,16 @@ pub fn export(
         // this is `Some`; the error is only a guard.
         pipeline::from_cursor(&built.fit, start, profile).ok_or_else(after_last)?
     };
+    if compiled.report.played == 0 {
+        // Review #2 R2-11: every note dropped by the fit (or refused) leaves
+        // a timeline with only the END row; refused as "no notes" is.
+        return Err(format!(
+            "{score_name}: no note to play (dropped={} too_short={} beyond_limit={})",
+            compiled.report.dropped,
+            compiled.report.too_short.len(),
+            compiled.report.beyond_limit.len()
+        ));
+    }
     let body = compiled.timeline.to_csv();
     let header = format!(
         "# ocb-dev export: score={score_name} profile={profile_name} tempo={} transpose={} shift={} cursor_us={cursor_us} start_us={start} version={APP_VERSION}\n",

@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "export") {
         let rest = args.get(1..).unwrap_or_default();
-        if rest.iter().any(|a| a == "--help" || a == "-h") {
+        if export::wants_help(rest) {
             println!("{}", export::USAGE);
             return exit(runner::EXIT_PASS);
         }
