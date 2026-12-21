@@ -4,7 +4,7 @@ baseline_commit: 66027dc
 
 # Story 7.1: Timeline export and measurement tooling
 
-Status: in-progress
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 
@@ -17,7 +17,7 @@ so that every timing test has a ground truth and a repeatable analysis.
 Source:
 - `epics.md` › Epic 7, Story 7.1 (FR-05c, AD-15, NFR-04; feeds T.1–T.5 in Stories 7.2 and 7.3).
 - `ARCHITECTURE-SPINE.md` › AD-15 (the timeline is the app↔device contract; timeline export CSV `t_us`, pitch, fingering as the M7 ground truth) and Q4 (NFR-04 restated: IOI error p95 ≤ 1 frame, max ≤ 1.5 frames, drift < 1 frame over 5 min).
-- Epic 6 retrospective `epic-6-retro-2026-12-18.md` actions E6-A1..A5 (this story takes E6-A3 and E6-A4, see D7 and D8).
+- Epic 6 retrospective `epic-6-retro-2026-12-18.md` actions E6-A1..A5 (this story takes E6-A4, see D8; E6-A3 moved to Story 7.1b by owner decision on 2026-12-21, see AC 9).
 - Story 7.0 (branch `story/7-0-bench-spike-reproduce-the-dropped-notes-issue-80`, parked in-progress by the owner, Part B bench runs incomplete): context only. Its D1 says "an `ocb-dev` flag for the export is Story 7.1's job"; its D8 hands E6-A4 to 7.1. **7.1 does not depend on 7.0's results and contains no fix for issue #80.**
 
 ## Acceptance Criteria
@@ -30,7 +30,7 @@ Source:
 6. **Analysis tests (synthetic audio, no microphone).** `spikes/timing/test_analyse_timing.py` builds WAVs from an exported CSV (sine tones at the scheduled pitches, fixed latency, known jitter per note, a known linear drift, one deleted note, one extra attack, noise) and asserts the reported p95/max/σ, drift, missed and extra within stated tolerances; one case with ~70 ms notes (short-note detection); one with a CSV parsed from a real `ocb-dev export` of the metronome piece. Red proof per D9.
 7. **Test pieces.** **Given** the story is done, **then** these text scores exist in `app/core/tests/fixtures/scores/` with committed goldens and core tests (C.54+): `metronome-120.txt` (120 BPM, 8ths then 16ths, about 60 s, rotating pitches, D5), the existing 1-minute reference piece `reference-1min.txt` (unchanged), and `timing-5min.txt` (about 5 minutes, public-domain or original material, D5). Each: parses with no error, auto shift 0, no official song, nothing too short, nothing re-pressed unless intended, golden `*.timeline.csv` equal to `ocb-dev export` output (`OCB_WRITE_FIXTURES=1` to rewrite). The debug-build GPIO toggle per scheduled event stays optional and is not done here (no logic analyser).
 8. **E6-A4: macOS CI timeouts from data.** The macOS job durations of recent `app.yml` runs (at least the last 30 runs or 14 days, whichever is more) are measured per job and per step. Each cancelled or slow macOS job is classified as "no runner" (queued: no runner name, no step started, or start minus creation beyond the queue time), "concurrency" (cancelled by a newer push of the same ref, `cancel-in-progress`), or "slow" (a step ran long). The table and the cause go into `docs/test-plan.md` (new section "CI job durations (E6-A4)"), and `app.yml` gets job-level `timeout-minutes` for `app (macos-latest)` and `probe-artifacts` (and step-level where justified) set from the data (for example p95 of successful macOS durations × 1.5, rounded up), with a comment citing the numbers. The existing 15-minute step timeout on the red-proof self-test is kept or changed only with data.
-9. **E6-A3: one wait helper for GUI test rigs, as a gate.** A shared helper in `app/gui/tests/common/` (module `wait`) that always advances the fake clock on every iteration while it waits for a condition (the `countdown_app.rs` `advance_ui`/`pump` pattern), bounded by an iteration budget with the real-time limit only as a last-resort cap; a separately named helper for the few waits on a real thread with no clock (the log-thread marker flush, a held worker), each with its reason. Every GUI test rig that waits (`confirm_app`, `countdown_app`, `endcard_app`, `firmware_app`, `interrupt_app` and any other found by the gate) uses them; `g57_play_and_song_close_the_banner` (flaked on macOS CI on 2026-12-18, passed on rerun) is among the migrated tests. A source-check test (G.60, `app/gui/tests/wait_gate.rs`, runs in `cargo test` so it is in CI) fails when a file in `app/gui/tests/` outside `common/wait.rs` contains `thread::sleep`, `Instant::now`, `.elapsed()` or a `loop`/`while` around them; red proof per D9.
+9. **Moved to Story 7.1b (owner decision 2026-12-21), not part of this story's scope.** Original text kept for the hand-off: **E6-A3: one wait helper for GUI test rigs, as a gate.** A shared helper in `app/gui/tests/common/` (module `wait`) that always advances the fake clock on every iteration while it waits for a condition (the `countdown_app.rs` `advance_ui`/`pump` pattern), bounded by an iteration budget with the real-time limit only as a last-resort cap; a separately named helper for the few waits on a real thread with no clock (the log-thread marker flush, a held worker), each with its reason. Every GUI test rig that waits (`confirm_app`, `countdown_app`, `endcard_app`, `firmware_app`, `interrupt_app` and any other found by the gate) uses them; `g57_play_and_song_close_the_banner` (flaked on macOS CI on 2026-12-18, passed on rerun) is among the migrated tests. A source-check test (G.60, `app/gui/tests/wait_gate.rs`, runs in `cargo test` so it is in CI) fails when a file in `app/gui/tests/` outside `common/wait.rs` contains `thread::sleep`, `Instant::now`, `.elapsed()` or a `loop`/`while` around them; red proof per D9.
 10. **No regressions.** `cargo fmt --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo build --locked --release` (app and `ocb-dev`) green; no new crates.io dependency in `app/` (E5-A2; Python deps of the script via the `uv` header only: numpy, plus sounddevice optional as in `listen_trial.py`); `app/Cargo.lock` unchanged unless a path dependency moves (record it).
 11. **Manual (H.52, Mac + Switch 2 + OoT, environment in `docs/test-plan.md` › Test environment).** The owner (or the coordinator with the Mac microphone) exports the metronome piece, plays it with `ocb-dev`, records it with the helper, and runs the analysis; then the same for `reference-1min.txt`. Pass for this story = the tooling works end to end (report produced, notes matched, numbers plausible, any silent notes listed by index), **not** the NFR-04 verdict (that is T.1 in Story 7.2). Results go into the H.52 row; recordings stay in `spikes/recordings/`.
 
@@ -56,15 +56,15 @@ Source:
   - [x] 5.1 Collect: `gh run list --workflow app.yml --limit 60 --json databaseId,headBranch,event,conclusion,createdAt,updatedAt`; per run `gh api repos/basteez/bonooru/actions/runs/<id>/jobs` (fields `name`, `conclusion`, `created_at`, `started_at`, `completed_at`, `runner_name`, `steps[].name/started_at/completed_at/conclusion`). Save the raw JSON under `spikes/recordings/ci/` (git-ignored) or the scratch dir; commit only the summary table.
   - [x] 5.2 Classify every non-success macOS job (D8). Table in `docs/test-plan.md` › "CI job durations (E6-A4)": per job, successful duration p50/p95/max, cancellations by cause, the slowest steps.
   - [x] 5.3 `app.yml`: job-level `timeout-minutes` from the data, with a comment citing the table; update the header comment.
-- [ ] 6. E6-A3 wait helper and gate (AC 9)
+- [ ] 6. E6-A3 wait helper and gate (AC 9). **Moved to Story 7.1b (owner decision 2026-12-21); see the hand-off note in the Dev Agent Record.**
   - [ ] 6.1 `app/gui/tests/common/wait.rs` (+ `mod wait;` in `common/mod.rs`): a `Pump`-style helper taking the rig's step closure (advance fake clock(s), catch up the fake controller, `h.step()`), the condition, a `what` label and a diagnostic closure for the panic message; an iteration budget (computed from the fake-clock time the condition can need) and a generous real-time cap; plus `wait::real_thread(what, f)` for the log flush / held worker cases.
   - [ ] 6.2 Migrate every rig wait (search `thread::sleep`, `Instant::now`, `.elapsed()` in `app/gui/tests/*.rs`, not `common/`). Keep each test's assertions; only the waiting changes.
   - [ ] 6.3 G.60 `app/gui/tests/wait_gate.rs`: scan with `common::rs_files` + `common::code_only` (as `core/tests/purity.rs`); good/bad fixtures under `app/gui/tests/fixtures/wait_gate/` (`.rs.txt` so they are not compiled), and the gate run on them too.
   - [ ] 6.4 Flake check: `cargo test -p ocb-app --test interrupt_app` 20 times in a loop and the whole GUI suite 3 times, all green; record the counts.
-- [ ] 7. Gates, red proofs, release build (AC 10)
+- [x] 7. Gates, red proofs, release build (AC 10)
   - [x] 7.1 All gates in AC 10; `cargo build --locked --release -p ocb-app -p ocb-dev` (binaries `app/target/release/bonooru`, `app/target/release/ocb-dev`).
   - [x] 7.2 Python: `uv run --with pytest --with numpy pytest spikes/timing/test_analyse_timing.py` and the existing `spikes/test_listen_trial.py` (unchanged module must still pass).
-  - [ ] 7.3 Red proofs (D9) with `tools/red-proof.sh`, table in the Dev Agent Record.
+  - [x] 7.3 Red proofs (D9) with `tools/red-proof.sh`, table in the Dev Agent Record (the wait-gate and g57 proofs moved to Story 7.1b with AC 9).
 - [x] 8. H.52 checklist (AC 11): add the H.52 row (empty result) to `docs/test-plan.md`; return the checklist (below) to the coordinator; do not run the bench.
 
 ## Dev Notes
@@ -77,7 +77,7 @@ Source:
 - **D4 Onsets per pitch, not generic onset detection.** `docs/test-plan.md` › Story 1.4 Lessons: generic onset detection (aubio-style) found 385 onsets for 240 notes and locked onto wrong latencies; per-button tone envelopes with one latency per run worked (row 2.4, σ 0.48–0.70 frame). Reuse `analyse_jitter`'s method (`spikes/listen_trial.py`): one envelope per expected pitch, one latency for the run (best mean dominance), each onset at the −6 dB crossing in [e + L − 70 ms, e + L + 100 ms], kept only if its pitch dominates by ≥ 3 dB. "Aligns on the first note": report times relative to the first matched onset; IOI error is alignment-free. No aubio dependency.
 - **D5 Test pieces.** Metronome: 120 BPM, 30 s of 8ths then 30 s of 16ths (125 ms; well above "too short"), pitches rotating over buttons that are far apart in frequency (as `jitter-120bpm-16ths.txt`: an L R A Y X Y A R cycle) so per-pitch envelopes separate; no official song (the core test checks). 5-minute piece: public-domain melodies or original material only, long enough for drift (≥ 4:45), mixed note values including 16ths; checked against the official-song detector. The 1-minute piece is Story 6.7's `reference-1min.txt`, unchanged.
 - **D6 Short notes.** Ode to Joy never hits "too short"; any manual or synthetic check that needs short notes uses ~70 ms notes (the synthetic test in AC 6). The H.52 pieces do not depend on short notes.
-- **D7 E6-A3 lands here.** The retro says "before or with the first Epic 7 story that touches GUI tests". 7.1's AC 2 equality test is a GUI-crate test (no harness), and the g57 macOS flake of 2026-12-18 hits every Epic 7 PR now; doing it in 7.1 (with E6-A4, the other macOS CI item) means 7.5 and 7.6, which will add GUI rig tests, start on the gate. If the migration turns out much larger than the rigs listed in AC 9, stop and report to the coordinator rather than cut the gate.
+- **D7 E6-A3 lands here (superseded: moved to Story 7.1b, owner decision 2026-12-21).** The retro says "before or with the first Epic 7 story that touches GUI tests". 7.1's AC 2 equality test is a GUI-crate test (no harness), and the g57 macOS flake of 2026-12-18 hits every Epic 7 PR now; doing it in 7.1 (with E6-A4, the other macOS CI item) means 7.5 and 7.6, which will add GUI rig tests, start on the gate. If the migration turns out much larger than the rigs listed in AC 9, stop and report to the coordinator rather than cut the gate.
 - **D8 E6-A4 lands here** (7.0 D8 suggested 7.1). Sample taken at story creation, for orientation only (the dev measures properly): runs `50260854359` (main, 2026-12-18) and `50128696786` (6.7, 2026-12-17) had `app (macos-latest)` and `probe artifact (macos)` both cancelled exactly 15:00 after `started_at`; run `50276889543` cancelled at 6:24, right after a newer push to the same branch (concurrency); a green run `50269620912` took 10:39 for `app (macos-latest)`, 0:51 for the probe. Both jobs ending at the same second hints at a run-level cancel (or no runner), not a slow step: check `runner_name` and the steps.
 - **D9 Red proofs (E5-A3, `tools/red-proof.sh`).** At least: export equality (alter one byte of a golden → RED), app-vs-export equality (perturb `scale_score` rounding in a scratch copy → RED), analysis drift (inject 2 ms/s drift with the assertion expecting 0 → RED), missed-note detection (delete a note from the WAV only → reported), wait gate (add `std::thread::sleep` to a rig → G.60 RED; the bad fixture → RED), and a migrated g57 test still red when its condition is broken.
 
@@ -208,7 +208,7 @@ Claude Opus 5.5 (gds-dev-story, non-interactive)
 
 Python (by hand on copies, the originals restored and green after): P1 2 ms/s drift injected into the exact-playback case, assertion expecting no drift: 1 failed. P2 notes 37 and 90 left in the WAV, assertion expecting them missed: 1 failed. P3 analyser accepting every candidate onset (`ok = True`): 3 failed (silent notes reported as matched). P4 drift slope forced to 0: 1 failed (`test_drift_is_measured`).
 
-Not done (HALT above): G.60 red proofs (sleep in a rig, bad fixture), migrated g57 red proof, 6.4 flake loops.
+Not done here, moved to Story 7.1b with AC 9: G.60 red proofs (sleep in a rig, bad fixture), migrated g57 red proof, 6.4 flake loops.
 
 ### Completion Notes List
 
@@ -219,7 +219,14 @@ Not done (HALT above): G.60 red proofs (sleep in a rig, bad fixture), migrated g
 - `spikes/timing/analyse_timing.py` (analysis + `--record`) and 15 synthetic-audio tests (AC 4, 5, 6).
 - E6-A4: CI durations table and classification in `docs/test-plan.md`; job timeouts in `app.yml` (AC 8).
 - H.52 row added (empty result); checklist returned to the coordinator (AC 11).
-- NOT done: AC 9 / Task 6 (E6-A3 wait helper and G.60 gate), halted per D7 (Debug Log). Story stays in-progress.
+- AC 9 / Task 6 (E6-A3 wait helper and G.60 gate) moved to Story 7.1b (owner decision 2026-12-21), after the dev halted on it per D7.
+
+### Hand-off to Story 7.1b (E6-A3)
+
+The real scope found during dev, for whoever creates 7.1b:
+- About 150 real-time waits (`thread::sleep`, `Instant::now`, `.elapsed()`) in 20 files under `app/gui/tests/` outside `common/`: `confirm_app`, `countdown_app`, `endcard_app`, `firmware_app`, `interrupt_app`, `gamepad_app`, `gamepad_keys_app`, `live_app`, `play_app`, `preview_app`, `roll_app`, `roll_perf`, `settings_app`, `song_app`, `song_edit_app`, `song_rail_app`, `status_app`, `stop_app`, `window`, `worker`. `common/mod.rs` (`Scheduler::drive_until`) has its own real-time loop too.
+- Some are real-time on purpose and cannot move to a fake clock: `worker.rs` asserts a real backend timer (`elapsed >= 2900 ms`), `roll_perf.rs` measures frame times, parts of `stop_app.rs` (around l. 540 and 975) time a real call, `window.rs` waits on a real window.
+- So G.60 needs a reasoned allow-list (file or line, with the reason) for the real-time-by-design waits, rather than the blanket ban AC 9 describes. Migrate everything else to the shared fake-clock helper, including `g57_play_and_song_close_the_banner`, and keep the red proofs of D9 (sleep in a rig, bad fixture, broken g57 condition) and the Task 6.4 flake loops.
 
 ### File List
 
@@ -252,3 +259,4 @@ Not done (HALT above): G.60 red proofs (sleep in a rig, bad fixture), migrated g
 
 - 2026-12-21: story created (ready-for-dev).
 - 2026-12-21: dev: export, shared core build path, test pieces, analysis script, E6-A4 timeouts, H.52 row; halted on AC 9 (E6-A3 migration much larger than scoped). Status stays in-progress.
+- 2026-12-21: owner decision: AC 9 / Task 6 (E6-A3) moved to a new Story 7.1b, done right after 7.1 and before 7.2; hand-off note added; H.52 bench run still pending. Status review.

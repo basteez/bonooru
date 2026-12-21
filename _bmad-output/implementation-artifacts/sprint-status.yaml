@@ -104,7 +104,8 @@ development_status:
 
   epic-7: in-progress
   7-0-bench-spike-reproduce-the-dropped-notes-issue-80: backlog
-  7-1-timeline-export-and-measurement-tooling: in-progress
+  7-1-timeline-export-and-measurement-tooling: review
+  7-1b-shared-gui-wait-helper-and-real-time-wait-gate: backlog # E6-A3, moved out of 7.1 (owner decision 2026-12-21)
   7-2-timing-tests-on-the-main-os: backlog
   7-3-cross-os-timing-and-playback-soak: backlog
   7-4-set-timeouts-and-margins-from-data: backlog
